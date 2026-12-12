@@ -1,0 +1,19 @@
+# Netscape HTTP Cookie File
+#
+# Optional template for authenticating YouTube members-only or age-restricted videos.
+#
+# How to use:
+#   1. Export your browser cookies in Netscape format using a trusted browser extension
+#      (for example, "Get cookies.txt LOCALLY").
+#   2. Save the exported file as "cookies.txt" in the YT-Sniper root directory, OR
+#      use the "Select Cookies" button inside the app to choose it from any folder.
+#   3. Never commit your real cookies.txt to Git — *cookies* and *.txt (except this
+#      template and requirements.txt) are excluded by .gitignore.
+#
+# Format (tab-separated, 7 fields per cookie):
+# domain	include_subdomains	path	secure	expiry	name	value
+#
+# Example placeholder (commented out — replace with a real export, do not edit manually):
+# .youtube.com	TRUE	/	TRUE	1799999999	SID	REPLACE_WITH_YOUR_COOKIE_VALUE
+# .youtube.com	TRUE	/	TRUE	1799999999	HSID	REPLACE_WITH_YOUR_COOKIE_VALUE
+# .youtube.com	TRUE	/	TRUE	1799999999	SSID	REPLACE_WITH_YOUR_COOKIE_VALUE

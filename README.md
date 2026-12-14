@@ -1,36 +1,43 @@
 # YT-Sniper
 
-A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`ffmpeg`](https://ffmpeg.org/), built with Python and `CustomTkinter`.
+A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`ffmpeg`](https://ffmpeg.org/) (with optional [`aria2c`](https://aria2.github.io/) acceleration), built with Python and `CustomTkinter`.
 
 ## Overview & Features
 
-- **Dark Modern UI** powered by `CustomTkinter`.
-- **Automatic Environment Detection**: Checks for `yt-dlp` and `ffmpeg` in the application folder first, then falls back to your system `PATH`.
-- **URL Input & Clipboard Watcher**: Includes a **Paste & Fetch** button and an **Auto-detect URL from Clipboard** toggle.
-- **Async Metadata & Stream Selection**:
-  - Fetches video thumbnail, title, channel name, and duration without freezing the UI.
-  - Populates **Video Quality** (e.g., `2160p 60fps`, `1080p`, `720p`, `Audio Only`) and **Audio Track / Language** (original vs. dubbed tracks when available).
-  - Optional **Keep original codecs / MKV** switch (defaults to `.mp4` / `.m4a`).
-- **Non-Blocking Download Queue**:
-  - Real-time progress bar, download speed, and ETA.
-  - Saves finished files directly to your Windows `Downloads` folder (`%USERPROFILE%\Downloads`).
-  - **Cancel** terminates the entire `yt-dlp` / `ffmpeg` process tree cleanly.
-- **Optional Cookies Support**: Supports Netscape `cookies.txt` for members-only or age-restricted videos, while running seamlessly without cookies for public videos.
+- **Dark Modern UI**: Built with `CustomTkinter`, featuring borderless embedded multi-select dropdown panels.
+- **Automatic Environment Detection**: Checks for `yt-dlp`, `ffmpeg`, `ffprobe`, and optional `aria2c` in the application folder first, then falls back to your system `PATH`.
+- **URL Input & Clipboard Watcher**: Includes **Paste & Fetch**, **Auto-detect URL from Clipboard**, layout-independent keyboard shortcuts (`Ctrl+V`, `Ctrl+C`, `Ctrl+X`, `Ctrl+A` regardless of active Windows keyboard layout), and dark right-click context menus.
+- **Multi-Track Audio Selection**: Select one or multiple audio streams (`--audio-multistreams`), automatically setting the first checked track as the default audio stream in the output file.
+- **Embedded Multi-Language Subtitles**: Multi-select human-authored subtitle tracks (`--embed-subs`). Automatically converts subtitles to `srt`/`mov_text` for `.mp4` compatibility, or keeps native streams when **Keep original codecs / MKV** is enabled.
+- **Locale-Aware Dynamic Track Sorting & Quick Search**: Orders tracks dynamically by:
+  1. The video's original language
+  2. Languages matching currently checked audio tracks (live re-sorting)
+  3. Your active Windows OS locale language
+  4. Alphabetical order
+  Dropdowns with more than 8 tracks automatically show a quick-search filter box.
+- **Anonymous-First Downloading (16 Threads) with Automatic Cookie Fallback (8 Threads)**:
+  - Downloads public videos anonymously first at up to **16 threads**, preferring direct HTTPS streams (`-S proto:https`) to avoid authenticated throttling.
+  - If a video is age-restricted, members-only, private, or hits a bot/HTTP 403 check and `cookies.txt` is loaded (`Cookies: Auto-Fallback`), YT-Sniper cleans partial temp files and automatically retries with `cookies.txt` at **8 threads**.
+- **Optional `aria2c` Acceleration**: Automatically detects `aria2c.exe` (local folder or `PATH`) to split direct HTTPS streams across 8/16 parallel connections, with a quality-aware speed hint in the UI.
+- **Isolated `%TEMP%` Staging & Clean Cancel**: Stages all intermediate video, audio, subtitle, and partial files in `%TEMP%\YT-Sniper\<job_id>` and places only the final merged file in `%USERPROFILE%\Downloads`. Clicking **Cancel** terminates the full `yt-dlp`/`ffmpeg`/`aria2c` process tree and deletes the staging folder immediately; stale temp folders older than 24 hours are purged on startup.
+- **Copyable Log Console & Clear Logs**: Read-only live log console supporting `Ctrl+C` / `Ctrl+A`, right-click `Copy Selected` / `Copy All Logs`, and a **Clear Logs** button.
 
 ## Prerequisites
 
 - **Windows 10 / 11**
 - **Python 3.10+** (for running from source or building the standalone `.exe`)
-- **`yt-dlp`** and **`ffmpeg`** (plus `ffprobe` for certain post-processing tasks)
+- **`yt-dlp`** and **`ffmpeg`** (`ffprobe` recommended for metadata/post-processing)
+- **Optional: `aria2c`** (recommended for multi-connection HTTPS boost on 1440p/4K streams)
 
-You can provide `yt-dlp` and `ffmpeg` in either of two ways:
+You can install the tools via `winget` on system `PATH`, or place portable `.exe` binaries next to `main.py` / `YT-Sniper.exe`:
 
 1. **System `PATH` (Recommended)** using `winget`:
    ```powershell
    winget install yt-dlp.yt-dlp
    winget install Gyan.FFmpeg
+   winget install -e --id aria2.aria2   # Optional, for multi-connection acceleration
    ```
-2. **Portable binaries**: Download `yt-dlp.exe`, `ffmpeg.exe`, and `ffprobe.exe` and place them directly in the `YT-Sniper` root folder alongside `main.py` (or `YT-Sniper.exe`).
+2. **Portable binaries**: Place `yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe`, and (optionally) `aria2c.exe` directly in the `YT-Sniper` root folder alongside `main.py` (or `YT-Sniper.exe`).
 
 ## Installation & Setup
 
@@ -57,27 +64,28 @@ Run `build.bat` to package the app with PyInstaller into `YT-Sniper.exe` in the 
 build.bat
 ```
 
-Place `YT-Sniper.exe` alongside `yt-dlp.exe` and `ffmpeg.exe`, or ensure both tools are available on your system `PATH`.
+Place `YT-Sniper.exe` alongside `yt-dlp.exe`, `ffmpeg.exe` (and optionally `aria2c.exe`), or ensure those tools are available on your system `PATH`.
 
 ## Usage
 
 1. Check the top status bar to confirm `yt-dlp` and `ffmpeg` show **Ready**.
 2. Paste a YouTube URL and click **Paste & Fetch** (or enable **Auto-detect URL from Clipboard**).
-3. Choose your desired **Video Quality**, **Audio Track / Language**, and whether to **Keep original codecs / MKV**.
-4. Click **Download** to add the job to the queue. Files are saved to your `Downloads` folder; click **Open Folder** to open it directly.
-5. Click **Cancel** at any time to stop the active download and clean up child processes.
+3. Choose **Video Quality**, **Audio Tracks** (multi-select), **Subtitles** (multi-select), and whether to **Keep original codecs / MKV**.
+4. Click **Download** to queue the job. Finished files are saved to your Windows `Downloads` folder; use **Open Folder** to open it directly, or **Clear Logs** / **Clear Finished** to tidy the panel.
+5. Click **Cancel** at any time to terminate child processes and delete the job's temporary staging files immediately.
 
 ## Optional Cookies Configuration
 
-YT-Sniper runs normally without any cookies file (`Cookies: Not Found` in the top bar) for all public videos.
+YT-Sniper runs anonymously by default (`Cookies: Not Found` in the top bar) for all public videos.
 
-If you want to download **members-only** or **age-restricted** videos:
+If you also want seamless fallback for **members-only**, **private**, or **age-restricted** videos:
 
-1. See [`example.cookies.txt`](example.cookies.txt) for instructions and format details.
+1. See [`example.cookies.txt`](example.cookies.txt) for instructions and Netscape format details.
 2. Export your YouTube cookies in Netscape format to `cookies.txt` in the project root folder, or click **Select Cookies** in the top bar to load a cookies file from another location.
-3. Click **Reload** to refresh the status indicator to `Cookies: Active`.
+3. Click **Reload** to refresh the status indicator to `Cookies: Auto-Fallback`.
+   - Public videos still download **anonymously at 16 threads** first; `cookies.txt` (**8 threads**) is used automatically only when anonymous access is restricted.
 
-> **Security note:** Never commit or share your `cookies.txt` file—it grants access to your session. `.gitignore` already excludes `*cookies*` and `*.txt` (except `requirements.txt` and `example.cookies.txt`).
+> **Security note:** Never commit or share your `cookies.txt` file—it grants access to your session. `.gitignore` excludes `*cookies*` and `*.txt` (except `requirements.txt` and `example.cookies.txt`).
 
 ## Keeping `yt-dlp` Updated
 

@@ -24,6 +24,7 @@ output/
 *.mp3
 *.part
 *.ytdl
+*.aria2
 
 # Python cache & virtual environments
 __pycache__/

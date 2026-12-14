@@ -75,7 +75,7 @@ class TopBar(ctk.CTkFrame):
         env = self.app_config.check_environment()
         self._set_badge(self.ytdlp_badge, f"yt-dlp: {'Ready' if env.yt_dlp_ok else 'Missing'}", env.yt_dlp_ok)
         self._set_badge(self.ffmpeg_badge, f"ffmpeg: {'Ready' if env.ffmpeg_ok else 'Missing'}", env.ffmpeg_ok)
-        self._set_badge(self.cookies_badge, f"Cookies: {'Active' if env.cookies_ok else 'Not Found'}",
+        self._set_badge(self.cookies_badge, f"Cookies: {'Auto-Fallback' if env.cookies_ok else 'Not Found'}",
                         env.cookies_ok, warn=not env.cookies_ok)
         self.on_status_changed()
 

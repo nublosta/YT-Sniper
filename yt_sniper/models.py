@@ -13,6 +13,7 @@ class EnvironmentStatus:
     cookies_ok: bool
     cookies_path: Path
     base_dir: Path
+    aria2c_ok: bool = False
 
 
 @dataclass
@@ -36,6 +37,13 @@ class AudioTrackOption:
 
 
 @dataclass
+class SubtitleTrackOption:
+    lang_code: str
+    label: str
+    is_auto: bool = False
+
+
+@dataclass
 class VideoMetadata:
     url: str
     title: str
@@ -46,6 +54,8 @@ class VideoMetadata:
     video_options: list[VideoFormatOption]
     audio_options: list[AudioTrackOption]
     has_separate_audio: bool
+    subtitles: list[SubtitleTrackOption] = field(default_factory=list)
+    original_language: str = ""
 
 
 class JobStatus(str, Enum):
@@ -73,10 +83,12 @@ class DownloadJob:
     url: str
     title: str
     video_option: VideoFormatOption
-    audio_option: AudioTrackOption
-    keep_mkv: bool
+    selected_audios: list[AudioTrackOption] = field(default_factory=list)
+    selected_subtitles: list[SubtitleTrackOption] = field(default_factory=list)
+    keep_mkv: bool = False
     status: JobStatus = JobStatus.QUEUED
     progress: DownloadProgress = field(default_factory=DownloadProgress)
     error_message: str = ""
     output_path: str = ""
     has_separate_audio: bool = True
+    force_cookies: bool = False

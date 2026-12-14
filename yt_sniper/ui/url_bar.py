@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tkinter as tk
 from typing import Callable
 
 import customtkinter as ctk
@@ -20,6 +21,13 @@ class UrlBar(ctk.CTkFrame):
                                   fg_color=THEME["surface_alt"], border_color=THEME["border"])
         self.entry.grid(row=0, column=0, padx=(16, 8), pady=(14, 6), sticky="ew")
         self.entry.bind("<Return>", lambda _e: self.fetch())
+        self.entry.bind("<Control-KeyPress>", self._on_entry_ctrl_key)
+        self.entry.bind("<<Paste>>", self._on_paste_event)
+        self.entry.bind("<Button-3>", self._show_context_menu)
+        if hasattr(self.entry, "_canvas"):
+            self.entry._canvas.bind("<Button-3>", self._show_context_menu, add="+")
+
+        self._context_menu = self._build_context_menu()
 
         self.fetch_btn = ctk.CTkButton(self, text="Fetch", width=80, height=38,
                                        fg_color=THEME["secondary"], hover_color=THEME["secondary_hover"],
@@ -33,6 +41,102 @@ class UrlBar(ctk.CTkFrame):
         self.auto_switch = ctk.CTkSwitch(self, text="Auto-detect URL from Clipboard",
                                          progress_color=THEME["accent"], command=self._toggle_auto)
         self.auto_switch.grid(row=1, column=0, columnspan=3, padx=16, pady=(0, 12), sticky="w")
+
+    def _build_context_menu(self) -> tk.Menu:
+        menu = tk.Menu(
+            self,
+            tearoff=0,
+            bg=THEME["surface"],
+            fg=THEME["text"],
+            activebackground=THEME["accent"],
+            activeforeground="#FFFFFF",
+            bd=0,
+            relief="flat",
+        )
+        menu.add_command(label="Paste", command=self._paste_into_entry)
+        menu.add_command(label="Paste & Fetch", command=self.paste_and_fetch)
+        menu.add_separator()
+        menu.add_command(label="Copy", command=lambda: self._copy_from_entry(fallback_all=True))
+        menu.add_command(label="Clear", command=self._clear_entry)
+        return menu
+
+    def _show_context_menu(self, event) -> str:
+        self.entry.focus_set()
+        try:
+            self._context_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._context_menu.grab_release()
+        return "break"
+
+    def _on_entry_ctrl_key(self, event) -> str | None:
+        code = getattr(event, "keycode", None)
+        if code == 86:  # V - Paste
+            return self._paste_into_entry()
+        if code == 67:  # C - Copy
+            return self._copy_from_entry()
+        if code == 88:  # X - Cut
+            return self._cut_from_entry()
+        if code == 65:  # A - Select All
+            return self._select_all_entry()
+        return None
+
+    def _on_paste_event(self, _event=None) -> str:
+        return self._paste_into_entry()
+
+    def _paste_into_entry(self) -> str:
+        clip = get_clipboard_text(self).replace("\r", "").replace("\n", "")
+        if not clip:
+            return "break"
+        self.entry.focus_set()
+        if hasattr(self.entry, "_deactivate_placeholder"):
+            self.entry._deactivate_placeholder()
+        inner = self.entry._entry
+        try:
+            if inner.selection_present():
+                inner.delete(tk.SEL_FIRST, tk.SEL_LAST)
+        except tk.TclError:
+            pass
+        inner.insert(tk.INSERT, clip)
+        return "break"
+
+    def _copy_from_entry(self, fallback_all: bool = False) -> str:
+        inner = self.entry._entry
+        text = ""
+        try:
+            if inner.selection_present():
+                text = inner.selection_get()
+        except tk.TclError:
+            text = ""
+        if not text and fallback_all:
+            text = self.entry.get()
+        if text:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+        return "break"
+
+    def _cut_from_entry(self) -> str:
+        inner = self.entry._entry
+        try:
+            if inner.selection_present():
+                text = inner.selection_get()
+                self.clipboard_clear()
+                self.clipboard_append(text)
+                inner.delete(tk.SEL_FIRST, tk.SEL_LAST)
+        except tk.TclError:
+            pass
+        return "break"
+
+    def _select_all_entry(self) -> str:
+        self.entry.focus_set()
+        if hasattr(self.entry, "_deactivate_placeholder"):
+            self.entry._deactivate_placeholder()
+        inner = self.entry._entry
+        inner.select_range(0, "end")
+        inner.icursor("end")
+        return "break"
+
+    def _clear_entry(self) -> None:
+        self.entry.delete(0, "end")
 
     def set_busy(self, busy: bool) -> None:
         state = "disabled" if busy else "normal"

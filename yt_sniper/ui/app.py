@@ -5,7 +5,7 @@ import threading
 import customtkinter as ctk
 
 from ..config import THEME, AppConfig
-from ..engine import YTDLPEngine
+from ..engine import YTDLPEngine, purge_stale_temp_dirs
 from ..models import DownloadJob
 from ..queue_manager import DownloadQueueManager
 from .media_card import MediaCard
@@ -26,6 +26,7 @@ class YTSniperApp(ctk.CTk):
         self.config_ = AppConfig()
         self.engine = YTDLPEngine(self.config_)
         self._closing = False
+        purge_stale_temp_dirs()
 
         self.columnconfigure(0, weight=1)
         self.rowconfigure(3, weight=1)
@@ -56,6 +57,8 @@ class YTSniperApp(ctk.CTk):
             self.log(f"ffmpeg ready ({self.config_.ffmpeg_source})")
         else:
             self.log("ffmpeg not found in app folder or system PATH — merging may fail.")
+        if env.aria2c_ok:
+            self.log(f"aria2c ready ({self.config_.aria2c_source})")
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -74,7 +77,8 @@ class YTSniperApp(ctk.CTk):
 
     def _on_env_changed(self) -> None:
         if hasattr(self, "media_card"):
-            self.media_card.set_engine_ready(self.config_.check_environment().yt_dlp_ok)
+            env = self.config_.check_environment()
+            self.media_card.set_environment(env.yt_dlp_ok, env.aria2c_ok, env.cookies_ok)
 
     # ------------------------------------------------------------------ actions
     def fetch_metadata(self, url: str) -> None:
@@ -84,7 +88,9 @@ class YTSniperApp(ctk.CTk):
 
         def work() -> None:
             try:
-                meta = self.engine.fetch_metadata(url)
+                meta = self.engine.fetch_metadata(
+                    url, on_log=lambda l: self.ui_call(lambda line=l: self.log(line))
+                )
             except Exception as e:  # noqa: BLE001
                 msg = str(e)
                 self.ui_call(lambda: (self.media_card.show_error(token, msg), self.url_bar.set_busy(False),
@@ -102,5 +108,6 @@ class YTSniperApp(ctk.CTk):
     def on_close(self) -> None:
         self._closing = True
         self.url_bar.shutdown()
+        self.media_card.shutdown()
         self.queue.shutdown()
         self.destroy()

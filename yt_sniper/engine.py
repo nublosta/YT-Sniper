@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import locale
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from .config import AppConfig
 from .models import (
@@ -16,11 +19,13 @@ from .models import (
     DownloadJob,
     DownloadProgress,
     JobStatus,
+    SubtitleTrackOption,
     VideoFormatOption,
     VideoMetadata,
 )
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+SUBTITLE_EXTS = {".vtt", ".srt", ".ass", ".ssa", ".ttml", ".srv1", ".srv2", ".srv3", ".json3", ".lrc"}
 
 LANGUAGE_NAMES = {
     "en": "English", "es": "Spanish", "fr": "French", "de": "German", "pt": "Portuguese",
@@ -28,10 +33,130 @@ LANGUAGE_NAMES = {
     "ru": "Russian", "it": "Italian", "tr": "Turkish", "uk": "Ukrainian", "pl": "Polish",
     "nl": "Dutch", "id": "Indonesian", "vi": "Vietnamese", "th": "Thai", "sv": "Swedish",
 }
+_NAME_TO_CODE = {name.lower(): code for code, name in LANGUAGE_NAMES.items()}
 
+
+def _primary_lang(code: str | None) -> str:
+    return (code or "").strip().split("-")[0].lower()
+
+
+def get_system_language() -> str:
+    """Detect the user's active OS UI/locale language code dynamically."""
+    try:
+        if hasattr(ctypes, "windll"):
+            lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+            win_tag = locale.windows_locale.get(lang_id, "")
+            if win_tag:
+                return _primary_lang(win_tag.split("_")[0])
+    except Exception:
+        pass
+
+    for candidate in (locale.getlocale()[0], os.environ.get("LANG")):
+        if not candidate:
+            continue
+        token = re.split(r"[._-]", str(candidate).strip())[0]
+        if len(token) in (2, 3) and token.isascii() and token.isalpha():
+            return token.lower()
+        mapped = _NAME_TO_CODE.get(token.lower())
+        if mapped:
+            return mapped
+    return ""
+
+
+def sort_subtitle_options(
+    subtitles: list[SubtitleTrackOption],
+    original_lang: str = "",
+    selected_audio_langs: set[str] | None = None,
+    system_lang: str | None = None,
+) -> list[SubtitleTrackOption]:
+    """Sort subtitles: 1) video original, 2) checked audio langs, 3) OS locale, 4) alphabetical."""
+    orig = _primary_lang(original_lang)
+    sel_audio = {_primary_lang(c) for c in (selected_audio_langs or set()) if _primary_lang(c)}
+    sys_lang = _primary_lang(get_system_language() if system_lang is None else system_lang)
+
+    def sort_key(s: SubtitleTrackOption) -> tuple:
+        p = _primary_lang(s.lang_code)
+        if orig and p == orig:
+            tier = 0
+        elif p in sel_audio:
+            tier = 1
+        elif sys_lang and p == sys_lang:
+            tier = 2
+        else:
+            tier = 3
+        return (tier, s.lang_code.lower() != p, s.label.lower())
+
+    return sorted(subtitles, key=sort_key)
+
+
+def get_temp_root() -> Path:
+    return Path(tempfile.gettempdir()) / "YT-Sniper"
+
+
+def get_job_staging_dir(job_id: str) -> Path:
+    return get_temp_root() / (job_id or "job")
+
+
+def cleanup_staging_dir(staging_dir: Path) -> None:
+    """Remove a per-job staging folder, retrying briefly for Windows file handle release."""
+    for attempt in range(4):
+        if not staging_dir.exists():
+            return
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        if not staging_dir.exists():
+            return
+        if attempt < 3:
+            time.sleep(0.15)
+
+
+def purge_stale_temp_dirs(max_age_seconds: float = 86400.0, temp_root: Path | None = None) -> int:
+    """Delete leftover YT-Sniper staging folders older than max_age_seconds."""
+    root = temp_root if temp_root is not None else get_temp_root()
+    if not root.is_dir():
+        return 0
+    cutoff = time.time() - max_age_seconds
+    removed = 0
+    try:
+        for entry in root.iterdir():
+            if not entry.is_dir():
+                continue
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    shutil.rmtree(entry, ignore_errors=True)
+                    if not entry.exists():
+                        removed += 1
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return removed
+
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+AUTH_ERROR_PATTERNS = (
+    "sign in",
+    "confirm your age",
+    "not a bot",
+    "members-only",
+    "member-only",
+    "join this channel",
+    "private video",
+    "login required",
+    "403",
+    "401",
+)
+
+
+def _is_auth_restricted_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(pat in low for pat in AUTH_ERROR_PATTERNS)
 PROGRESS_RE = re.compile(
     r"\[download\]\s+(?P<pct>\d+(?:\.\d+)?)%\s+of\s+~?\s*(?P<total>\S+)"
-    r"(?:\s+in\s+\S+)?(?:\s+at\s+(?P<speed>.+?))?(?:\s+ETA\s+(?P<eta>\S+))?(?:\s+\(frag.*\))?\s*$"
+    r"(?:\s+in\s+\S+)?(?:\s+at\s+(?P<speed>[^(\r\n]+?))?(?:\s+ETA\s+(?P<eta>\S+))?(?:\s+\(frag.*\))?\s*$"
+)
+FRAG_RE = re.compile(r"\(frag\s+(?P<cur>\d+)/(?P<tot>\d+)\)")
+ARIA2_PROGRESS_RE = re.compile(
+    r"\[#[0-9a-fA-F]+\s+(?P<downloaded>\S+?)/(?P<total>\S+?)\((?P<pct>\d+(?:\.\d+)?)%\)"
+    r"(?:\s+CN:\d+)?(?:\s+DL:(?P<speed>\S+))?(?:\s+ETA:(?P<eta>[^\]]+))?\]"
 )
 DEST_RE = re.compile(r"\[download\]\s+Destination:\s+(?P<path>.+)$")
 ALREADY_RE = re.compile(r"\[download\]\s+(?P<path>.+)\s+has already been downloaded")
@@ -91,9 +216,14 @@ def _is_audio_only(f: dict) -> bool:
     return bool(ac) and ac != "none" and (not vc or vc == "none")
 
 
+def _is_direct_https(f: dict) -> bool:
+    proto = str(f.get("protocol") or "").lower()
+    return "m3u8" not in proto
+
+
 def _video_rank(f: dict) -> tuple:
     video_only = f.get("acodec") in (None, "none")
-    return (1 if video_only else 0, _num(f.get("vbr")) or _num(f.get("tbr")))
+    return (1 if _is_direct_https(f) else 0, 1 if video_only else 0, _num(f.get("vbr")) or _num(f.get("tbr")))
 
 
 def _is_mp4_friendly(f: dict) -> bool:
@@ -129,28 +259,43 @@ def _parse_video_options(formats: list[dict]) -> list[VideoFormatOption]:
     return options
 
 
-def _parse_audio_options(formats: list[dict]) -> tuple[list[AudioTrackOption], bool]:
+def _parse_audio_options(
+    formats: list[dict],
+    video_language: str | None = None,
+    system_lang: str | None = None,
+) -> tuple[list[AudioTrackOption], bool, str]:
     audio = [f for f in formats if _is_audio_only(f)]
+    vid_primary = _primary_lang(video_language)
     default = AudioTrackOption("Best Audio (Auto)", "", "", "bestaudio", "bestaudio[ext=m4a]")
     if not audio:
-        return [default], False
+        return [default], False, vid_primary
+
+    explicit_orig_langs = [
+        _primary_lang(f.get("language"))
+        for f in audio
+        if "original" in str(f.get("format_note") or "").lower()
+        and "dubbed" not in str(f.get("format_note") or "").lower()
+        and "descriptive" not in str(f.get("format_note") or "").lower()
+    ]
+    original_lang = vid_primary or next((l for l in explicit_orig_langs if l), "")
 
     groups: dict[tuple[str, str], dict] = {}
     for f in audio:
         lang = str(f.get("language") or "").strip()
+        primary = _primary_lang(lang)
         note = str(f.get("format_note") or "").lower()
-        if "original" in note or "default" in note:
-            role = "Original"
+        if "descriptive" in note:
+            role = "Audio Description"
         elif "dubbed" in note:
             role = "Dubbed"
-        elif "descriptive" in note:
-            role = "Audio Description"
+        elif original_lang and primary == original_lang:
+            role = "Original"
         else:
             role = ""
         g = groups.setdefault((lang.lower(), role), {"lang": lang, "role": role, "best": None, "m4a": None})
         is_drc = "drc" in note or "drc" in str(f.get("format_id") or "").lower()
         rate = _num(f.get("abr")) or _num(f.get("tbr"))
-        rank = (0 if is_drc else 1, rate)
+        rank = (1 if _is_direct_https(f) else 0, 0 if is_drc else 1, rate)
         if g["best"] is None or rank > g["best_rank"]:
             g["best"], g["best_rank"] = f, rank
         is_m4a = f.get("ext") == "m4a" or str(f.get("acodec") or "").startswith("mp4a")
@@ -158,7 +303,7 @@ def _parse_audio_options(formats: list[dict]) -> tuple[list[AudioTrackOption], b
             g["m4a"], g["m4a_rank"] = f, rank
 
     if len(groups) < 2 or all(not k[0] and not k[1] for k in groups):
-        return [default], True
+        return [default], True, original_lang
 
     options: list[AudioTrackOption] = []
     for g in groups.values():
@@ -177,8 +322,48 @@ def _parse_audio_options(formats: list[dict]) -> tuple[list[AudioTrackOption], b
                 bitrate_kbps=rate or None,
             )
         )
-    options.sort(key=lambda o: (o.role != "Original", o.label))
-    return options, True
+
+    sys_lang = _primary_lang(get_system_language() if system_lang is None else system_lang)
+
+    def audio_sort_key(o: AudioTrackOption) -> tuple:
+        p = _primary_lang(o.language)
+        if o.role == "Original" or (original_lang and p == original_lang):
+            tier = 0
+        elif sys_lang and p == sys_lang:
+            tier = 1
+        else:
+            tier = 2
+        return (tier, o.role != "Original", o.role == "Audio Description", o.label.lower())
+
+    options.sort(key=audio_sort_key)
+    return options, True, original_lang
+
+
+def _parse_subtitle_options(
+    subtitles_dict: dict | None,
+    original_lang: str = "",
+    selected_audio_langs: set[str] | None = None,
+    system_lang: str | None = None,
+) -> list[SubtitleTrackOption]:
+    if not isinstance(subtitles_dict, dict):
+        return []
+    options: list[SubtitleTrackOption] = []
+    for lang_code, formats in subtitles_dict.items():
+        if not lang_code or lang_code == "live_chat" or not formats:
+            continue
+        code = str(lang_code)
+        raw_name = ""
+        if isinstance(formats, list) and isinstance(formats[0], dict):
+            raw_name = str(formats[0].get("name") or "").strip()
+        name = raw_name or _language_name(code)
+        label = name if name.lower() == code.lower() else f"{name} ({code})"
+        options.append(SubtitleTrackOption(lang_code=code, label=label, is_auto=False))
+    return sort_subtitle_options(
+        options,
+        original_lang=original_lang,
+        selected_audio_langs=selected_audio_langs,
+        system_lang=system_lang,
+    )
 
 
 def parse_metadata(url: str, data: dict) -> VideoMetadata:
@@ -190,7 +375,8 @@ def parse_metadata(url: str, data: dict) -> VideoMetadata:
                 thumb = t["url"]
                 break
     video_options = _parse_video_options(formats)
-    audio_options, has_sep = _parse_audio_options(formats)
+    audio_options, has_sep, original_lang = _parse_audio_options(formats, video_language=data.get("language"))
+    subtitles = _parse_subtitle_options(data.get("subtitles"), original_lang=original_lang)
     duration = data.get("duration")
     return VideoMetadata(
         url=url,
@@ -202,7 +388,36 @@ def parse_metadata(url: str, data: dict) -> VideoMetadata:
         video_options=video_options,
         audio_options=audio_options,
         has_separate_audio=has_sep,
+        subtitles=subtitles,
+        original_language=original_lang,
     )
+
+
+def _iter_console_lines(stream) -> Iterator[bytes]:
+    """Yield raw console lines split on both \\r and \\n as bytes arrive."""
+    buf = bytearray()
+    read1 = getattr(stream, "read1", None)
+    while True:
+        chunk = read1(1024) if read1 is not None else stream.read(64)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        while True:
+            idx_r = buf.find(b"\r")
+            idx_n = buf.find(b"\n")
+            if idx_r == -1 and idx_n == -1:
+                break
+            if idx_r == -1:
+                idx = idx_n
+            elif idx_n == -1:
+                idx = idx_r
+            else:
+                idx = min(idx_r, idx_n)
+            line = bytes(buf[:idx])
+            del buf[: idx + 1]
+            yield line
+    if buf:
+        yield bytes(buf)
 
 
 def parse_progress_line(line: str) -> tuple[str, dict] | None:
@@ -211,11 +426,28 @@ def parse_progress_line(line: str) -> tuple[str, dict] | None:
         return None
     m = PROGRESS_RE.search(line)
     if m:
+        pct = float(m.group("pct"))
+        frag_m = FRAG_RE.search(line)
+        if frag_m:
+            tot = int(frag_m.group("tot"))
+            if tot > 0:
+                pct = round(min(100.0, max(0.0, (int(frag_m.group("cur")) / tot) * 100.0)), 2)
         return "progress", {
-            "percent": float(m.group("pct")),
+            "percent": pct,
             "total": m.group("total"),
             "speed": (m.group("speed") or "").strip(),
             "eta": m.group("eta") or "",
+        }
+    m = ARIA2_PROGRESS_RE.search(line)
+    if m:
+        spd = (m.group("speed") or "").strip()
+        if spd and not spd.endswith("/s"):
+            spd += "/s"
+        return "progress", {
+            "percent": float(m.group("pct")),
+            "total": f"{m.group('downloaded')}/{m.group('total')}",
+            "speed": spd,
+            "eta": (m.group("eta") or "").strip(),
         }
     m = MERGER_RE.search(line)
     if m:
@@ -223,7 +455,7 @@ def parse_progress_line(line: str) -> tuple[str, dict] | None:
     m = EXTRACT_RE.search(line)
     if m:
         return "merging", {"detail": line, "output_path": m.group("path").strip()}
-    if line.startswith(("[Merger]", "[Fixup", "[ExtractAudio]", "[VideoRemuxer]", "[VideoConvertor]")):
+    if line.startswith(("[Merger]", "[Fixup", "[ExtractAudio]", "[VideoRemuxer]", "[VideoConvertor]", "[EmbedSubtitle]")):
         return "merging", {"detail": line, "output_path": ""}
     m = DEST_RE.search(line)
     if m:
@@ -246,22 +478,28 @@ class YTDLPEngine:
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
+        if self.config.aria2c_path is not None:
+            aria_dir = str(self.config.aria2c_path.parent)
+            cur_path = env.get("PATH", "")
+            env["PATH"] = f"{aria_dir}{os.pathsep}{cur_path}" if cur_path else aria_dir
         return env
 
-    def _base_cmd(self) -> list[str]:
+    def _base_cmd(self, use_cookies: bool = False) -> list[str]:
         env = self.config.check_environment()
         if not env.yt_dlp_ok or self.config.yt_dlp_path is None:
             raise RuntimeError("yt-dlp was not found in the application folder or system PATH.")
         cmd = [str(self.config.yt_dlp_path), "--encoding", "utf-8"]
         if env.ffmpeg_ok and self.config.ffmpeg_path is not None:
             cmd += ["--ffmpeg-location", str(self.config.ffmpeg_path.parent)]
-        if env.cookies_ok:
+        if use_cookies and env.cookies_ok:
             cmd += ["--cookies", str(self.config.cookies_path)]
         return cmd
 
     # ----------------------------------------------------------------- metadata
-    def fetch_metadata(self, url: str) -> VideoMetadata:
-        cmd = self._base_cmd() + ["--dump-single-json", "--no-playlist", "--no-warnings", url]
+    def _run_metadata_attempt(self, url: str, use_cookies: bool) -> VideoMetadata:
+        cmd = self._base_cmd(use_cookies=use_cookies) + [
+            "--dump-single-json", "--no-playlist", "--no-warnings", url
+        ]
         try:
             proc = subprocess.run(
                 cmd, capture_output=True,
@@ -282,6 +520,21 @@ class YTDLPEngine:
         except json.JSONDecodeError as e:
             raise RuntimeError(f"Could not parse yt-dlp output: {e}")
         return parse_metadata(url, data)
+
+    def fetch_metadata(
+        self,
+        url: str,
+        on_log: Callable[[str], None] | None = None,
+        force_cookies: bool = False,
+    ) -> VideoMetadata:
+        try:
+            return self._run_metadata_attempt(url, use_cookies=force_cookies)
+        except RuntimeError as e:
+            if not force_cookies and self.config.check_environment().cookies_ok and _is_auth_restricted_error(str(e)):
+                if on_log:
+                    on_log("[auth] Access restricted anonymously — retrying with cookies.txt (8 threads)...")
+                return self._run_metadata_attempt(url, use_cookies=True)
+            raise
 
     # ------------------------------------------------------------------- update
     def update_engine(self, on_output: Callable[[str], None] | None = None) -> tuple[bool, str]:
@@ -308,32 +561,85 @@ class YTDLPEngine:
         return code == 0, summary
 
     # ----------------------------------------------------------------- download
-    def build_download_command(self, job: DownloadJob, has_separate_audio: bool = True) -> list[str]:
-        cmd = self._base_cmd() + [
+    @staticmethod
+    def _pick_audio_id(a: AudioTrackOption, keep_mkv: bool) -> str:
+        return a.best_format_id if keep_mkv else (a.m4a_format_id or a.best_format_id)
+
+    @staticmethod
+    def _audio_disposition_args(count: int) -> list[str]:
+        parts = ["-disposition:a:0", "default"]
+        for i in range(1, count):
+            parts += [f"-disposition:a:{i}", "0"]
+        return ["--postprocessor-args", "Merger+ffmpeg:" + " ".join(parts)]
+
+    def build_download_command(
+        self,
+        job: DownloadJob,
+        has_separate_audio: bool = True,
+        staging_dir: Path | None = None,
+        use_cookies: bool | None = None,
+    ) -> list[str]:
+        env = self.config.check_environment()
+        effective_cookies = bool(job.force_cookies if use_cookies is None else use_cookies) and env.cookies_ok
+        threads = 8 if effective_cookies else 16
+        stage = staging_dir if staging_dir is not None else get_job_staging_dir(job.job_id)
+        cmd = self._base_cmd(use_cookies=effective_cookies) + [
             "--newline", "--progress", "--no-playlist", "--windows-filenames",
-            "-o", str(self.config.downloads_dir / "%(title)s.%(ext)s"),
+            "--concurrent-fragments", str(threads),
+            "--http-chunk-size", "10M",
+            "-S", "proto:https",
+            "-P", f"temp:{stage}",
+            "-P", f"home:{self.config.downloads_dir}",
+            "-o", "%(title)s.%(ext)s",
         ]
-        a = job.audio_option
+        if env.aria2c_ok and self.config.aria2c_path is not None:
+            cmd += [
+                "--downloader", "aria2c",
+                "--downloader-args",
+                f"aria2c:-x {threads} -s {threads} -k 1M --min-split-size=1M --file-allocation=none --summary-interval=0 --console-log-level=warn",
+            ]
+        audios = job.selected_audios
         v = job.video_option
         if v.is_audio_only:
-            audio_id = a.best_format_id if job.keep_mkv else (a.m4a_format_id or a.best_format_id)
-            cmd += ["-f", f"{audio_id}/bestaudio/best"]
-            if not job.keep_mkv:
-                cmd += ["-x", "--audio-format", "m4a"]
+            if len(audios) >= 2:
+                audio_ids = [self._pick_audio_id(a, job.keep_mkv) for a in audios]
+                cmd += ["--audio-multistreams", "-f", "+".join(audio_ids)]
+                cmd += self._audio_disposition_args(len(audios))
+                cmd += ["--merge-output-format", "mkv" if job.keep_mkv else "m4a"]
+            else:
+                if len(audios) == 1:
+                    audio_id = self._pick_audio_id(audios[0], job.keep_mkv)
+                else:
+                    audio_id = "bestaudio" if job.keep_mkv else "bestaudio[ext=m4a]"
+                cmd += ["-f", f"{audio_id}/bestaudio/best"]
+                if not job.keep_mkv:
+                    cmd += ["-x", "--audio-format", "m4a"]
         else:
             video_id = v.best_format_id if job.keep_mkv else (v.mp4_format_id or v.best_format_id)
             if has_separate_audio:
-                if a.best_format_id == "bestaudio":
-                    if job.keep_mkv:
-                        fmt = f"{video_id}+bestaudio/{video_id}"
-                    else:
-                        fmt = f"{video_id}+bestaudio[ext=m4a]/{video_id}+bestaudio/{video_id}"
+                if len(audios) >= 2:
+                    audio_ids = [self._pick_audio_id(a, job.keep_mkv) for a in audios]
+                    cmd += ["--audio-multistreams"]
+                    fmt = f"{video_id}+" + "+".join(audio_ids)
+                    cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
+                    cmd += self._audio_disposition_args(len(audios))
                 else:
-                    audio_id = a.best_format_id if job.keep_mkv else (a.m4a_format_id or a.best_format_id)
-                    fmt = f"{video_id}+{audio_id}/{video_id}+bestaudio/{video_id}"
+                    if len(audios) == 1 and audios[0].best_format_id != "bestaudio":
+                        audio_id = self._pick_audio_id(audios[0], job.keep_mkv)
+                        fmt = f"{video_id}+{audio_id}/{video_id}+bestaudio/{video_id}"
+                    else:
+                        fmt = (f"{video_id}+bestaudio/{video_id}" if job.keep_mkv
+                               else f"{video_id}+bestaudio[ext=m4a]/{video_id}+bestaudio/{video_id}")
+                    cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
             else:
-                fmt = str(video_id)
-            cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
+                cmd += ["-f", str(video_id), "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
+
+        if job.selected_subtitles and not v.is_audio_only:
+            lang_codes = ",".join(s.lang_code for s in job.selected_subtitles)
+            cmd += ["--embed-subs", "--sub-langs", lang_codes]
+            if not job.keep_mkv:
+                cmd += ["--sub-format", "srt"]
+
         cmd.append(job.url)
         return cmd
 
@@ -371,18 +677,22 @@ class YTDLPEngine:
                 return str(best)
         return str(expected)
 
-    def run_download(
+    def _execute_download_attempt(
         self,
         job: DownloadJob,
+        has_separate_audio: bool,
+        staging_dir: Path,
+        use_cookies: bool,
         on_progress: Callable[[DownloadProgress], None],
         on_log: Callable[[str], None],
-        has_separate_audio: bool = True,
-    ) -> tuple[JobStatus, str]:
+    ) -> tuple[JobStatus, str, str]:
         try:
-            cmd = self.build_download_command(job, has_separate_audio)
+            cmd = self.build_download_command(
+                job, has_separate_audio, staging_dir=staging_dir, use_cookies=use_cookies
+            )
         except RuntimeError as e:
-            return JobStatus.FAILED, str(e)
-        started_at = time.time()
+            return JobStatus.FAILED, str(e), str(e)
+        staging_dir.mkdir(parents=True, exist_ok=True)
         with self._lock:
             self._cancelled = False
         try:
@@ -391,50 +701,79 @@ class YTDLPEngine:
                 creationflags=CREATE_NO_WINDOW, env=self._env(),
             )
         except OSError as e:
-            return JobStatus.FAILED, f"Could not start yt-dlp.exe: {e}"
+            return JobStatus.FAILED, f"Could not start yt-dlp.exe: {e}", str(e)
         with self._lock:
             self._active_proc = proc
 
-        # Weighted overall progress: video stream dominates, audio stream is small.
-        expect_two = (not job.video_option.is_audio_only) and has_separate_audio
-        weights = [0.88, 0.12] if expect_two else [1.0]
+        # Weighted overall progress: video stream dominates, audio tracks share the audio slice.
+        n_audio = max(1, len(job.selected_audios))
+        if job.video_option.is_audio_only:
+            weights = [1.0 / n_audio] * n_audio
+        elif has_separate_audio:
+            weights = [0.85] + [0.15 / n_audio] * n_audio
+        else:
+            weights = [1.0]
         stream_idx = 0
+        stream_max_pct = 0.0
+        media_streams_started = 0
+        is_sub_stream = False
         progress = DownloadProgress(stage="Starting", detail="Starting yt-dlp…")
         on_progress(progress)
         last_error = ""
+        diag_lines: list[str] = []
         last_speed = ""
         last_eta = ""
         assert proc.stdout is not None
         try:
-            for raw in proc.stdout:
-                line = _decode_console_bytes(raw).rstrip()
+            for raw in _iter_console_lines(proc.stdout):
+                line = ANSI_ESCAPE_RE.sub("", _decode_console_bytes(raw)).strip()
                 if not line:
                     continue
                 on_log(line)
-                if line.startswith("ERROR"):
+                if line.startswith("ERROR") or "HTTP Error" in line or _is_auth_restricted_error(line):
                     last_error = line
+                    diag_lines.append(line)
                 parsed = parse_progress_line(line)
                 if not parsed:
                     continue
                 kind, info = parsed
                 if kind == "destination":
-                    if info.get("output_path"):
-                        job.output_path = info["output_path"]
-                    if progress.percent > 0 and stream_idx < len(weights) - 1 and not info.get("already"):
-                        stream_idx += 1
+                    out_path = info.get("output_path") or ""
+                    if Path(out_path).suffix.lower() in SUBTITLE_EXTS:
+                        is_sub_stream = True
+                    else:
+                        is_sub_stream = False
+                        if out_path:
+                            job.output_path = out_path
+                        if media_streams_started > 0 and stream_idx < len(weights) - 1 and not info.get("already"):
+                            stream_idx += 1
+                            stream_max_pct = 0.0
+                            last_eta = ""
+                        media_streams_started += 1
                 elif kind == "progress":
+                    if is_sub_stream:
+                        progress = DownloadProgress(
+                            percent=progress.percent,
+                            stage="Downloading",
+                            detail="Downloading subtitles...",
+                        )
+                        on_progress(progress)
+                        continue
+                    stream_max_pct = max(stream_max_pct, info["percent"])
                     base = sum(weights[:stream_idx])
                     w = weights[min(stream_idx, len(weights) - 1)]
-                    overall = min(100.0, (base + w * info["percent"] / 100.0) * 100.0)
+                    overall = round(min(100.0, (base + w * stream_max_pct / 100.0) * 100.0), 2)
                     total = "" if _is_unknown_metric(info["total"]) else info["total"]
                     if not _is_unknown_metric(info["speed"]):
                         last_speed = info["speed"]
                     if not _is_unknown_metric(info["eta"]):
                         last_eta = info["eta"]
+                    elif info["percent"] >= 100.0:
+                        last_eta = ""
                     detail = ("Starting stream..." if not (last_speed or last_eta)
                               else f"Stream {min(stream_idx + 1, len(weights))}/{len(weights)}")
                     progress = DownloadProgress(
-                        percent=max(overall, progress.percent if stream_idx else 0.0),
+                        percent=max(overall, progress.percent),
                         total_size=total, speed=last_speed, eta=last_eta,
                         stage="Downloading", detail=detail,
                     )
@@ -454,11 +793,43 @@ class YTDLPEngine:
                 cancelled = self._cancelled
 
         if cancelled:
-            return JobStatus.CANCELLED, "Cancelled by user."
+            return JobStatus.CANCELLED, "Cancelled by user.", ""
         if code == 0:
-            job.output_path = self.resolve_output_path(job, started_at=started_at)
-            return JobStatus.COMPLETED, ""
-        return JobStatus.FAILED, last_error or f"yt-dlp exited with code {code}"
+            return JobStatus.COMPLETED, "", ""
+        err_msg = last_error or f"yt-dlp exited with code {code}"
+        return JobStatus.FAILED, err_msg, "\n".join(diag_lines) or err_msg
+
+    def run_download(
+        self,
+        job: DownloadJob,
+        on_progress: Callable[[DownloadProgress], None],
+        on_log: Callable[[str], None],
+        has_separate_audio: bool = True,
+        force_cookies: bool = False,
+    ) -> tuple[JobStatus, str]:
+        staging_dir = get_job_staging_dir(job.job_id)
+        started_at = time.time()
+        use_cookies = bool(force_cookies or job.force_cookies)
+        try:
+            status, msg, diag = self._execute_download_attempt(
+                job, has_separate_audio, staging_dir, use_cookies, on_progress, on_log
+            )
+            if (
+                status == JobStatus.FAILED
+                and not use_cookies
+                and self.config.check_environment().cookies_ok
+                and _is_auth_restricted_error(diag or msg)
+            ):
+                on_log("[auth] Access restricted anonymously — retrying with cookies.txt (8 threads)...")
+                cleanup_staging_dir(staging_dir)
+                status, msg, _ = self._execute_download_attempt(
+                    job, has_separate_audio, staging_dir, True, on_progress, on_log
+                )
+            if status == JobStatus.COMPLETED:
+                job.output_path = self.resolve_output_path(job, started_at=started_at)
+            return status, msg
+        finally:
+            cleanup_staging_dir(staging_dir)
 
     def cancel_active_download(self) -> bool:
         """Kill the active yt-dlp process tree (including child ffmpeg.exe)."""

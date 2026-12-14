@@ -10,10 +10,11 @@ from .models import EnvironmentStatus
 
 def resolve_binary(base_dir: Path, name: str) -> tuple[Path | None, str]:
     """Check base_dir first for a portable binary, then fall back to system PATH."""
-    for candidate in (base_dir / f"{name}.exe", base_dir / name):
+    stem = name[:-4] if name.lower().endswith(".exe") else name
+    for candidate in (base_dir / f"{stem}.exe", base_dir / stem):
         if candidate.is_file():
             return candidate.resolve(), "local"
-    for lookup in (name, f"{name}.exe"):
+    for lookup in (stem, f"{stem}.exe"):
         found = shutil.which(lookup)
         if found:
             return Path(found).resolve(), "PATH"
@@ -55,9 +56,11 @@ class AppConfig:
         self.yt_dlp_path: Path | None = None
         self.ffmpeg_path: Path | None = None
         self.ffprobe_path: Path | None = None
+        self.aria2c_path: Path | None = None
         self.yt_dlp_source: str = "missing"
         self.ffmpeg_source: str = "missing"
         self.ffprobe_source: str = "missing"
+        self.aria2c_source: str = "missing"
         self.default_cookies_path: Path = self.base_dir / "cookies.txt"
         self.cookies_path: Path = self.default_cookies_path
         self.downloads_dir: Path = get_downloads_dir()
@@ -67,6 +70,7 @@ class AppConfig:
         self.yt_dlp_path, self.yt_dlp_source = resolve_binary(self.base_dir, "yt-dlp")
         self.ffmpeg_path, self.ffmpeg_source = resolve_binary(self.base_dir, "ffmpeg")
         self.ffprobe_path, self.ffprobe_source = resolve_binary(self.base_dir, "ffprobe")
+        self.aria2c_path, self.aria2c_source = resolve_binary(self.base_dir, "aria2c")
 
     def set_cookies_path(self, path: Path) -> None:
         self.cookies_path = Path(path)
@@ -97,4 +101,5 @@ class AppConfig:
             cookies_ok=self._cookies_valid(self.cookies_path),
             cookies_path=self.cookies_path,
             base_dir=self.base_dir,
+            aria2c_ok=self.aria2c_path is not None and self.aria2c_path.is_file(),
         )

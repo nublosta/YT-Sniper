@@ -18,11 +18,15 @@ from .models import (
     AudioTrackOption,
     DownloadJob,
     DownloadProgress,
+    ErrorCategory,
     JobStatus,
     SubtitleTrackOption,
+    TranslatedError,
     VideoFormatOption,
     VideoMetadata,
 )
+
+DEFAULT_PLAYER_CLIENT = "tv,visionos"
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SUBTITLE_EXTS = {".vtt", ".srt", ".ass", ".ssa", ".ttml", ".srv1", ".srv2", ".srv3", ".json3", ".lrc"}
@@ -135,20 +139,151 @@ ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 AUTH_ERROR_PATTERNS = (
     "sign in",
     "confirm your age",
+    "age-restricted",
+    "inappropriate for some users",
     "not a bot",
     "members-only",
     "member-only",
     "join this channel",
+    "channel's members",
     "private video",
     "login required",
+    "use --cookies",
     "403",
     "401",
 )
 
 
 def _is_auth_restricted_error(text: str) -> bool:
-    low = (text or "").lower()
+    low = (text or "").replace("’", "'").lower()
     return any(pat in low for pat in AUTH_ERROR_PATTERNS)
+
+
+class UserCancelledError(Exception):
+    """Raised when the user cancels a modal fallback or auth prompt."""
+
+
+class EngineError(RuntimeError):
+    """Error carrying both a human-readable message and raw diagnostic log."""
+
+    def __init__(self, translated: TranslatedError) -> None:
+        self.translated = translated
+        super().__init__(translated.reason)
+
+
+def translate_error(raw_text: str, *, used_cookies: bool = False) -> TranslatedError:
+    """Translate raw yt-dlp/ffmpeg/aria2c errors into plain-English explanations."""
+    raw = (raw_text or "").strip()
+    low = raw.replace("’", "'").lower()
+
+    if any(k in low for k in ("yt-dlp was not found", "yt-dlp.exe not found", "ffmpeg was not found",
+                              "ffmpeg not found", "ffprobe not found")):
+        return TranslatedError(
+            ErrorCategory.DEPENDENCY_MISSING,
+            "Required dependency (yt-dlp or ffmpeg) is missing. Use the dependency guide or click Reload.",
+            raw,
+        )
+
+    if any(k in low for k in ("geo-restricted", "not available in your country",
+                              "made this video available in your country")):
+        return TranslatedError(
+            ErrorCategory.VIDEO_UNAVAILABLE,
+            "This video is geo-restricted and not available in your region.",
+            raw,
+        )
+
+    if any(k in low for k in ("live event will begin", "premieres in", "this live event",
+                              "live stream recording is not available", "is offline", "upcoming")):
+        return TranslatedError(
+            ErrorCategory.VIDEO_UNAVAILABLE,
+            "This video is an active live stream or upcoming premiere that cannot be downloaded yet.",
+            raw,
+        )
+
+    if any(k in low for k in ("requested format is not available", "no video formats found",
+                              "only images are available", "no suitable formats",
+                              "requested subtitle", "requested format not available")):
+        return TranslatedError(
+            ErrorCategory.FORMAT_UNAVAILABLE,
+            "The requested video quality, audio track, or subtitle is not available for this video. "
+            "Try refreshing or choosing a different quality.",
+            raw,
+        )
+
+    is_members = any(k in low for k in ("members-only", "member-only", "join this channel", "channel's members"))
+    is_age = any(k in low for k in ("confirm your age", "age-restricted", "inappropriate for some users"))
+    is_private = "private video" in low
+    is_bot = "not a bot" in low
+    is_signin = any(k in low for k in ("sign in", "login required", "use --cookies"))
+    if is_members or is_age or is_private or is_bot or is_signin:
+        if used_cookies:
+            return TranslatedError(
+                ErrorCategory.COOKIES_INVALID,
+                "Your cookies.txt appears expired, invalid, or lacks access to this video. "
+                "Re-export a fresh cookies.txt file and click Reload.",
+                raw,
+            )
+        if is_members:
+            detail = "This video is Members-only and requires a valid cookies.txt from an enrolled account."
+        elif is_age:
+            detail = "This video is age-restricted and requires sign-in via a valid cookies.txt file."
+        elif is_private:
+            detail = "This video is private and requires authorized access via a valid cookies.txt file."
+        elif is_bot:
+            detail = "YouTube requested anti-bot verification. Please configure a valid cookies.txt file."
+        else:
+            detail = "This video requires sign-in and cannot be downloaded without a valid cookies.txt file."
+        return TranslatedError(ErrorCategory.AUTH_REQUIRED, detail, raw)
+
+    is_po_or_403 = any(k in low for k in ("po token", "po_token", "gvs po token", "http error 403",
+                                          "403: forbidden", "403 forbidden", "http error 401",
+                                          "401: unauthorized", "401 unauthorized"))
+    if is_po_or_403:
+        if used_cookies:
+            return TranslatedError(
+                ErrorCategory.COOKIES_INVALID,
+                "YouTube returned HTTP 401/403 while using cookies.txt — your cookies may be expired or invalid. "
+                "Re-export a fresh cookies.txt file and click Reload.",
+                raw,
+            )
+        return TranslatedError(
+            ErrorCategory.HTTP_BLOCKED,
+            "YouTube blocked the request (HTTP 403 / PO-token restriction). "
+            "Try updating yt-dlp or configuring a valid cookies.txt file.",
+            raw,
+        )
+
+    if any(k in low for k in ("video unavailable", "this video is unavailable", "video has been removed",
+                              "has been deleted", "account associated with this video has been terminated",
+                              "no longer available")):
+        return TranslatedError(
+            ErrorCategory.VIDEO_UNAVAILABLE,
+            "This video is unavailable, deleted, or has been removed by the uploader.",
+            raw,
+        )
+
+    if any(k in low for k in ("timed out", "timeout", "getaddrinfo", "failed to resolve",
+                              "name or service not known", "connection reset", "connection refused",
+                              "unable to download webpage", "network is unreachable",
+                              "ssl:", "eof occurred", "aria2c exited", "aria2")):
+        if "aria2" in low:
+            return TranslatedError(
+                ErrorCategory.NETWORK_ERROR,
+                "aria2c failed to connect or timed out during multi-connection download. "
+                "Check your connection or try again.",
+                raw,
+            )
+        return TranslatedError(
+            ErrorCategory.NETWORK_ERROR,
+            "Network or DNS timeout while contacting YouTube. Check your internet connection and try again.",
+            raw,
+        )
+
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    err_lines = [ln for ln in lines if ln.upper().startswith("ERROR")]
+    chosen = err_lines[-1] if err_lines else (lines[-1] if lines else "Download failed with an unexpected error.")
+    cleaned = re.sub(r"^ERROR:\s*(?:\[[^\]]+\]\s*[^:]+:\s*)?", "", chosen, flags=re.IGNORECASE).strip()
+    return TranslatedError(ErrorCategory.UNKNOWN, cleaned or chosen, raw)
 PROGRESS_RE = re.compile(
     r"\[download\]\s+(?P<pct>\d+(?:\.\d+)?)%\s+of\s+~?\s*(?P<total>\S+)"
     r"(?:\s+in\s+\S+)?(?:\s+at\s+(?P<speed>[^(\r\n]+?))?(?:\s+ETA\s+(?P<eta>\S+))?(?:\s+\(frag.*\))?\s*$"
@@ -478,19 +613,34 @@ class YTDLPEngine:
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
+        extra_dirs: list[str] = []
         if self.config.aria2c_path is not None:
-            aria_dir = str(self.config.aria2c_path.parent)
+            extra_dirs.append(str(self.config.aria2c_path.parent))
+        if self.config.deno_path is not None:
+            d = str(self.config.deno_path.parent)
+            if d not in extra_dirs:
+                extra_dirs.append(d)
+        if extra_dirs:
             cur_path = env.get("PATH", "")
-            env["PATH"] = f"{aria_dir}{os.pathsep}{cur_path}" if cur_path else aria_dir
+            prefix = os.pathsep.join(extra_dirs)
+            env["PATH"] = f"{prefix}{os.pathsep}{cur_path}" if cur_path else prefix
         return env
 
     def _base_cmd(self, use_cookies: bool = False) -> list[str]:
         env = self.config.check_environment()
         if not env.yt_dlp_ok or self.config.yt_dlp_path is None:
-            raise RuntimeError("yt-dlp was not found in the application folder or system PATH.")
+            raise EngineError(
+                TranslatedError(
+                    ErrorCategory.DEPENDENCY_MISSING,
+                    "yt-dlp was not found in the application folder or system PATH.",
+                )
+            )
         cmd = [str(self.config.yt_dlp_path), "--encoding", "utf-8"]
         if env.ffmpeg_ok and self.config.ffmpeg_path is not None:
             cmd += ["--ffmpeg-location", str(self.config.ffmpeg_path.parent)]
+        if env.deno_ok:
+            cmd += ["--js-runtimes", "deno"]
+        cmd += ["--extractor-args", f"youtube:player_client={DEFAULT_PLAYER_CLIENT}"]
         if use_cookies and env.cookies_ok:
             cmd += ["--cookies", str(self.config.cookies_path)]
         return cmd
@@ -505,20 +655,22 @@ class YTDLPEngine:
                 cmd, capture_output=True,
                 creationflags=CREATE_NO_WINDOW, env=self._env(), timeout=120,
             )
-        except FileNotFoundError:
-            raise RuntimeError(f"yt-dlp.exe not found at {self.config.yt_dlp_path}")
+        except FileNotFoundError as e:
+            raw = f"yt-dlp.exe not found at {self.config.yt_dlp_path}: {e}"
+            raise EngineError(translate_error(raw, used_cookies=use_cookies))
         except subprocess.TimeoutExpired:
-            raise RuntimeError("Timed out while fetching video metadata.")
+            raise EngineError(translate_error("Timed out while fetching video metadata.", used_cookies=use_cookies))
         out_text = _decode_console_bytes(proc.stdout or b"")
         err_text = _decode_console_bytes(proc.stderr or b"")
         if proc.returncode != 0 or not out_text.strip():
-            err = err_text.strip().splitlines()
-            msg = "\n".join(err[-3:]) if err else f"yt-dlp exited with code {proc.returncode}"
-            raise RuntimeError(msg)
+            raw = err_text.strip() or f"yt-dlp exited with code {proc.returncode}"
+            raise EngineError(translate_error(raw, used_cookies=use_cookies))
         try:
             data = json.loads(out_text)
         except json.JSONDecodeError as e:
-            raise RuntimeError(f"Could not parse yt-dlp output: {e}")
+            raise EngineError(
+                TranslatedError(ErrorCategory.UNKNOWN, f"Could not parse yt-dlp metadata output: {e}", out_text[:1000])
+            )
         return parse_metadata(url, data)
 
     def fetch_metadata(
@@ -526,14 +678,26 @@ class YTDLPEngine:
         url: str,
         on_log: Callable[[str], None] | None = None,
         force_cookies: bool = False,
+        on_auth_required: Callable[[], bool] | None = None,
     ) -> VideoMetadata:
         try:
             return self._run_metadata_attempt(url, use_cookies=force_cookies)
-        except RuntimeError as e:
-            if not force_cookies and self.config.check_environment().cookies_ok and _is_auth_restricted_error(str(e)):
-                if on_log:
-                    on_log("[auth] Access restricted anonymously — retrying with cookies.txt (8 threads)...")
-                return self._run_metadata_attempt(url, use_cookies=True)
+        except EngineError as e:
+            is_auth_or_block = (
+                e.translated.category in (ErrorCategory.AUTH_REQUIRED, ErrorCategory.HTTP_BLOCKED)
+                or _is_auth_restricted_error(e.translated.raw_log)
+            )
+            if not force_cookies and is_auth_or_block:
+                if self.config.check_environment().cookies_ok:
+                    if on_log:
+                        on_log("[auth] Access restricted anonymously — retrying with cookies.txt (8 threads)...")
+                    return self._run_metadata_attempt(url, use_cookies=True)
+                if e.translated.category == ErrorCategory.AUTH_REQUIRED and on_auth_required is not None:
+                    if not on_auth_required() or not self.config.check_environment().cookies_ok:
+                        raise UserCancelledError("Cancelled by user.")
+                    if on_log:
+                        on_log("[auth] cookies.txt configured — retrying with cookies.txt (8 threads)...")
+                    return self._run_metadata_attempt(url, use_cookies=True)
             raise
 
     # ------------------------------------------------------------------- update
@@ -688,7 +852,10 @@ class YTDLPEngine:
     ) -> tuple[JobStatus, str, str]:
         try:
             cmd = self.build_download_command(
-                job, has_separate_audio, staging_dir=staging_dir, use_cookies=use_cookies
+                job,
+                has_separate_audio,
+                staging_dir=staging_dir,
+                use_cookies=use_cookies,
             )
         except RuntimeError as e:
             return JobStatus.FAILED, str(e), str(e)
@@ -721,6 +888,7 @@ class YTDLPEngine:
         on_progress(progress)
         last_error = ""
         diag_lines: list[str] = []
+        recent_lines: list[str] = []
         last_speed = ""
         last_eta = ""
         assert proc.stdout is not None
@@ -730,10 +898,19 @@ class YTDLPEngine:
                 if not line:
                     continue
                 on_log(line)
-                if line.startswith("ERROR") or "HTTP Error" in line or _is_auth_restricted_error(line):
+                parsed = parse_progress_line(line)
+                if not parsed or parsed[0] != "progress":
+                    recent_lines.append(line)
+                    if len(recent_lines) > 20:
+                        recent_lines.pop(0)
+                if (
+                    line.startswith("ERROR")
+                    or "HTTP Error" in line
+                    or "aria2c exited" in line
+                    or _is_auth_restricted_error(line)
+                ):
                     last_error = line
                     diag_lines.append(line)
-                parsed = parse_progress_line(line)
                 if not parsed:
                     continue
                 kind, info = parsed
@@ -797,7 +974,8 @@ class YTDLPEngine:
         if code == 0:
             return JobStatus.COMPLETED, "", ""
         err_msg = last_error or f"yt-dlp exited with code {code}"
-        return JobStatus.FAILED, err_msg, "\n".join(diag_lines) or err_msg
+        raw_diag = "\n".join(diag_lines) if diag_lines else ("\n".join(recent_lines) or err_msg)
+        return JobStatus.FAILED, err_msg, raw_diag
 
     def run_download(
         self,
@@ -806,27 +984,50 @@ class YTDLPEngine:
         on_log: Callable[[str], None],
         has_separate_audio: bool = True,
         force_cookies: bool = False,
+        on_auth_required: Callable[[], bool] | None = None,
     ) -> tuple[JobStatus, str]:
         staging_dir = get_job_staging_dir(job.job_id)
         started_at = time.time()
         use_cookies = bool(force_cookies or job.force_cookies)
+        used_cookies = use_cookies and self.config.check_environment().cookies_ok
         try:
             status, msg, diag = self._execute_download_attempt(
                 job, has_separate_audio, staging_dir, use_cookies, on_progress, on_log
             )
-            if (
-                status == JobStatus.FAILED
-                and not use_cookies
-                and self.config.check_environment().cookies_ok
-                and _is_auth_restricted_error(diag or msg)
-            ):
-                on_log("[auth] Access restricted anonymously — retrying with cookies.txt (8 threads)...")
-                cleanup_staging_dir(staging_dir)
-                status, msg, _ = self._execute_download_attempt(
-                    job, has_separate_audio, staging_dir, True, on_progress, on_log
+            if status == JobStatus.FAILED:
+                translated = translate_error(diag or msg, used_cookies=used_cookies)
+                is_auth_or_block = (
+                    translated.category in (ErrorCategory.AUTH_REQUIRED, ErrorCategory.HTTP_BLOCKED)
+                    or _is_auth_restricted_error(diag or msg)
                 )
+                if not use_cookies and is_auth_or_block:
+                    if self.config.check_environment().cookies_ok:
+                        on_log("[auth] Access restricted anonymously — retrying with cookies.txt (8 threads)...")
+                        cleanup_staging_dir(staging_dir)
+                        used_cookies = True
+                        status, msg, diag = self._execute_download_attempt(
+                            job, has_separate_audio, staging_dir, True, on_progress, on_log
+                        )
+                    elif translated.category == ErrorCategory.AUTH_REQUIRED and on_auth_required is not None:
+                        if not on_auth_required() or not self.config.check_environment().cookies_ok:
+                            cleanup_staging_dir(staging_dir)
+                            return JobStatus.CANCELLED, "Cancelled by user."
+                        on_log("[auth] cookies.txt configured — retrying with cookies.txt (8 threads)...")
+                        cleanup_staging_dir(staging_dir)
+                        used_cookies = True
+                        status, msg, diag = self._execute_download_attempt(
+                            job, has_separate_audio, staging_dir, True, on_progress, on_log
+                        )
+
             if status == JobStatus.COMPLETED:
                 job.output_path = self.resolve_output_path(job, started_at=started_at)
+                return status, msg
+
+            if status == JobStatus.FAILED:
+                final_t = translate_error(diag or msg, used_cookies=used_cookies)
+                job.raw_error_log = final_t.raw_log or diag or msg
+                return JobStatus.FAILED, final_t.reason
+
             return status, msg
         finally:
             cleanup_staging_dir(staging_dir)

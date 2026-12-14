@@ -5,6 +5,24 @@ from enum import Enum
 from pathlib import Path
 
 
+class ErrorCategory(str, Enum):
+    AUTH_REQUIRED = "auth_required"
+    COOKIES_INVALID = "cookies_invalid"
+    HTTP_BLOCKED = "http_blocked"
+    FORMAT_UNAVAILABLE = "format_unavailable"
+    VIDEO_UNAVAILABLE = "video_unavailable"
+    NETWORK_ERROR = "network_error"
+    DEPENDENCY_MISSING = "dependency_missing"
+    UNKNOWN = "unknown"
+
+
+@dataclass
+class TranslatedError:
+    category: ErrorCategory
+    reason: str
+    raw_log: str = ""
+
+
 @dataclass
 class EnvironmentStatus:
     yt_dlp_ok: bool
@@ -14,6 +32,7 @@ class EnvironmentStatus:
     cookies_path: Path
     base_dir: Path
     aria2c_ok: bool = False
+    deno_ok: bool = False
 
 
 @dataclass
@@ -92,3 +111,4 @@ class DownloadJob:
     output_path: str = ""
     has_separate_audio: bool = True
     force_cookies: bool = False
+    raw_error_log: str = ""

@@ -5,7 +5,7 @@ A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-d
 ## Overview & Features
 
 - **Dark Modern UI**: Built with `CustomTkinter`, featuring borderless embedded multi-select dropdown panels.
-- **Automatic Environment Detection**: Checks for `yt-dlp`, `ffmpeg`, `ffprobe`, and optional `aria2c` in the application folder first, then falls back to your system `PATH`.
+- **Automatic Environment Detection**: Checks for `yt-dlp`, `ffmpeg`, `ffprobe`, and optional `aria2c` / `deno` in the application folder first, then falls back to your system `PATH`.
 - **URL Input & Clipboard Watcher**: Includes **Paste & Fetch**, **Auto-detect URL from Clipboard**, layout-independent keyboard shortcuts (`Ctrl+V`, `Ctrl+C`, `Ctrl+X`, `Ctrl+A` regardless of active Windows keyboard layout), and dark right-click context menus.
 - **Multi-Track Audio Selection**: Select one or multiple audio streams (`--audio-multistreams`), automatically setting the first checked track as the default audio stream in the output file.
 - **Embedded Multi-Language Subtitles**: Multi-select human-authored subtitle tracks (`--embed-subs`). Automatically converts subtitles to `srt`/`mov_text` for `.mp4` compatibility, or keeps native streams when **Keep original codecs / MKV** is enabled.
@@ -16,8 +16,13 @@ A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-d
   4. Alphabetical order
   Dropdowns with more than 8 tracks automatically show a quick-search filter box.
 - **Anonymous-First Downloading (16 Threads) with Automatic Cookie Fallback (8 Threads)**:
-  - Downloads public videos anonymously first at up to **16 threads**, preferring direct HTTPS streams (`-S proto:https`) to avoid authenticated throttling.
-  - If a video is age-restricted, members-only, private, or hits a bot/HTTP 403 check and `cookies.txt` is loaded (`Cookies: Auto-Fallback`), YT-Sniper cleans partial temp files and automatically retries with `cookies.txt` at **8 threads**.
+  - Uses the `tv,visionos` extractor strategy (with `deno` JS runtime when available) for complete format, audio, and subtitle tracks.
+  - Downloads public videos anonymously first at up to **16 threads**, preferring direct HTTPS streams (`-S proto:https`) for full-speed `aria2c` acceleration.
+  - If a video is age-restricted, members-only, private, or requires bot verification:
+    - When `cookies.txt` is loaded (`Cookies: Auto-Fallback`), cleans partial temp files and automatically retries at **8 threads**.
+    - When `cookies.txt` is not configured, prompts you directly with a dark **Select cookies.txt** dialog.
+- **Human-Readable Error Diagnostics**: Translates raw `yt-dlp`, `ffmpeg`, and `aria2c` errors (missing/expired cookies, HTTP 403 / PO-token blocks, unavailable formats/tracks, geo-locks, live streams, network timeouts) into clear plain-English modal dialogs with a **Copy Raw Log** button.
+- **Guided Dependency Onboarding**: Missing `yt-dlp`, `ffmpeg`/`ffprobe`, or `aria2c` triggers a dark guided modal with direct links to official GitHub releases, exact filenames/archives to extract, a one-click **Open YT-Sniper Folder** button, and **Reload & Check Again**. Clicking any **Missing** status badge in the top bar opens its guide directly.
 - **Optional `aria2c` Acceleration**: Automatically detects `aria2c.exe` (local folder or `PATH`) to split direct HTTPS streams across 8/16 parallel connections, with a quality-aware speed hint in the UI.
 - **Isolated `%TEMP%` Staging & Clean Cancel**: Stages all intermediate video, audio, subtitle, and partial files in `%TEMP%\YT-Sniper\<job_id>` and places only the final merged file in `%USERPROFILE%\Downloads`. Clicking **Cancel** terminates the full `yt-dlp`/`ffmpeg`/`aria2c` process tree and deletes the staging folder immediately; stale temp folders older than 24 hours are purged on startup.
 - **Copyable Log Console & Clear Logs**: Read-only live log console supporting `Ctrl+C` / `Ctrl+A`, right-click `Copy Selected` / `Copy All Logs`, and a **Clear Logs** button.
@@ -26,8 +31,8 @@ A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-d
 
 - **Windows 10 / 11**
 - **Python 3.10+** (for running from source or building the standalone `.exe`)
-- **`yt-dlp`** and **`ffmpeg`** (`ffprobe` recommended for metadata/post-processing)
-- **Optional: `aria2c`** (recommended for multi-connection HTTPS boost on 1440p/4K streams)
+- **`yt-dlp`**, **`ffmpeg`**, and **`ffprobe`** (both `ffmpeg` and `ffprobe` are required for merging and post-processing)
+- **Optional: `aria2c` & `deno`** (`aria2c` enables multi-connection HTTPS boost on 1440p/4K streams; `deno` provides a JS runtime for `yt-dlp` when needed)
 
 You can install the tools via `winget` on system `PATH`, or place portable `.exe` binaries next to `main.py` / `YT-Sniper.exe`:
 
@@ -58,7 +63,7 @@ You can install the tools via `winget` on system `PATH`, or place portable `.exe
 
 ### Building a Standalone Executable (Optional)
 
-Run `build.bat` to package the app with PyInstaller into `YT-Sniper.exe` in the project root:
+Run `build.bat` to package the app with PyInstaller into `YT-Sniper.exe` in the project root, embedding the custom multi-resolution application icon (`assets/yt_sniper.ico`) into both the executable and all app/dialog windows:
 
 ```cmd
 build.bat
@@ -68,7 +73,7 @@ Place `YT-Sniper.exe` alongside `yt-dlp.exe`, `ffmpeg.exe` (and optionally `aria
 
 ## Usage
 
-1. Check the top status bar to confirm `yt-dlp` and `ffmpeg` show **Ready**.
+1. Check the top status bar to confirm `yt-dlp` and `ffmpeg` show **Ready** (click any **Missing** badge for step-by-step installation links and instructions).
 2. Paste a YouTube URL and click **Paste & Fetch** (or enable **Auto-detect URL from Clipboard**).
 3. Choose **Video Quality**, **Audio Tracks** (multi-select), **Subtitles** (multi-select), and whether to **Keep original codecs / MKV**.
 4. Click **Download** to queue the job. Finished files are saved to your Windows `Downloads` folder; use **Open Folder** to open it directly, or **Clear Logs** / **Clear Finished** to tidy the panel.

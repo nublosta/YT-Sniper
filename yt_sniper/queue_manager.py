@@ -16,10 +16,12 @@ class DownloadQueueManager:
         engine: YTDLPEngine,
         on_job_updated: Callable[[DownloadJob], None],
         on_log: Callable[[str], None],
+        on_auth_required: Callable[[], bool] | None = None,
     ) -> None:
         self.engine = engine
         self.on_job_updated = on_job_updated
         self.on_log = on_log
+        self.on_auth_required = on_auth_required
         self._queue: queue.Queue[DownloadJob | None] = queue.Queue()
         self._jobs: dict[str, DownloadJob] = {}
         self._lock = threading.Lock()
@@ -85,7 +87,13 @@ class DownloadQueueManager:
                 self.on_job_updated(job)
 
             try:
-                status, msg = self.engine.run_download(job, on_progress, self.on_log, job.has_separate_audio)
+                status, msg = self.engine.run_download(
+                    job,
+                    on_progress,
+                    self.on_log,
+                    job.has_separate_audio,
+                    on_auth_required=self.on_auth_required,
+                )
             except Exception as e:  # noqa: BLE001
                 status, msg = JobStatus.FAILED, str(e)
 

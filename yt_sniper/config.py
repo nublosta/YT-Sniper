@@ -32,6 +32,19 @@ def get_downloads_dir() -> Path:
     return Path(os.path.join(os.path.expanduser("~"), "Downloads"))
 
 
+def get_icon_path() -> Path | None:
+    """Locate assets/yt_sniper.ico from PyInstaller bundle or source directory."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "assets" / "yt_sniper.ico"
+        if bundled.is_file():
+            return bundled.resolve()
+    local = get_base_dir() / "assets" / "yt_sniper.ico"
+    if local.is_file():
+        return local.resolve()
+    return None
+
+
 THEME = {
     "bg": "#0F1117",
     "surface": "#171A23",
@@ -57,10 +70,12 @@ class AppConfig:
         self.ffmpeg_path: Path | None = None
         self.ffprobe_path: Path | None = None
         self.aria2c_path: Path | None = None
+        self.deno_path: Path | None = None
         self.yt_dlp_source: str = "missing"
         self.ffmpeg_source: str = "missing"
         self.ffprobe_source: str = "missing"
         self.aria2c_source: str = "missing"
+        self.deno_source: str = "missing"
         self.default_cookies_path: Path = self.base_dir / "cookies.txt"
         self.cookies_path: Path = self.default_cookies_path
         self.downloads_dir: Path = get_downloads_dir()
@@ -71,6 +86,7 @@ class AppConfig:
         self.ffmpeg_path, self.ffmpeg_source = resolve_binary(self.base_dir, "ffmpeg")
         self.ffprobe_path, self.ffprobe_source = resolve_binary(self.base_dir, "ffprobe")
         self.aria2c_path, self.aria2c_source = resolve_binary(self.base_dir, "aria2c")
+        self.deno_path, self.deno_source = resolve_binary(self.base_dir, "deno")
 
     def set_cookies_path(self, path: Path) -> None:
         self.cookies_path = Path(path)
@@ -102,4 +118,5 @@ class AppConfig:
             cookies_path=self.cookies_path,
             base_dir=self.base_dir,
             aria2c_ok=self.aria2c_path is not None and self.aria2c_path.is_file(),
+            deno_ok=self.deno_path is not None and self.deno_path.is_file(),
         )

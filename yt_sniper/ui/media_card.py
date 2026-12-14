@@ -498,7 +498,7 @@ class MediaCard(ctk.CTkFrame):
         self.title_lbl.configure(text="Fetching metadata…")
         self.channel_lbl.configure(text=url)
         self.duration_lbl.configure(text="")
-        self.status_lbl.configure(text="")
+        self.status_lbl.configure(text="", text_color=THEME["error"])
         self.thumb.configure(image=self._placeholder)
         self.speed_hint_lbl.configure(text="")
         self.loading.grid()
@@ -516,7 +516,15 @@ class MediaCard(ctk.CTkFrame):
         self._stop_loading()
         self.title_lbl.configure(text="Could not load video")
         self.channel_lbl.configure(text="")
-        self.status_lbl.configure(text=message)
+        self.status_lbl.configure(text=message, text_color=THEME["error"])
+
+    def show_cancelled(self, token: int) -> None:
+        if token != self._token:
+            return
+        self._stop_loading()
+        self.title_lbl.configure(text="Fetch cancelled")
+        self.channel_lbl.configure(text="Paste another URL above to continue.")
+        self.status_lbl.configure(text="", text_color=THEME["text_muted"])
 
     def show_metadata(self, token: int, meta: VideoMetadata) -> None:
         if token != self._token:

@@ -1,0 +1,695 @@
+from __future__ import annotations
+
+import json
+import re
+import tempfile
+import tkinter as tk
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from yt_sniper.clipboard import extract_url, extract_urls, short_url_title
+from yt_sniper.config import AppConfig, get_downloads_dir, get_locales_dir
+from yt_sniper.engine import (
+    YTDLPEngine,
+    check_disk_space,
+    estimate_job_size_bytes,
+    translate_error,
+)
+from yt_sniper.i18n import (
+    SUPPORTED_CODES,
+    SUPPORTED_LANGUAGES,
+    detect_system_locale,
+    get_language,
+    normalize_locale_code,
+    t,
+)
+from yt_sniper.models import (
+    AudioTrackOption,
+    DownloadJob,
+    DownloadProgress,
+    EnvironmentStatus,
+    ErrorCategory,
+    JobStatus,
+    TranslatedError,
+    VideoFormatOption,
+    VideoMetadata,
+)
+from yt_sniper.ui.app import YTSniperApp
+from yt_sniper.ui.dialogs import (
+    AuthRequiredDialog,
+    DependencyGuideDialog,
+    ErrorDialog,
+    ToolsAndCookiesDialog,
+)
+from yt_sniper.ui.queue_panel import QueuePanel
+
+PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
+
+EXPECTED_FETCH_PAIRS = {
+    "en": ("Fetch", "Paste & Fetch"),
+    "uk": ("Знайти", "Вставити й знайти"),
+    "es": ("Obtener", "Pegar y obtener"),
+    "pt_BR": ("Buscar", "Colar e buscar"),
+    "hi": ("लाएं", "पेस्ट करें और लाएं"),
+    "id": ("Ambil", "Tempel & Ambil"),
+    "tr": ("Getir", "Yapıştır ve Getir"),
+    "pl": ("Wczytaj", "Wklej i wczytaj"),
+    "de": ("Abrufen", "Einfügen & Abrufen"),
+}
+
+
+class LocalizationAndUITests(unittest.TestCase):
+    def test_supported_languages_exact_9_without_ru(self) -> None:
+        expected = {"en", "uk", "es", "pt_BR", "hi", "id", "tr", "pl", "de"}
+        self.assertEqual(len(SUPPORTED_LANGUAGES), 9)
+        self.assertEqual(SUPPORTED_CODES, expected)
+        self.assertNotIn("ru", SUPPORTED_CODES)
+
+    def test_all_locale_files_valid_complete_placeholders_and_fetch_verbs_consistent(self) -> None:
+        locales_dir = get_locales_dir()
+        self.assertTrue(locales_dir.is_dir(), f"Missing locales dir: {locales_dir}")
+        self.assertFalse((locales_dir / "ru.json").exists(), "ru.json must not exist")
+
+        en_data = json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))
+        self.assertIsInstance(en_data, dict)
+        en_keys = set(en_data.keys())
+        self.assertGreater(len(en_keys), 80)
+
+        for code, _label in SUPPORTED_LANGUAGES:
+            path = locales_dir / f"{code}.json"
+            self.assertTrue(path.is_file(), f"Missing locale file: {path}")
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIsInstance(data, dict)
+            self.assertEqual(set(data.keys()), en_keys, f"Key mismatch in {code}.json")
+            for k, val in data.items():
+                self.assertIsInstance(val, str, f"Non-string value for {code}.{k}")
+                self.assertTrue(val.strip(), f"Empty string for {code}.{k}")
+                expected_ph = set(PLACEHOLDER_RE.findall(en_data[k]))
+                actual_ph = set(PLACEHOLDER_RE.findall(val))
+                self.assertEqual(actual_ph, expected_ph, f"Placeholder mismatch for {code}.{k}")
+
+            fetch_lbl, paste_fetch_lbl = EXPECTED_FETCH_PAIRS[code]
+            self.assertEqual(data["url.btn.fetch"], fetch_lbl)
+            self.assertEqual(data["url.btn.paste_fetch"], paste_fetch_lbl)
+            self.assertEqual(data["url.menu.paste_fetch"], paste_fetch_lbl)
+            self.assertIn(fetch_lbl.lower(), paste_fetch_lbl.lower())
+
+    def test_os_locale_normalization_and_fallback(self) -> None:
+        self.assertEqual(normalize_locale_code("uk_UA"), "uk")
+        self.assertEqual(normalize_locale_code("uk-UA"), "uk")
+        self.assertEqual(normalize_locale_code("pt_BR"), "pt_BR")
+        self.assertEqual(normalize_locale_code("pt-BR"), "pt_BR")
+        self.assertEqual(normalize_locale_code("es_ES.UTF-8"), "es")
+        self.assertEqual(normalize_locale_code("hi_IN"), "hi")
+        self.assertEqual(normalize_locale_code("in_ID"), "id")
+        self.assertEqual(normalize_locale_code("tr_TR"), "tr")
+        self.assertEqual(normalize_locale_code("pl_PL"), "pl")
+        self.assertEqual(normalize_locale_code("de_DE"), "de")
+        self.assertEqual(normalize_locale_code("ru_RU"), "en")
+        self.assertEqual(normalize_locale_code("fr_FR"), "en")
+        self.assertEqual(normalize_locale_code(None), "en")
+
+        with patch("yt_sniper.i18n.locale.getlocale", return_value=("uk_UA", "UTF-8")):
+            with patch("yt_sniper.i18n.ctypes") as mock_ctypes:
+                del mock_ctypes.windll
+                self.assertEqual(detect_system_locale(), "uk")
+
+    def test_settings_persistence_and_cookie_clear(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sp = Path(td) / "settings.json"
+            ck = Path(td) / "cookies.txt"
+            ck.write_text(".youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\t123\n", encoding="utf-8")
+
+            cfg1 = AppConfig(settings_path=sp)
+            cfg1.set_cookies_path(ck)
+            self.assertTrue(cfg1.check_environment().cookies_ok)
+            cfg1.clear_cookies()
+            self.assertFalse(cfg1.check_environment().cookies_ok)
+            self.assertTrue(cfg1.reload_cookies())
+
+            cfg1.set_language("uk")
+            cfg1.set_log_collapsed(True)
+            custom_dl = Path(td) / "CustomDownloads"
+            custom_dl.mkdir()
+            self.assertTrue(cfg1.set_downloads_dir(custom_dl))
+
+            cfg2 = AppConfig(settings_path=sp)
+            self.assertEqual(cfg2.language, "uk")
+            self.assertTrue(cfg2.log_collapsed)
+            self.assertEqual(cfg2.downloads_dir, custom_dl)
+
+            # Fallback to default Downloads if persisted folder is removed/unplugged
+            custom_dl.rmdir()
+            cfg3 = AppConfig(settings_path=sp)
+            self.assertEqual(cfg3.downloads_dir, get_downloads_dir())
+
+    def test_disk_space_check_system_vs_external_and_size_estimate(self) -> None:
+        gb = 1024**3
+        job = DownloadJob(
+            job_id="disk-1",
+            url="https://youtu.be/test",
+            title="Test",
+            video_option=VideoFormatOption("1080p", 1080, 30, "137", "137", best_size_bytes=800 * 1024**2, mp4_size_bytes=800 * 1024**2),
+            selected_audios=[AudioTrackOption("English", "en", "Original", "140", "140", filesize_bytes=200 * 1024**2)],
+        )
+        self.assertEqual(estimate_job_size_bytes(job), 1000 * 1024**2)
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_usage_20g = type("Usage", (), {"total": 100 * gb, "used": 80 * gb, "free": 20 * gb})()
+            fake_usage_30g = type("Usage", (), {"total": 100 * gb, "used": 70 * gb, "free": 30 * gb})()
+            fake_usage_5g = type("Usage", (), {"total": 100 * gb, "used": 95 * gb, "free": 5 * gb})()
+
+            # System drive requires 25 GB + est (~1 GB) -> 20 GB blocked, 30 GB allowed
+            with patch("yt_sniper.engine.is_system_drive", return_value=True):
+                with patch("yt_sniper.engine.shutil.disk_usage", return_value=fake_usage_20g):
+                    ok, err = check_disk_space(td, 1 * gb)
+                    self.assertFalse(ok)
+                    self.assertIsNotNone(err)
+                    self.assertEqual(err.category, ErrorCategory.DISK_SPACE)
+                    self.assertEqual(err.reason_key, "err.disk_space_system")
+
+                with patch("yt_sniper.engine.shutil.disk_usage", return_value=fake_usage_30g):
+                    ok, err = check_disk_space(td, 1 * gb)
+                    self.assertTrue(ok)
+                    self.assertIsNone(err)
+
+            # External drive requires est (1 GB) + 2 GB muxing buffer -> 5 GB allowed, 2 GB blocked
+            with patch("yt_sniper.engine.is_system_drive", return_value=False):
+                with patch("yt_sniper.engine.shutil.disk_usage", return_value=fake_usage_5g):
+                    ok, err = check_disk_space(td, 1 * gb)
+                    self.assertTrue(ok)
+                    self.assertIsNone(err)
+
+                fake_usage_2g = type("Usage", (), {"total": 100 * gb, "used": 98 * gb, "free": 2 * gb})()
+                with patch("yt_sniper.engine.shutil.disk_usage", return_value=fake_usage_2g):
+                    ok, err = check_disk_space(td, 1 * gb)
+                    self.assertFalse(ok)
+                    self.assertIsNotNone(err)
+                    self.assertEqual(err.reason_key, "err.disk_space_external")
+
+            # Missing / unmounted folder -> err.disk_unavailable
+            ok, err = check_disk_space(Path(td) / "missing_drive_folder", 1 * gb)
+            self.assertFalse(ok)
+            self.assertIsNotNone(err)
+            self.assertEqual(err.reason_key, "err.disk_unavailable")
+
+    def test_multi_url_extraction_and_batch_command_selectors(self) -> None:
+        raw = (
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ,\n"
+            "https://youtu.be/aqz-KE-bpKQ  https://www.youtube.com/watch?v=dQw4w9WgXcQ\n"
+            "https://www.youtube.com/shorts/abcdefghijk)"
+        )
+        urls = extract_urls(raw)
+        self.assertEqual(
+            urls,
+            [
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "https://youtu.be/aqz-KE-bpKQ",
+                "https://www.youtube.com/shorts/abcdefghijk",
+            ],
+        )
+        self.assertEqual(extract_url(raw), "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        self.assertEqual(short_url_title(urls[0]), "YouTube (dQw4w9WgXcQ)")
+        self.assertEqual(short_url_title(urls[1]), "YouTube (aqz-KE-bpKQ)")
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            engine = YTDLPEngine(cfg)
+            batch_job = DownloadJob(
+                job_id="batch-1",
+                url=urls[1],
+                title=short_url_title(urls[1]),
+                video_option=VideoFormatOption("1080p", 1080, None, "bv*[height<=1080]", "bv*[height<=1080]"),
+                selected_audios=[
+                    AudioTrackOption("UK", "uk", "", "ba[language^=uk]", "ba[language^=uk][ext=m4a]"),
+                    AudioTrackOption("EN", "en", "", "ba[language^=en]", "ba[language^=en][ext=m4a]"),
+                ],
+                keep_mkv=False,
+            )
+            fake_env = EnvironmentStatus(
+                yt_dlp_ok=True,
+                ffmpeg_ok=True,
+                ffprobe_ok=True,
+                cookies_ok=False,
+                cookies_path=Path(td) / "cookies.txt",
+                base_dir=Path(td),
+                aria2c_ok=False,
+                deno_ok=False,
+            )
+            with patch.object(cfg, "check_environment", return_value=fake_env):
+                cfg.yt_dlp_path = Path(td) / "yt-dlp.exe"
+                cmd = engine.build_download_command(batch_job, has_separate_audio=True)
+            f_idx = cmd.index("-f")
+            self.assertIn("bv*[height<=1080]+ba[language^=uk][ext=m4a]+ba[language^=en][ext=m4a]", cmd[f_idx + 1])
+            self.assertIn("b[height<=1080]", cmd[f_idx + 1])
+            self.assertIn("--audio-multistreams", cmd)
+
+    def test_runtime_ui_layout_topbar_tools_and_collapsible_log(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sp = Path(td) / "settings.json"
+            ck = Path(td) / "cookies.txt"
+            ck.write_text(".youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\t123\n", encoding="utf-8")
+            cfg = AppConfig(settings_path=sp)
+            cfg.set_cookies_path(ck)
+            cfg.language = "en"
+            cfg.log_collapsed = False
+            app = YTSniperApp(app_config=cfg, start_hidden=True)
+            try:
+                app.update()
+                self.assertFalse(app._withdraw_called_before_window_exists)
+                self.assertIsNone(app._reveal_after_id)
+                self.assertAlmostEqual(float(app.attributes("-alpha")), 0.0, places=2)
+                self.assertEqual(get_language(), "en")
+                self.assertEqual(app.queue_panel.log.winfo_manager(), "grid")
+                self.assertFalse(hasattr(app.media_card, "speed_hint_lbl"))
+                # Empty queue list and its scrollbar must stay hidden on startup
+                list_outer = getattr(app.queue_panel.list, "_parent_frame", app.queue_panel.list)
+                self.assertEqual(list_outer.winfo_manager(), "")
+                sb = getattr(app.queue_panel.list, "_scrollbar", None)
+                if sb is not None:
+                    self.assertEqual(sb.winfo_manager(), "")
+
+                # Two-button UrlBar with fixed widths; no third queue button
+                self.assertFalse(hasattr(app.url_bar, "queue_btn"))
+                self.assertGreater(int(app.url_bar.fetch_btn.cget("width")), 0)
+                self.assertGreater(int(app.url_bar.paste_btn.cget("width")), 0)
+                self.assertGreater(int(app.media_card.add_btn.cget("width")), 0)
+                self.assertEqual(app.media_card.reset_btn.winfo_manager(), "")
+
+                # Switch through all 9 languages live and confirm TopBar, UrlBar & QueuePanel fit cleanly
+                for code, label in SUPPORTED_LANGUAGES:
+                    app._on_language_changed(code)
+                    app.update()
+                    self.assertEqual(get_language(), code)
+                    self.assertEqual(app.top_bar.lang_menu.get(), label)
+                    self.assertLessEqual(app.top_bar.winfo_reqwidth(), app.winfo_width())
+                    self.assertLessEqual(app.url_bar.winfo_reqwidth(), app.winfo_width())
+                    self.assertLessEqual(app.queue_panel._header_frame.winfo_reqwidth(), app.winfo_width())
+                    self.assertEqual(app.url_bar.fetch_btn.cget("text"), t("url.btn.fetch"))
+                    self.assertEqual(app.url_bar.paste_btn.cget("text"), t("url.btn.paste_fetch"))
+                    self.assertEqual(app.media_card.add_btn.cget("text"), t("media.btn.download"))
+                    self.assertEqual(app.queue_panel.header_lbl.cget("text"), t("queue.header"))
+                    self.assertEqual(app.queue_panel.clear_menu_btn.cget("text"), f"{t('queue.btn.clear')} ▾")
+
+                # MediaCard Download/Add to Queue button must align flush with Subtitles picker column
+                app._on_language_changed("en")
+                app.update()
+                self.assertLessEqual(
+                    abs(app.media_card.add_btn.winfo_rootx() - app.media_card.sub_picker.winfo_rootx()),
+                    2,
+                )
+                self.assertLessEqual(
+                    abs(app.media_card.add_btn.winfo_width() - app.media_card.sub_picker.winfo_width()),
+                    2,
+                )
+                gap_above = app.media_card.add_btn.winfo_rooty() - (
+                    app.media_card.sub_picker.winfo_rooty() + app.media_card.sub_picker.winfo_height()
+                )
+                gap_below = (
+                    app.media_card.winfo_rooty() + app.media_card.winfo_height()
+                ) - (app.media_card.add_btn.winfo_rooty() + app.media_card.add_btn.winfo_height())
+                self.assertLessEqual(abs(gap_above - gap_below), 2)
+
+                # Verify MediaCard X reset button shows only when loaded and clears card + URL entry
+                sample_meta = VideoMetadata(
+                    url="https://youtu.be/dQw4w9WgXcQ",
+                    title="Sample Title",
+                    channel="Sample Channel",
+                    duration_seconds=120,
+                    duration_text="2:00",
+                    thumbnail_url=None,
+                    video_options=[VideoFormatOption("1080p", 1080, 30, "137", "137")],
+                    audio_options=[AudioTrackOption("English", "en", "Original", "140", "140")],
+                    has_separate_audio=True,
+                )
+                app.url_bar._set_text(sample_meta.url)
+                tok = app.media_card.begin_loading(sample_meta.url)
+                self.assertEqual(app.media_card.reset_btn.winfo_manager(), "")
+                app.media_card.show_metadata(tok, sample_meta)
+                app.update()
+                self.assertEqual(app.media_card.reset_btn.winfo_manager(), "grid")
+                app.media_card.reset_preview()
+                app.update()
+                self.assertEqual(app.media_card.reset_btn.winfo_manager(), "")
+                self.assertIsNone(app.media_card.meta)
+                self.assertEqual(app.url_bar.entry.get(), "")
+
+                # Verify 3-level traffic-light status pill in TopBar
+                app._on_language_changed("en")
+                base_p = Path(td)
+                env_all = EnvironmentStatus(
+                    yt_dlp_ok=True, ffmpeg_ok=True, ffprobe_ok=True,
+                    cookies_ok=True, cookies_path=ck, base_dir=base_p,
+                    aria2c_ok=True, deno_ok=True,
+                )
+                env_limited = EnvironmentStatus(
+                    yt_dlp_ok=True, ffmpeg_ok=True, ffprobe_ok=True,
+                    cookies_ok=True, cookies_path=ck, base_dir=base_p,
+                    aria2c_ok=False, deno_ok=True,
+                )
+                env_missing = EnvironmentStatus(
+                    yt_dlp_ok=True, ffmpeg_ok=False, ffprobe_ok=False,
+                    cookies_ok=True, cookies_path=ck, base_dir=base_p,
+                    aria2c_ok=False, deno_ok=False,
+                )
+                with patch.object(cfg, "check_environment", return_value=env_all):
+                    app.top_bar.refresh()
+                    self.assertEqual(app.top_bar.status_level, "ready")
+                    self.assertIn(t("top.status.ready"), app.top_bar.status_pill.cget("text"))
+                with patch.object(cfg, "check_environment", return_value=env_limited):
+                    app.top_bar.refresh()
+                    self.assertEqual(app.top_bar.status_level, "limited")
+                    self.assertIn(t("top.status.limited"), app.top_bar.status_pill.cget("text"))
+                with patch.object(cfg, "check_environment", return_value=env_missing):
+                    app.top_bar.refresh()
+                    self.assertEqual(app.top_bar.status_level, "missing")
+                    self.assertIn(t("top.status.missing_critical"), app.top_bar.status_pill.cget("text"))
+
+                # Verify translated dialogs & ToolsAndCookiesDialog
+                app._on_language_changed("uk")
+                translated = translate_error("ERROR: Sign in to confirm your age", used_cookies=False)
+                self.assertEqual(translated.category, ErrorCategory.AUTH_REQUIRED)
+
+                tools_dlg = ToolsAndCookiesDialog(
+                    app,
+                    cfg,
+                    YTDLPEngine(cfg),
+                    app.ui_call,
+                    app.log,
+                    app._reload_environment,
+                    app.top_bar.select_cookies,
+                    app.show_dependency_guide,
+                )
+                self.assertEqual(set(tools_dlg._tool_widgets.keys()), {"yt-dlp", "ffmpeg", "aria2c", "deno"})
+                tools_dlg._clear_cookies()
+                self.assertFalse(cfg.check_environment().cookies_ok)
+                tools_dlg._refresh_clicked()
+                self.assertTrue(cfg.check_environment().cookies_ok)
+                tools_dlg.update_idletasks()
+                tools_dlg._finish("close")
+
+                for dlg in (
+                    DependencyGuideDialog(app, "yt-dlp", cfg, cfg.check_environment),
+                    DependencyGuideDialog(app, "ffmpeg", cfg, cfg.check_environment),
+                    DependencyGuideDialog(app, "aria2c", cfg, cfg.check_environment),
+                    AuthRequiredDialog(app),
+                    ErrorDialog(app, TranslatedError(ErrorCategory.NETWORK_ERROR, translated.reason, "RAW")),
+                ):
+                    dlg.update_idletasks()
+                    dlg._finish("cancel")
+
+                # Verify URL bar placeholder refresh preserves real typed text
+                app.url_bar._set_text("https://youtu.be/dQw4w9WgXcQ")
+                app._on_language_changed("de")
+                self.assertEqual(app.url_bar.entry.get(), "https://youtu.be/dQw4w9WgXcQ")
+
+                # Verify collapsible Console Log keeps toggle bar 100% visible with zero vertical jump
+                app.log("Info before collapse")
+                btn = app.queue_panel.log_toggle_btn
+                exp_w, exp_h = app.winfo_width(), app.winfo_height()
+                exp_min = tk.Tk.minsize(app)
+                exp_toggle_y = btn.winfo_rooty() - app.winfo_rooty()
+                exp_toggle_bottom = btn.winfo_rooty() + btn.winfo_height() - app.winfo_rooty()
+                self.assertLessEqual(exp_toggle_bottom, exp_h)
+
+                app.queue_panel.toggle_log()
+                app.update()
+                col_h = app.winfo_height()
+                col_min = tk.Tk.minsize(app)
+                col_toggle_y = btn.winfo_rooty() - app.winfo_rooty()
+                col_toggle_bottom = btn.winfo_rooty() + btn.winfo_height() - app.winfo_rooty()
+                self.assertTrue(app.queue_panel.is_log_collapsed)
+                self.assertTrue(cfg.log_collapsed)
+                self.assertEqual(app.queue_panel.log.winfo_manager(), "")
+                self.assertLess(col_h, exp_h)
+                self.assertLess(col_min[1], exp_min[1])
+                self.assertLessEqual(col_toggle_bottom, col_h)
+                self.assertLessEqual(abs(col_toggle_y - exp_toggle_y), 4)
+
+                app.log("Fetch failed: simulated error", is_error=True)
+                app.update()
+                self.assertEqual(app.queue_panel.log_error_badge.winfo_manager(), "grid")
+
+                app.queue_panel.toggle_log()
+                app.update()
+                self.assertFalse(app.queue_panel.is_log_collapsed)
+                self.assertFalse(cfg.log_collapsed)
+                self.assertEqual(app.queue_panel.log.winfo_manager(), "grid")
+                self.assertEqual(app.queue_panel.log_error_badge.winfo_manager(), "")
+                self.assertEqual(app.winfo_width(), exp_w)
+                log_text = app.queue_panel.log.get("1.0", "end-1c")
+                self.assertIn("Info before collapse", log_text)
+                self.assertIn("Fetch failed: simulated error", log_text)
+
+                # Verify ToolsAndCookiesDialog stays open during settle/inside/trigger clicks & closes on outside click
+                app.open_tools_dialog()
+                app.update()
+                dlg = app._tools_dialog
+                self.assertIsNotNone(dlg)
+                self.assertTrue(dlg.winfo_exists())
+
+                # Simulated outside click during initial 350ms settle window must NOT close it
+                evt_outside = type("Evt", (), {"widget": app.url_bar.entry})()
+                ToolsAndCookiesDialog._on_root_click(evt_outside)
+                self.assertIsNotNone(app._tools_dialog)
+                self.assertTrue(dlg.winfo_exists())
+
+                # Even after armed, clicking inside dialog or on trigger widgets keeps it open
+                dlg._dismiss_armed = True
+                dlg._opened_at -= 1.0
+                ToolsAndCookiesDialog._on_root_click(type("Evt", (), {"widget": dlg.close_btn})())
+                ToolsAndCookiesDialog._on_root_click(type("Evt", (), {"widget": app.top_bar.tools_btn})())
+                self.assertIsNotNone(app._tools_dialog)
+
+                # While suspended (e.g. native file picker open), outside clicks are ignored
+                dlg._suspend_outside_close = True
+                ToolsAndCookiesDialog._on_root_click(evt_outside)
+                self.assertIsNotNone(app._tools_dialog)
+
+                # Once unsuspended & armed, outside click closes ToolsAndCookiesDialog cleanly
+                dlg._suspend_outside_close = False
+                ToolsAndCookiesDialog._on_root_click(evt_outside)
+                app.update()
+                self.assertIsNone(app._tools_dialog)
+
+                # Verify unified 4-item custom Clear dropdown & toggle open/close
+                self.assertFalse(hasattr(app.queue_panel, "clear_finished_btn"))
+                self.assertFalse(hasattr(app.queue_panel, "clear_logs_btn"))
+                self.assertFalse(hasattr(app.queue_panel, "_clear_menu"))
+                self.assertTrue(hasattr(app.queue_panel, "clear_menu_btn"))
+
+                app.queue_panel._toggle_clear_menu()
+                app.update()
+                self.assertTrue(app.queue_panel._clear_menu_open)
+                self.assertIsNotNone(app.queue_panel._clear_popup)
+                self.assertIsNotNone(app.queue_panel._clear_opt_cancelled_failed)
+                self.assertEqual(app.queue_panel._clear_popup.winfo_manager(), "place")
+
+                # Clicking Clear button a second time toggles the dropdown closed
+                app.queue_panel._toggle_clear_menu()
+                app.update()
+                self.assertFalse(app.queue_panel._clear_menu_open)
+                self.assertEqual(app.queue_panel._clear_popup.winfo_manager(), "")
+
+                # Clicking outside closes the custom Clear dropdown too
+                app.queue_panel._toggle_clear_menu()
+                app.update()
+                self.assertTrue(app.queue_panel._clear_menu_open)
+                QueuePanel._on_root_click(type("Evt", (), {"widget": app.url_bar.entry})())
+                app.update()
+                self.assertFalse(app.queue_panel._clear_menu_open)
+
+                # Verify fetch race-condition guard disables UrlBar buttons & blocks overlapping triggers
+                with patch.object(app.url_bar, "on_fetch") as mock_fetch_cb:
+                    app.url_bar.set_busy(True)
+                    app._is_fetching = True
+                    self.assertTrue(app.url_bar.is_fetching)
+                    self.assertEqual(app.url_bar.fetch_btn.cget("state"), "disabled")
+                    self.assertEqual(app.url_bar.paste_btn.cget("state"), "disabled")
+                    app.url_bar._set_text("https://youtu.be/dQw4w9WgXcQ")
+                    app.url_bar.fetch()
+                    app.url_bar._on_clipboard_url("https://youtu.be/aqz-KE-bpKQ")
+                    mock_fetch_cb.assert_not_called()
+                    with patch.object(app.queue, "enqueue") as mock_guarded_enq:
+                        app.add_batch_urls(["https://youtu.be/aqz-KE-bpKQ"])
+                        mock_guarded_enq.assert_not_called()
+                    app._is_fetching = False
+                    app.url_bar.set_busy(False)
+                    app.url_bar.clear()
+                    self.assertEqual(app.url_bar.fetch_btn.cget("state"), "normal")
+                    self.assertEqual(app.url_bar.paste_btn.cget("state"), "normal")
+
+                # Verify contextual Fetch -> Schedule switching and single-URL fetch preservation
+                app._on_language_changed("en")
+                app._sync_queue_mode()
+                self.assertEqual(app.url_bar.fetch_btn.cget("text"), t("url.btn.fetch"))
+                self.assertEqual(app.url_bar.paste_btn.cget("text"), t("url.btn.paste_fetch"))
+                self.assertEqual(app.media_card.add_btn.cget("text"), t("media.btn.download"))
+
+                # Verify collapsed Console Log stays collapsed when jobs are queued/updated
+                app.queue_panel.set_log_collapsed(True)
+                app.update()
+                self.assertTrue(app.queue_panel.is_log_collapsed)
+                self.assertFalse(app.queue_panel.is_log_expanded)
+                self.assertEqual(app.queue_panel.log.winfo_manager(), "")
+
+                # Verify split Clear Finished vs Clear Cancelled & Failed, Retry (↻), and URL auto-clear
+                with patch.object(app.queue, "enqueue") as mock_enq:
+                    app.queue_panel._clear_pending()
+                    q_a = DownloadJob("q-active", "https://youtu.be/11111111111", "Active Vid", VideoFormatOption("1080p", 1080, 30, "137", "137"), status=JobStatus.DOWNLOADING)
+                    q_wait1 = DownloadJob("q-wait1", "https://youtu.be/22222222222", "Waiting 1", VideoFormatOption("1080p", 1080, 30, "137", "137"), status=JobStatus.QUEUED)
+                    q_wait2 = DownloadJob("q-wait2", "https://youtu.be/33333333333", "Waiting 2", VideoFormatOption("1080p", 1080, 30, "137", "137"), status=JobStatus.QUEUED)
+                    q_done = DownloadJob("q-done", "https://youtu.be/44444444444", "Done Vid", VideoFormatOption("1080p", 1080, 30, "137", "137"), status=JobStatus.COMPLETED)
+                    q_fail = DownloadJob(
+                        "q-fail",
+                        "https://youtu.be/66666666666",
+                        "Failed Vid",
+                        VideoFormatOption("1080p", 1080, 30, "137", "137"),
+                        selected_audios=[AudioTrackOption("English", "en", "Original", "140", "140")],
+                        keep_mkv=True,
+                        status=JobStatus.FAILED,
+                        error_key="err.network_timeout",
+                    )
+                    q_canc = DownloadJob("q-canc", "https://youtu.be/77777777777", "Cancelled Vid", VideoFormatOption("1080p", 1080, 30, "137", "137"), status=JobStatus.CANCELLED)
+                    with app.queue._lock:
+                        app.queue._jobs = {j.job_id: j for j in (q_a, q_wait1, q_wait2, q_done, q_fail, q_canc)}
+                        app.queue._active_id = "q-active"
+
+                    # While active/queued exist, buttons switch to Schedule / Paste & Schedule / Add to Queue
+                    app._sync_queue_mode()
+                    self.assertEqual(app.url_bar.fetch_btn.cget("text"), t("url.btn.schedule"))
+                    self.assertEqual(app.url_bar.paste_btn.cget("text"), t("url.btn.paste_schedule"))
+                    self.assertEqual(app.media_card.add_btn.cget("text"), t("media.btn.add_queue"))
+
+                    # Single URL in Schedule mode still triggers metadata fetch instead of bypassing format picker
+                    with patch.object(app.url_bar, "on_fetch") as mock_single_fetch:
+                        app.url_bar._set_text("https://youtu.be/dQw4w9WgXcQ")
+                        app.url_bar.fetch()
+                        mock_single_fetch.assert_called_once_with("https://youtu.be/dQw4w9WgXcQ")
+                        app.url_bar.clear()
+
+                    # Steam-style pinned active slot vs scrollable list (active job NOT inside list)
+                    for job_item in (q_a, q_wait1, q_wait2, q_done, q_fail, q_canc):
+                        app.queue_panel.update_job(job_item)
+                    app.update()
+                    self.assertTrue(app.queue_panel.is_log_collapsed)
+                    self.assertEqual(app.queue_panel.log.winfo_manager(), "")
+                    self.assertEqual(app.queue_panel._active_id, "q-active")
+                    self.assertEqual(app.queue_panel.rows["q-active"].winfo_manager(), "")
+                    self.assertEqual(app.queue_panel.rows["q-wait1"].winfo_manager(), "grid")
+                    self.assertEqual(app.queue_panel.rows["q-done"].winfo_manager(), "grid")
+                    # Retry button visible only for Failed/Cancelled, hidden for Queued/Completed
+                    self.assertEqual(app.queue_panel.rows["q-wait1"].retry_btn.winfo_manager(), "")
+                    self.assertEqual(app.queue_panel.rows["q-done"].retry_btn.winfo_manager(), "")
+                    self.assertEqual(app.queue_panel.rows["q-fail"].retry_btn.winfo_manager(), "grid")
+                    self.assertEqual(app.queue_panel.rows["q-canc"].retry_btn.winfo_manager(), "grid")
+
+                    # Clear Finished removes ONLY completed jobs (keeps failed/cancelled/queued intact)
+                    cleared_done = app.queue_panel._clear_finished()
+                    self.assertEqual(cleared_done, ["q-done"])
+                    self.assertNotIn("q-done", app.queue_panel.rows)
+                    self.assertIn("q-fail", app.queue_panel.rows)
+                    self.assertIn("q-canc", app.queue_panel.rows)
+
+                    # Retry (↻) re-queues exact saved failed job preserving video/audio/MKV settings
+                    with patch("yt_sniper.ui.app.check_disk_space", return_value=(True, None)):
+                        with patch.object(app.queue._queue, "put") as mock_q_put:
+                            app.retry_job("q-fail")
+                            mock_q_put.assert_called_once_with(q_fail)
+                    app.update()
+                    self.assertEqual(q_fail.status, JobStatus.QUEUED)
+                    self.assertEqual(q_fail.video_option.best_format_id, "137")
+                    self.assertEqual(q_fail.selected_audios[0].best_format_id, "140")
+                    self.assertTrue(q_fail.keep_mkv)
+                    self.assertEqual(app.queue_panel.rows["q-fail"].retry_btn.winfo_manager(), "")
+                    self.assertEqual(app.queue_panel.rows["q-fail"].cancel_btn.winfo_manager(), "grid")
+
+                    # Clear Cancelled & Failed removes q-canc without touching retried q-fail or queued jobs
+                    cleared_cf = app.queue_panel._clear_cancelled_failed()
+                    self.assertEqual(cleared_cf, ["q-canc"])
+                    self.assertNotIn("q-canc", app.queue_panel.rows)
+                    self.assertIn("q-fail", app.queue_panel.rows)
+
+                    # Clear Pending removes waiting rows, leaves active intact
+                    cleared_p = app.queue_panel._clear_pending()
+                    self.assertEqual(set(cleared_p), {"q-wait1", "q-wait2", "q-fail"})
+                    self.assertNotIn("q-wait1", app.queue_panel.rows)
+                    self.assertIn("q-active", app.queue_panel.rows)
+
+                    # Batch queue cumulative disk check + URL auto-clear + clipboard suppression
+                    with patch.object(app, "_ensure_download_deps", return_value=True):
+                        with patch("yt_sniper.ui.app.check_disk_space", return_value=(False, TranslatedError(ErrorCategory.DISK_SPACE, "No space", reason_key="err.disk_space_external"))):
+                            with patch("yt_sniper.ui.app.ErrorDialog") as mock_err_dlg:
+                                app.add_batch_urls(["https://youtu.be/aaaaaaaaaaa", "https://youtu.be/bbbbbbbbbbb"])
+                                mock_err_dlg.assert_called_once()
+                                mock_enq.assert_not_called()
+
+                        with patch("yt_sniper.ui.app.check_disk_space", return_value=(True, None)):
+                            app.url_bar._set_text("https://youtu.be/aaaaaaaaaaa")
+                            app.add_batch_urls(["https://youtu.be/aaaaaaaaaaa", "https://youtu.be/bbbbbbbbbbb"])
+                            self.assertEqual(mock_enq.call_count, 2)
+                            self.assertEqual(app.url_bar.entry.get(), "")
+                            self.assertIn("https://youtu.be/aaaaaaaaaaa", app.url_bar.watcher._suppressed_urls)
+
+                            # Suppressed URL in clipboard must NOT re-trigger auto-detect
+                            app.url_bar.watcher._running = True
+                            app.url_bar.watcher._last_seen = "other"
+                            with patch("yt_sniper.clipboard.get_clipboard_text", return_value="https://youtu.be/aaaaaaaaaaa"):
+                                with patch.object(app.url_bar, "on_fetch") as mock_clip_fetch:
+                                    with patch.object(app.url_bar.watcher.root, "after", return_value=None):
+                                        app.url_bar.watcher._poll()
+                                    mock_clip_fetch.assert_not_called()
+                            app.url_bar.watcher._running = False
+
+                    with app.queue._lock:
+                        app.queue._jobs["q-active"].status = JobStatus.COMPLETED
+                        app.queue._active_id = None
+                    app.queue_panel._active_id = None
+                    app.queue_panel._clear_finished()
+                    app._sync_queue_mode()
+                    app.queue_panel.set_log_collapsed(False)
+                    app.update()
+                    self.assertEqual(list_outer.winfo_manager(), "")
+                    self.assertEqual(app.url_bar.fetch_btn.cget("text"), t("url.btn.fetch"))
+                    self.assertEqual(app.media_card.add_btn.cget("text"), t("media.btn.download"))
+
+                # Verify cancelled detail text re-translates live when language switches
+                cancelled_job = DownloadJob(
+                    job_id="j-cancel",
+                    url="https://youtu.be/test",
+                    title="Sample Clip",
+                    video_option=VideoFormatOption("1080p", 1080, 30, "137", "137"),
+                    status=JobStatus.CANCELLED,
+                    error_key="err.cancelled_by_user",
+                    progress=DownloadProgress(
+                        percent=12.0,
+                        stage="Cancelled",
+                        detail=t("err.cancelled_by_user"),
+                        detail_key="err.cancelled_by_user",
+                    ),
+                )
+                app._on_language_changed("en")
+                app.queue_panel.update_job(cancelled_job)
+                app.update()
+                self.assertEqual(list_outer.winfo_manager(), "grid")
+                self.assertEqual(app.queue_panel.active_sub.cget("text"), "Cancelled by user.")
+
+                app._on_language_changed("uk")
+                app.update()
+                self.assertEqual(app.queue_panel.active_sub.cget("text"), "Скасовано користувачем.")
+
+                app.queue_panel.on_clear_finished = lambda: ["j-cancel"]
+                app.queue_panel._clear_finished()
+                app.update()
+                self.assertEqual(list_outer.winfo_manager(), "")
+
+                # Verify Clear Console Log clears log content from disabled widget
+                app.queue_panel.clear_logs()
+                self.assertEqual(app.queue_panel.log.get("1.0", "end-1c").strip(), "")
+            finally:
+                app.on_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,23 +1,33 @@
 from __future__ import annotations
 
+import re
 import tkinter as tk
 from typing import Callable
 
 import customtkinter as ctk
 
-from ..clipboard import ClipboardWatcher, extract_url, get_clipboard_text
+from ..clipboard import ClipboardWatcher, extract_urls, get_clipboard_text
 from ..config import THEME
+from ..i18n import t
 
 
 class UrlBar(ctk.CTkFrame):
-    def __init__(self, master, on_fetch: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        master,
+        on_fetch: Callable[[str], None],
+        on_add_batch: Callable[[list[str]], None] | None = None,
+    ) -> None:
         super().__init__(master, fg_color=THEME["surface"], corner_radius=12,
                          border_width=1, border_color=THEME["border"])
         self.on_fetch = on_fetch
+        self.on_add_batch = on_add_batch
+        self._queue_mode: bool = False
+        self._is_fetching: bool = False
         self.watcher = ClipboardWatcher(self, self._on_clipboard_url)
 
         self.columnconfigure(0, weight=1)
-        self.entry = ctk.CTkEntry(self, placeholder_text="Paste a YouTube URL…", height=38,
+        self.entry = ctk.CTkEntry(self, placeholder_text=t("url.placeholder"), height=38,
                                   fg_color=THEME["surface_alt"], border_color=THEME["border"])
         self.entry.grid(row=0, column=0, padx=(16, 8), pady=(14, 6), sticky="ew")
         self.entry.bind("<Return>", lambda _e: self.fetch())
@@ -29,18 +39,59 @@ class UrlBar(ctk.CTkFrame):
 
         self._context_menu = self._build_context_menu()
 
-        self.fetch_btn = ctk.CTkButton(self, text="Fetch", width=80, height=38,
+        self.fetch_btn = ctk.CTkButton(self, text=t("url.btn.fetch"), width=122, height=38,
                                        fg_color=THEME["secondary"], hover_color=THEME["secondary_hover"],
                                        command=self.fetch)
         self.fetch_btn.grid(row=0, column=1, padx=4, pady=(14, 6))
-        self.paste_btn = ctk.CTkButton(self, text="Paste & Fetch", width=130, height=38,
+        self.paste_btn = ctk.CTkButton(self, text=t("url.btn.paste_fetch"), width=192, height=38,
                                        fg_color=THEME["accent"], hover_color=THEME["accent_hover"],
                                        font=ctk.CTkFont(weight="bold"), command=self.paste_and_fetch)
         self.paste_btn.grid(row=0, column=2, padx=(4, 16), pady=(14, 6))
 
-        self.auto_switch = ctk.CTkSwitch(self, text="Auto-detect URL from Clipboard",
+        self.auto_switch = ctk.CTkSwitch(self, text=t("url.auto_clipboard"),
                                          progress_color=THEME["accent"], command=self._toggle_auto)
         self.auto_switch.grid(row=1, column=0, columnspan=3, padx=16, pady=(0, 12), sticky="w")
+
+    def _refresh_action_labels(self) -> None:
+        if self._queue_mode:
+            self.fetch_btn.configure(text=t("url.btn.schedule"))
+            self.paste_btn.configure(text=t("url.btn.paste_schedule"))
+        else:
+            self.fetch_btn.configure(text=t("url.btn.fetch"))
+            self.paste_btn.configure(text=t("url.btn.paste_fetch"))
+
+    def set_queue_mode(self, busy: bool) -> None:
+        """Switch button labels between Fetch/Paste & Fetch and Schedule/Paste & Schedule."""
+        new_mode = bool(busy)
+        changed = new_mode != self._queue_mode
+        self._queue_mode = new_mode
+        self._refresh_action_labels()
+        if changed:
+            self._rebuild_context_menu()
+
+    def _rebuild_context_menu(self) -> None:
+        try:
+            self._context_menu.destroy()
+        except Exception:
+            pass
+        self._context_menu = self._build_context_menu()
+
+    def apply_language(self) -> None:
+        self._refresh_action_labels()
+        self.auto_switch.configure(text=t("url.auto_clipboard"))
+
+        was_placeholder = bool(getattr(self.entry, "_placeholder_text_active", False))
+        new_ph = t("url.placeholder")
+        self.entry.configure(placeholder_text=new_ph)
+        if was_placeholder and hasattr(self.entry, "_activate_placeholder"):
+            try:
+                self.entry._placeholder_text_active = False
+                self.entry._entry.delete(0, "end")
+                self.entry._activate_placeholder()
+            except Exception:
+                pass
+
+        self._rebuild_context_menu()
 
     def _build_context_menu(self) -> tk.Menu:
         menu = tk.Menu(
@@ -53,11 +104,12 @@ class UrlBar(ctk.CTkFrame):
             bd=0,
             relief="flat",
         )
-        menu.add_command(label="Paste", command=self._paste_into_entry)
-        menu.add_command(label="Paste & Fetch", command=self.paste_and_fetch)
+        paste_action_lbl = t("url.btn.paste_schedule" if self._queue_mode else "url.btn.paste_fetch")
+        menu.add_command(label=t("url.menu.paste"), command=self._paste_into_entry)
+        menu.add_command(label=paste_action_lbl, command=self.paste_and_fetch)
         menu.add_separator()
-        menu.add_command(label="Copy", command=lambda: self._copy_from_entry(fallback_all=True))
-        menu.add_command(label="Clear", command=self._clear_entry)
+        menu.add_command(label=t("url.menu.copy"), command=lambda: self._copy_from_entry(fallback_all=True))
+        menu.add_command(label=t("url.menu.clear"), command=self.clear)
         return menu
 
     def _show_context_menu(self, event) -> str:
@@ -84,7 +136,7 @@ class UrlBar(ctk.CTkFrame):
         return self._paste_into_entry()
 
     def _paste_into_entry(self) -> str:
-        clip = get_clipboard_text(self).replace("\r", "").replace("\n", "")
+        clip = re.sub(r"[\r\n]+", " ", get_clipboard_text(self)).strip()
         if not clip:
             return "break"
         self.entry.focus_set()
@@ -136,27 +188,86 @@ class UrlBar(ctk.CTkFrame):
         return "break"
 
     def _clear_entry(self) -> None:
-        self.entry.delete(0, "end")
+        self.clear()
+
+    def clear(self) -> None:
+        """Clear the URL entry cleanly and restore placeholder if unfocused."""
+        try:
+            self.entry.delete(0, "end")
+        except Exception:
+            pass
+        if hasattr(self.entry, "_activate_placeholder"):
+            try:
+                if self.focus_get() != getattr(self.entry, "_entry", None):
+                    self.entry._placeholder_text_active = False
+                    self.entry._activate_placeholder()
+            except Exception:
+                pass
+
+    @property
+    def is_fetching(self) -> bool:
+        return self._is_fetching
 
     def set_busy(self, busy: bool) -> None:
-        state = "disabled" if busy else "normal"
+        self._is_fetching = bool(busy)
+        state = "disabled" if self._is_fetching else "normal"
         self.fetch_btn.configure(state=state)
         self.paste_btn.configure(state=state)
+
+    def mark_urls_seen(self, urls: list[str] | None = None) -> None:
+        self.watcher.mark_seen(urls)
 
     def _set_text(self, text: str) -> None:
         self.entry.delete(0, "end")
         self.entry.insert(0, text)
 
     def fetch(self) -> None:
+        if self._is_fetching:
+            return
         text = self.entry.get().strip()
-        if text:
-            self.on_fetch(extract_url(text) or text)
+        if not text:
+            return
+        urls = extract_urls(text)
+        if len(urls) >= 2 and self.on_add_batch is not None:
+            self.on_add_batch(urls)
+        elif len(urls) == 1:
+            self.on_fetch(urls[0])
+        else:
+            self.on_fetch(text)
 
     def paste_and_fetch(self) -> None:
-        clip = get_clipboard_text(self).strip()
+        if self._is_fetching:
+            return
+        clip = re.sub(r"[\r\n]+", " ", get_clipboard_text(self)).strip()
         if clip:
-            self._set_text(extract_url(clip) or clip)
+            urls = extract_urls(clip)
+            if len(urls) >= 2 and self.on_add_batch is not None:
+                self._set_text(" ".join(urls))
+                self.on_add_batch(urls)
+                return
+            if len(urls) == 1:
+                self._set_text(urls[0])
+                self.on_fetch(urls[0])
+                return
+            self._set_text(clip)
         self.fetch()
+
+    def add_to_queue(self) -> None:
+        text = self.entry.get().strip()
+        if not text:
+            clip = re.sub(r"[\r\n]+", " ", get_clipboard_text(self)).strip()
+            clip_urls = extract_urls(clip)
+            if clip_urls:
+                text = " ".join(clip_urls)
+                self._set_text(text)
+            elif clip:
+                text = clip
+                self._set_text(text)
+        if not text:
+            return
+        urls = extract_urls(text) or [text]
+        if self.on_add_batch is not None:
+            self.on_add_batch(urls)
 
     def _toggle_auto(self) -> None:
         if self.auto_switch.get():
@@ -165,6 +276,8 @@ class UrlBar(ctk.CTkFrame):
             self.watcher.stop()
 
     def _on_clipboard_url(self, url: str) -> None:
+        if self._is_fetching:
+            return
         self._set_text(url)
         self.on_fetch(url)
 

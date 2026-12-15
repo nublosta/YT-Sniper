@@ -4,7 +4,8 @@ import queue
 import threading
 from typing import Callable
 
-from .engine import YTDLPEngine
+from .engine import EngineError, YTDLPEngine
+from .i18n import t
 from .models import DownloadJob, DownloadProgress, JobStatus
 
 
@@ -30,6 +31,13 @@ class DownloadQueueManager:
         self._worker = threading.Thread(target=self._run, name="download-worker", daemon=True)
         self._worker.start()
 
+    def has_active_or_pending(self) -> bool:
+        """Return True while a download is active or at least one job is queued."""
+        with self._lock:
+            if self._active_id is not None:
+                return True
+            return any(j.status == JobStatus.QUEUED for j in self._jobs.values())
+
     def enqueue(self, job: DownloadJob, has_separate_audio: bool = True) -> None:
         job.has_separate_audio = has_separate_audio
         with self._lock:
@@ -53,15 +61,63 @@ class DownloadQueueManager:
             self.engine.cancel_active_download()
         else:
             job.status = JobStatus.CANCELLED
-            job.progress = DownloadProgress(stage="Cancelled")
+            job.error_key = "err.cancelled_by_user"
+            job.error_kwargs = {}
+            job.progress = DownloadProgress(
+                stage="Cancelled",
+                detail=t("err.cancelled_by_user"),
+                detail_key="err.cancelled_by_user",
+            )
             self.on_job_updated(job)
 
     def clear_finished(self) -> list[str]:
-        done = (JobStatus.COMPLETED, JobStatus.CANCELLED, JobStatus.FAILED)
+        """Remove completed jobs only, preserving cancelled/failed items for retry."""
         with self._lock:
-            ids = [i for i, j in self._jobs.items() if j.status in done]
+            ids = [i for i, j in self._jobs.items() if j.status == JobStatus.COMPLETED]
             for i in ids:
                 del self._jobs[i]
+        return ids
+
+    def clear_cancelled_failed(self) -> list[str]:
+        """Remove cancelled and failed jobs without touching completed or queued items."""
+        targets = (JobStatus.CANCELLED, JobStatus.FAILED)
+        with self._lock:
+            ids = [i for i, j in self._jobs.items() if j.status in targets]
+            for i in ids:
+                del self._jobs[i]
+        return ids
+
+    def retry_job(self, job_id: str) -> DownloadJob | None:
+        """Re-queue an existing cancelled or failed DownloadJob with its original settings."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.status not in (JobStatus.CANCELLED, JobStatus.FAILED):
+                return None
+            job.status = JobStatus.QUEUED
+            job.error_message = ""
+            job.error_key = ""
+            job.error_kwargs = {}
+            job.raw_error_log = ""
+            job.output_path = ""
+            job.progress = DownloadProgress()
+        self._queue.put(job)
+        self.on_job_updated(job)
+        return job
+
+    def clear_pending(self) -> list[str]:
+        """Cancel and remove all queued jobs waiting in line without stopping the active download."""
+        with self._lock:
+            ids = [i for i, j in self._jobs.items() if j.status == JobStatus.QUEUED and i != self._active_id]
+            for i in ids:
+                job = self._jobs.pop(i)
+                job.status = JobStatus.CANCELLED
+                job.error_key = "err.cancelled_by_user"
+                job.error_kwargs = {}
+                job.progress = DownloadProgress(
+                    stage="Cancelled",
+                    detail=t("err.cancelled_by_user"),
+                    detail_key="err.cancelled_by_user",
+                )
         return ids
 
     def shutdown(self) -> None:
@@ -94,6 +150,11 @@ class DownloadQueueManager:
                     job.has_separate_audio,
                     on_auth_required=self.on_auth_required,
                 )
+            except EngineError as e:
+                job.error_key = e.translated.reason_key
+                job.error_kwargs = dict(e.translated.reason_kwargs)
+                job.raw_error_log = e.translated.raw_log
+                status, msg = JobStatus.FAILED, str(e)
             except Exception as e:  # noqa: BLE001
                 status, msg = JobStatus.FAILED, str(e)
 
@@ -101,8 +162,22 @@ class DownloadQueueManager:
             job.error_message = msg if status == JobStatus.FAILED else ""
             if status == JobStatus.COMPLETED:
                 job.progress = DownloadProgress(percent=100.0, stage="Completed", detail=job.output_path)
+            elif status == JobStatus.CANCELLED:
+                job.error_key = job.error_key or "err.cancelled_by_user"
+                job.progress = DownloadProgress(
+                    percent=job.progress.percent,
+                    stage=status.value,
+                    detail=msg or t("err.cancelled_by_user"),
+                    detail_key="err.cancelled_by_user",
+                )
             else:
-                job.progress = DownloadProgress(percent=job.progress.percent, stage=status.value, detail=msg)
+                job.progress = DownloadProgress(
+                    percent=job.progress.percent,
+                    stage=status.value,
+                    detail=msg,
+                    detail_key=job.error_key,
+                    detail_kwargs=dict(job.error_kwargs),
+                )
             with self._lock:
                 self._active_id = None
             self.on_job_updated(job)

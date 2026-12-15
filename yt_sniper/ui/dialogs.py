@@ -1,54 +1,34 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
+import tkinter as tk
 import webbrowser
 from typing import Callable
 
 import customtkinter as ctk
 
 from ..config import THEME, AppConfig, get_icon_path
+from ..engine import YTDLPEngine
+from ..i18n import t
 from ..models import EnvironmentStatus, TranslatedError
 
 DEPENDENCY_SPECS: dict[str, dict[str, str]] = {
     "yt-dlp": {
-        "title": "Missing Dependency: yt-dlp (yt-dlp.exe)",
-        "summary": "yt-dlp.exe is required to inspect video formats and download streams.",
-        "button_text": "Open Official yt-dlp Releases",
+        "i18n_prefix": "dialog.dep.ytdlp",
         "url": "https://github.com/yt-dlp/yt-dlp/releases/latest",
         "file_mask": "yt-dlp.exe",
-        "instructions": (
-            "1. Click 'Open Official yt-dlp Releases' above.\n"
-            "2. Download the file matching yt-dlp.exe.\n"
-            "3. Place yt-dlp.exe directly into the YT-Sniper folder (next to YT-Sniper.exe).\n"
-            "4. Click 'Reload & Check Again' below."
-        ),
     },
     "ffmpeg": {
-        "title": "Missing Dependency: FFmpeg & FFprobe",
-        "summary": "Both ffmpeg.exe and ffprobe.exe are required to merge video, audio tracks, and subtitles.",
-        "button_text": "Open Official FFmpeg Builds",
+        "i18n_prefix": "dialog.dep.ffmpeg",
         "url": "https://github.com/BtbN/FFmpeg-Builds/releases/latest",
         "file_mask": "ffmpeg-master-latest-win64-gpl.zip",
-        "instructions": (
-            "1. Click 'Open Official FFmpeg Builds' above.\n"
-            "2. Download ffmpeg-master-latest-win64-gpl.zip.\n"
-            "3. Open the downloaded .zip archive and open its bin\\ subfolder.\n"
-            "4. Extract BOTH ffmpeg.exe and ffprobe.exe into the YT-Sniper folder (next to YT-Sniper.exe).\n"
-            "5. Click 'Reload & Check Again' below."
-        ),
     },
     "aria2c": {
-        "title": "Missing Accelerator: aria2 (aria2c.exe)",
-        "summary": "aria2c.exe enables multi-connection acceleration for full-speed HTTPS downloads.",
-        "button_text": "Open Official aria2 Releases",
+        "i18n_prefix": "dialog.dep.aria2c",
         "url": "https://github.com/aria2/aria2/releases/latest",
         "file_mask": "aria2-*-win-64bit-build1.zip",
-        "instructions": (
-            "1. Click 'Open Official aria2 Releases' above.\n"
-            "2. Download the archive matching aria2-*-win-64bit-build1.zip.\n"
-            "3. Open the downloaded .zip archive and extract aria2c.exe into the YT-Sniper folder (next to YT-Sniper.exe).\n"
-            "4. Click 'Reload & Check Again' below."
-        ),
     },
 }
 
@@ -58,6 +38,11 @@ class DarkModal(ctk.CTkToplevel):
 
     def __init__(self, master, title: str, width: int = 520, height: int = 240) -> None:
         super().__init__(master, fg_color=THEME["bg"])
+        if getattr(master, "_start_hidden", False):
+            try:
+                self.attributes("-alpha", 0.0)
+            except Exception:
+                pass
         self.result: str = "cancel"
         self._modal_w = width
         self._modal_h = height
@@ -67,11 +52,12 @@ class DarkModal(ctk.CTkToplevel):
         self.protocol("WM_DELETE_WINDOW", lambda: self._finish("cancel"))
         self.bind("<Escape>", lambda _e: self._finish("cancel"))
 
+        self._icon_after_id: str | None = None
         icon_path = get_icon_path()
         if icon_path is not None:
             icon_str = str(icon_path)
             self._apply_icon(icon_str)
-            self.after(250, lambda p=icon_str: self._apply_icon(p))
+            self._icon_after_id = self.after(250, lambda p=icon_str: self._apply_icon(p))
 
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
@@ -93,6 +79,9 @@ class DarkModal(ctk.CTkToplevel):
             pass
 
     def _center_over_master(self) -> None:
+        if getattr(self.master, "_start_hidden", False):
+            self.geometry(f"{self._modal_w}x{self._modal_h}+-32000+-32000")
+            return
         try:
             self.update_idletasks()
             m = self.master
@@ -109,6 +98,15 @@ class DarkModal(ctk.CTkToplevel):
             self.geometry(f"{self._modal_w}x{self._modal_h}+{x}+{y}")
         except Exception:
             self.geometry(f"{self._modal_w}x{self._modal_h}")
+
+    def destroy(self) -> None:
+        if self._icon_after_id is not None:
+            try:
+                self.after_cancel(self._icon_after_id)
+            except Exception:
+                pass
+            self._icon_after_id = None
+        super().destroy()
 
     def _finish(self, result: str) -> None:
         self.result = result
@@ -140,14 +138,16 @@ class DependencyGuideDialog(DarkModal):
         on_reload: Callable[[], EnvironmentStatus],
     ) -> None:
         spec = DEPENDENCY_SPECS[dep_key]
-        super().__init__(master, title=spec["title"], width=590, height=410)
+        prefix = spec["i18n_prefix"]
+        title = t(f"{prefix}.title")
+        super().__init__(master, title=title, width=610, height=430)
         self.dep_key = dep_key
         self.app_config = app_config
         self.on_reload = on_reload
 
         ctk.CTkLabel(
             self.card,
-            text=spec["title"],
+            text=title,
             font=ctk.CTkFont(size=16, weight="bold"),
             text_color=THEME["text"],
             anchor="w",
@@ -155,12 +155,12 @@ class DependencyGuideDialog(DarkModal):
 
         ctk.CTkLabel(
             self.card,
-            text=spec["summary"],
+            text=t(f"{prefix}.summary"),
             font=ctk.CTkFont(size=12),
             text_color=THEME["text_muted"],
             anchor="w",
             justify="left",
-            wraplength=540,
+            wraplength=560,
         ).grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 10))
 
         dl_row = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=8)
@@ -169,7 +169,7 @@ class DependencyGuideDialog(DarkModal):
 
         self.release_btn = ctk.CTkButton(
             dl_row,
-            text=spec["button_text"],
+            text=t(f"{prefix}.btn"),
             height=34,
             fg_color=THEME["accent"],
             hover_color=THEME["accent_hover"],
@@ -182,7 +182,7 @@ class DependencyGuideDialog(DarkModal):
         mask_box.grid(row=0, column=1, padx=(4, 10), pady=10, sticky="ew")
         ctk.CTkLabel(
             mask_box,
-            text=f"File: {spec['file_mask']}",
+            text=t("dialog.dep.file_label", mask=spec["file_mask"]),
             font=ctk.CTkFont(family="Consolas", size=12, weight="bold"),
             text_color=THEME["info"],
             anchor="w",
@@ -190,21 +190,21 @@ class DependencyGuideDialog(DarkModal):
 
         ctk.CTkLabel(
             self.card,
-            text=spec["instructions"],
+            text=t(f"{prefix}.instructions"),
             font=ctk.CTkFont(size=12),
             text_color=THEME["text"],
             anchor="w",
             justify="left",
-            wraplength=540,
+            wraplength=560,
         ).grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 8))
 
         ctk.CTkLabel(
             self.card,
-            text=f"YT-Sniper folder: {app_config.base_dir}",
+            text=t("dialog.dep.folder_label", path=app_config.base_dir),
             font=ctk.CTkFont(family="Consolas", size=11),
             text_color=THEME["text_muted"],
             anchor="w",
-            wraplength=540,
+            wraplength=560,
         ).grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 6))
 
         self.feedback_lbl = ctk.CTkLabel(
@@ -213,6 +213,7 @@ class DependencyGuideDialog(DarkModal):
             font=ctk.CTkFont(size=11, weight="bold"),
             text_color=THEME["warning"],
             anchor="w",
+            wraplength=560,
         )
         self.feedback_lbl.grid(row=5, column=0, sticky="ew", padx=18, pady=(0, 8))
 
@@ -222,7 +223,7 @@ class DependencyGuideDialog(DarkModal):
 
         self.open_folder_btn = ctk.CTkButton(
             btns,
-            text="Open YT-Sniper Folder",
+            text=t("dialog.dep.btn_open_folder"),
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
@@ -232,7 +233,7 @@ class DependencyGuideDialog(DarkModal):
 
         self.reload_btn = ctk.CTkButton(
             btns,
-            text="Reload & Check Again",
+            text=t("dialog.dep.btn_reload"),
             height=34,
             fg_color=THEME["success"],
             hover_color="#059669",
@@ -244,8 +245,8 @@ class DependencyGuideDialog(DarkModal):
 
         self.cancel_btn = ctk.CTkButton(
             btns,
-            text="Cancel",
-            width=84,
+            text=t("dialog.btn.cancel"),
+            width=88,
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
@@ -280,17 +281,17 @@ class DependencyGuideDialog(DarkModal):
                 missing.append("ffmpeg.exe")
             if not env.ffprobe_ok:
                 missing.append("ffprobe.exe")
-            self.feedback_lbl.configure(text=f"Still missing: {', '.join(missing)}. Extract both into the YT-Sniper folder.")
+            self.feedback_lbl.configure(text=t("dialog.dep.still_missing_ffmpeg", files=", ".join(missing)))
         else:
-            self.feedback_lbl.configure(text="Still not detected. Place the .exe into the YT-Sniper folder and try again.")
+            self.feedback_lbl.configure(text=t("dialog.dep.still_missing_generic"))
 
 
 class AuthRequiredDialog(DarkModal):
     def __init__(self, master) -> None:
-        super().__init__(master, title="Authentication Required", width=520, height=205)
+        super().__init__(master, title=t("dialog.auth.title"), width=530, height=215)
         ctk.CTkLabel(
             self.card,
-            text="Cookies Required",
+            text=t("dialog.auth.header"),
             font=ctk.CTkFont(size=15, weight="bold"),
             text_color=THEME["warning"],
             anchor="w",
@@ -298,22 +299,19 @@ class AuthRequiredDialog(DarkModal):
 
         ctk.CTkLabel(
             self.card,
-            text=(
-                "This video requires sign-in (Members-only / age-restricted) and cannot be "
-                "downloaded without a valid cookies.txt file."
-            ),
+            text=t("dialog.auth.message"),
             font=ctk.CTkFont(size=13),
             text_color=THEME["text"],
             anchor="w",
             justify="left",
-            wraplength=470,
+            wraplength=480,
         ).grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 14))
 
         btns = ctk.CTkFrame(self.card, fg_color="transparent")
         btns.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 16))
         self.select_btn = ctk.CTkButton(
             btns,
-            text="Select cookies.txt",
+            text=t("dialog.auth.btn_select"),
             height=34,
             fg_color=THEME["accent"],
             hover_color=THEME["accent_hover"],
@@ -323,7 +321,7 @@ class AuthRequiredDialog(DarkModal):
         self.select_btn.pack(side="right")
         self.cancel_btn = ctk.CTkButton(
             btns,
-            text="Cancel",
+            text=t("dialog.btn.cancel"),
             width=100,
             height=34,
             fg_color=THEME["secondary"],
@@ -335,12 +333,12 @@ class AuthRequiredDialog(DarkModal):
 
 class ErrorDialog(DarkModal):
     def __init__(self, master, translated: TranslatedError) -> None:
-        super().__init__(master, title="Download / Fetch Error", width=540, height=235)
+        super().__init__(master, title=t("dialog.err.title"), width=540, height=240)
         self._raw_log = translated.raw_log or translated.reason
 
         ctk.CTkLabel(
             self.card,
-            text="Operation Failed",
+            text=t("dialog.err.header"),
             font=ctk.CTkFont(size=15, weight="bold"),
             text_color=THEME["error"],
             anchor="w",
@@ -348,7 +346,7 @@ class ErrorDialog(DarkModal):
 
         ctk.CTkLabel(
             self.card,
-            text=f"Error: {translated.reason}",
+            text=t("dialog.err.body", reason=translated.reason),
             font=ctk.CTkFont(size=13),
             text_color=THEME["text"],
             anchor="w",
@@ -362,7 +360,7 @@ class ErrorDialog(DarkModal):
 
         self.copy_btn = ctk.CTkButton(
             btns,
-            text="Copy Raw Log",
+            text=t("dialog.btn.copy_raw"),
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
@@ -372,7 +370,7 @@ class ErrorDialog(DarkModal):
 
         self.ok_btn = ctk.CTkButton(
             btns,
-            text="OK",
+            text=t("dialog.btn.ok"),
             width=100,
             height=34,
             fg_color=THEME["accent"],
@@ -386,4 +384,407 @@ class ErrorDialog(DarkModal):
         if self._raw_log:
             self.clipboard_clear()
             self.clipboard_append(self._raw_log)
-            self.copy_btn.configure(text="Copied!")
+            self.copy_btn.configure(text=t("dialog.btn.copied"))
+
+
+def _widget_inside(widget: tk.Misc | None, container: tk.Misc | None) -> bool:
+    if widget is None or container is None:
+        return False
+    try:
+        w_path = str(widget)
+        c_path = str(container)
+        return w_path == c_path or w_path.startswith(c_path + ".")
+    except Exception:
+        return False
+
+
+class ToolsAndCookiesDialog(DarkModal):
+    """Modal window showing individual tool statuses, cookies management, and yt-dlp updater."""
+
+    _active_instance: ToolsAndCookiesDialog | None = None
+    _bound_roots: set[int] = set()
+
+    def __init__(
+        self,
+        master,
+        app_config: AppConfig,
+        engine: YTDLPEngine,
+        ui_call: Callable[[Callable], None],
+        on_log: Callable[[str], None],
+        on_refresh_env: Callable[[], EnvironmentStatus],
+        on_select_cookies: Callable[[], bool],
+        on_open_dep_guide: Callable[[str], str],
+        on_closed: Callable[[], None] | None = None,
+        trigger_widgets: list[tk.Misc] | None = None,
+    ) -> None:
+        super().__init__(master, title=t("dialog.tools.title"), width=590, height=505)
+        self.app_config = app_config
+        self.engine = engine
+        self.ui_call = ui_call
+        self.on_log = on_log
+        self.on_refresh_env = on_refresh_env
+        self.on_select_cookies = on_select_cookies
+        self.on_open_dep_guide = on_open_dep_guide
+        self.on_closed = on_closed
+        self._trigger_widgets = list(trigger_widgets or [])
+        self._updating = False
+        self._suspend_outside_close = False
+        self._dismiss_armed = False
+        self._opened_at: float = 0.0
+        self._lift_after_id: str | None = None
+        self._arm_after_id: str | None = None
+
+        ctk.CTkLabel(
+            self.card,
+            text=t("dialog.tools.title"),
+            font=ctk.CTkFont(size=17, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 10))
+
+        # Section 1: Tools & Runtime
+        tools_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
+        tools_card.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 10))
+        tools_card.columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            tools_card,
+            text=t("dialog.tools.section_tools"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+        ).grid(row=0, column=0, columnspan=3, sticky="ew", padx=12, pady=(10, 6))
+
+        self._tool_widgets: dict[str, tuple[ctk.CTkLabel, ctk.CTkButton | None]] = {}
+        tool_defs = (
+            ("yt-dlp", "yt-dlp", True),
+            ("ffmpeg", "ffmpeg / ffprobe", True),
+            ("aria2c", "aria2c", True),
+            ("deno", "deno", False),
+        )
+        for idx, (key, display_name, has_guide) in enumerate(tool_defs, start=1):
+            ctk.CTkLabel(
+                tools_card,
+                text=display_name,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=THEME["text"],
+                anchor="w",
+                width=125,
+            ).grid(row=idx, column=0, padx=(12, 8), pady=5, sticky="w")
+
+            pill = ctk.CTkLabel(
+                tools_card,
+                text="",
+                corner_radius=8,
+                height=24,
+                padx=10,
+                font=ctk.CTkFont(size=11, weight="bold"),
+            )
+            pill.grid(row=idx, column=1, padx=4, pady=5, sticky="w")
+
+            guide_btn: ctk.CTkButton | None = None
+            if has_guide:
+                guide_btn = ctk.CTkButton(
+                    tools_card,
+                    text=t("dialog.tools.btn_install"),
+                    height=24,
+                    width=104,
+                    fg_color=THEME["secondary"],
+                    hover_color=THEME["secondary_hover"],
+                    font=ctk.CTkFont(size=11),
+                    command=lambda k=key: self._open_guide(k),
+                )
+                guide_btn.grid(row=idx, column=2, padx=(4, 12), pady=5, sticky="e")
+            self._tool_widgets[key] = (pill, guide_btn)
+
+        ctk.CTkFrame(tools_card, fg_color="transparent", height=4).grid(row=5, column=0)
+
+        # Section 2: Cookies
+        cookies_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
+        cookies_card.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 10))
+        cookies_card.columnconfigure(0, weight=1)
+
+        c_top = ctk.CTkFrame(cookies_card, fg_color="transparent")
+        c_top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+        c_top.columnconfigure(1, weight=1)
+        ctk.CTkLabel(
+            c_top,
+            text=t("dialog.tools.section_cookies"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        self.cookies_pill = ctk.CTkLabel(
+            c_top,
+            text="",
+            corner_radius=8,
+            height=24,
+            padx=10,
+            font=ctk.CTkFont(size=11, weight="bold"),
+        )
+        self.cookies_pill.grid(row=0, column=1, sticky="w", padx=(10, 0))
+
+        self.cookies_path_lbl = ctk.CTkLabel(
+            cookies_card,
+            text="",
+            font=ctk.CTkFont(family="Consolas", size=11),
+            text_color=THEME["text_muted"],
+            anchor="w",
+            wraplength=530,
+        )
+        self.cookies_path_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 8))
+
+        c_btns = ctk.CTkFrame(cookies_card, fg_color="transparent")
+        c_btns.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
+        self.select_cookies_btn = ctk.CTkButton(
+            c_btns,
+            text=t("top.btn.select_cookies"),
+            height=30,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            command=self._select_cookies,
+        )
+        self.select_cookies_btn.pack(side="left", padx=(0, 6))
+
+        self.clear_cookies_btn = ctk.CTkButton(
+            c_btns,
+            text=t("dialog.tools.btn_clear_cookies"),
+            height=30,
+            width=84,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            command=self._clear_cookies,
+        )
+        self.clear_cookies_btn.pack(side="left")
+
+        self.feedback_lbl = ctk.CTkLabel(
+            self.card,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=THEME["text_muted"],
+            anchor="w",
+            wraplength=540,
+        )
+        self.feedback_lbl.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 6))
+
+        self.card.rowconfigure(4, weight=1)
+        footer = ctk.CTkFrame(self.card, fg_color="transparent")
+        footer.grid(row=5, column=0, sticky="ew", padx=18, pady=(0, 16))
+
+        self.refresh_btn = ctk.CTkButton(
+            footer,
+            text=t("dialog.tools.btn_refresh"),
+            height=34,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            command=self._refresh_clicked,
+        )
+        self.refresh_btn.pack(side="left", padx=(0, 6))
+
+        self.update_btn = ctk.CTkButton(
+            footer,
+            text=t("top.btn.update"),
+            height=34,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            command=self._update_engine,
+        )
+        self.update_btn.pack(side="left", padx=6)
+
+        self.close_btn = ctk.CTkButton(
+            footer,
+            text=t("dialog.btn.close"),
+            width=96,
+            height=34,
+            fg_color=THEME["accent"],
+            hover_color=THEME["accent_hover"],
+            font=ctk.CTkFont(weight="bold"),
+            command=lambda: self._finish("close"),
+        )
+        self.close_btn.pack(side="right")
+
+        self.refresh_view()
+
+    @staticmethod
+    def _style_pill(pill: ctk.CTkLabel, text: str, bg_color: str, dark_fg: bool) -> None:
+        pill.configure(text=text, fg_color=bg_color, text_color="#06120D" if dark_fg else "#FFFFFF")
+
+    def refresh_view(self) -> None:
+        env = self.on_refresh_env()
+        rows = (
+            ("yt-dlp", env.yt_dlp_ok, self.app_config.yt_dlp_source, True),
+            ("ffmpeg", env.ffmpeg_ok and env.ffprobe_ok, self.app_config.ffmpeg_source, True),
+            ("aria2c", env.aria2c_ok, self.app_config.aria2c_source, False),
+            ("deno", env.deno_ok, self.app_config.deno_source, False),
+        )
+        for key, ok, src, required in rows:
+            pill, guide_btn = self._tool_widgets[key]
+            if ok:
+                self._style_pill(pill, t("dialog.tools.status_ready", source=src), THEME["success"], True)
+                if guide_btn is not None:
+                    guide_btn.grid_remove()
+            elif required:
+                self._style_pill(pill, t("dialog.tools.status_missing"), THEME["error"], False)
+                if guide_btn is not None:
+                    guide_btn.grid()
+            else:
+                self._style_pill(pill, t("dialog.tools.status_optional"), THEME["warning"], True)
+                if guide_btn is not None:
+                    guide_btn.grid()
+
+        if env.cookies_ok:
+            self._style_pill(self.cookies_pill, t("top.badge.cookies_fallback"), THEME["success"], True)
+            self.cookies_path_lbl.configure(text=str(self.app_config.cookies_path))
+            self.clear_cookies_btn.configure(state="normal")
+        else:
+            self._style_pill(self.cookies_pill, t("top.badge.cookies_missing"), THEME["warning"], True)
+            self.cookies_path_lbl.configure(text=t("dialog.tools.cookies_none"))
+            self.clear_cookies_btn.configure(state="disabled")
+
+    @classmethod
+    def _ensure_root_bindings(cls, root: tk.Misc) -> None:
+        rid = id(root)
+        if rid not in cls._bound_roots:
+            root.bind("<Button-1>", cls._on_root_click, add="+")
+            cls._bound_roots.add(rid)
+
+    @classmethod
+    def cleanup_root(cls, root: tk.Misc) -> None:
+        cls._bound_roots.discard(id(root))
+        active = cls._active_instance
+        if active is not None and active.master is root:
+            cls._active_instance = None
+
+    @classmethod
+    def _on_root_click(cls, event) -> None:
+        active = cls._active_instance
+        if active is None or not active.winfo_exists():
+            return
+        if not active._dismiss_armed or active._suspend_outside_close:
+            return
+        if time.monotonic() - active._opened_at < 0.35:
+            return
+        if _widget_inside(event.widget, active) or any(
+            _widget_inside(event.widget, tw) for tw in active._trigger_widgets
+        ):
+            return
+        active._finish("outside_click")
+
+    def show(self) -> str:
+        """Open as a non-blocking tool window that closes only on outside click, Escape, or Close."""
+        self._center_over_master()
+        try:
+            self.deiconify()
+        except Exception:
+            pass
+        self._opened_at = time.monotonic()
+        self._dismiss_armed = False
+        ToolsAndCookiesDialog._active_instance = self
+        if self.master is not None:
+            self._ensure_root_bindings(self.master)
+        self._lift_after_id = self.after(30, self._focus_after_map)
+        self._arm_after_id = self.after(350, self._arm_outside_dismiss)
+        return "open"
+
+    def _focus_after_map(self) -> None:
+        self._lift_after_id = None
+        if not self.winfo_exists():
+            return
+        try:
+            self.lift()
+            self.focus_force()
+        except Exception:
+            pass
+
+    def _arm_outside_dismiss(self) -> None:
+        self._arm_after_id = None
+        if self.winfo_exists():
+            self._dismiss_armed = True
+
+    def destroy(self) -> None:
+        for attr in ("_lift_after_id", "_arm_after_id"):
+            aid = getattr(self, attr, None)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        if ToolsAndCookiesDialog._active_instance is self:
+            ToolsAndCookiesDialog._active_instance = None
+        cb = getattr(self, "on_closed", None)
+        self.on_closed = None
+        super().destroy()
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def _open_guide(self, dep_key: str) -> None:
+        self._suspend_outside_close = True
+        try:
+            self.on_open_dep_guide(dep_key)
+        finally:
+            self._suspend_outside_close = False
+        if self.winfo_exists():
+            self.refresh_view()
+            try:
+                self.lift()
+                self.focus_force()
+            except Exception:
+                pass
+
+    def _select_cookies(self) -> None:
+        self._suspend_outside_close = True
+        try:
+            self.on_select_cookies()
+        finally:
+            self._suspend_outside_close = False
+        if self.winfo_exists():
+            self.refresh_view()
+            try:
+                self.lift()
+                self.focus_force()
+            except Exception:
+                pass
+
+    def _clear_cookies(self) -> None:
+        self.app_config.clear_cookies()
+        self.on_log(t("dialog.tools.cookies_cleared"))
+        self.feedback_lbl.configure(text=t("dialog.tools.cookies_cleared"), text_color=THEME["warning"])
+        self.refresh_view()
+
+    def _refresh_clicked(self) -> None:
+        self.app_config.reload_cookies()
+        self.on_log(t("top.log.reloaded"))
+        self.feedback_lbl.configure(text=t("top.log.reloaded"), text_color=THEME["text_muted"])
+        self.refresh_view()
+
+    def _update_engine(self) -> None:
+        if self._updating:
+            return
+        self._updating = True
+        self.update_btn.configure(state="disabled", text=t("top.btn.updating"))
+        self.on_log(t("top.log.updating"))
+        self.feedback_lbl.configure(text=t("top.log.updating"), text_color=THEME["text_muted"])
+
+        def work() -> None:
+            ok, summary = self.engine.update_engine(lambda l: self.ui_call(lambda line=l: self.on_log(line)))
+
+            def done() -> None:
+                self._updating = False
+                self.on_log(("✔ " if ok else "✖ ") + summary)
+                if not self.winfo_exists():
+                    return
+                self.update_btn.configure(state="normal", text=t("top.btn.update"))
+                self.feedback_lbl.configure(
+                    text=("✔ " if ok else "✖ ") + summary,
+                    text_color=THEME["success"] if ok else THEME["error"],
+                )
+                self.refresh_view()
+
+            self.ui_call(done)
+
+        threading.Thread(target=work, daemon=True).start()

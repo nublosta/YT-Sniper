@@ -13,6 +13,7 @@ class ErrorCategory(str, Enum):
     VIDEO_UNAVAILABLE = "video_unavailable"
     NETWORK_ERROR = "network_error"
     DEPENDENCY_MISSING = "dependency_missing"
+    DISK_SPACE = "disk_space"
     UNKNOWN = "unknown"
 
 
@@ -21,6 +22,8 @@ class TranslatedError:
     category: ErrorCategory
     reason: str
     raw_log: str = ""
+    reason_key: str = ""
+    reason_kwargs: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -43,6 +46,8 @@ class VideoFormatOption:
     best_format_id: str | None
     mp4_format_id: str | None
     is_audio_only: bool = False
+    best_size_bytes: int | None = None
+    mp4_size_bytes: int | None = None
 
 
 @dataclass
@@ -53,6 +58,7 @@ class AudioTrackOption:
     best_format_id: str
     m4a_format_id: str | None
     bitrate_kbps: int | None = None
+    filesize_bytes: int | None = None
 
 
 @dataclass
@@ -94,6 +100,8 @@ class DownloadProgress:
     eta: str = ""
     stage: str = "Queued"
     detail: str = ""
+    detail_key: str = ""
+    detail_kwargs: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -108,6 +116,8 @@ class DownloadJob:
     status: JobStatus = JobStatus.QUEUED
     progress: DownloadProgress = field(default_factory=DownloadProgress)
     error_message: str = ""
+    error_key: str = ""
+    error_kwargs: dict[str, str] = field(default_factory=dict)
     output_path: str = ""
     has_separate_audio: bool = True
     force_cookies: bool = False

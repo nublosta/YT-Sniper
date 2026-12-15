@@ -12,7 +12,9 @@ from PIL import Image
 
 from ..config import THEME
 from ..engine import sort_subtitle_options
+from ..i18n import t
 from ..models import DownloadJob, VideoMetadata
+from .top_bar import _HoverTooltip
 
 THUMB_SIZE = (256, 144)
 
@@ -40,14 +42,14 @@ class MultiSelectButton(ctk.CTkButton):
         title: str,
         empty_text: str,
         none_selected_text: str,
-        plural_noun: str,
+        plural_key: str,
         min_selected: int = 0,
         on_change: Callable[[], None] | None = None,
     ) -> None:
         self._title = title
         self._empty_text = empty_text
         self._none_selected_text = none_selected_text
-        self._plural_noun = plural_noun
+        self._plural_key = plural_key
         self._min_selected = min_selected
         self._on_change = on_change
         self._items: list = []
@@ -167,6 +169,28 @@ class MultiSelectButton(ctk.CTkButton):
         enabled = bool(self._items) and not self._forced_disabled
         self.configure(state="normal" if enabled else "disabled")
 
+    def apply_language(
+        self,
+        title: str,
+        empty_text: str,
+        none_selected_text: str,
+        labels: list[str] | None = None,
+        search_keys: list[str] | None = None,
+    ) -> None:
+        self._title = title
+        self._empty_text = empty_text
+        self._none_selected_text = none_selected_text
+        if labels is not None:
+            self._labels = list(labels)
+        if search_keys is not None:
+            self._search_keys = [k.lower() for k in search_keys]
+        self._update_summary()
+        if self._items and self._popup is not None:
+            was_open = self._is_open
+            self._build_popup()
+            if was_open:
+                self._toggle_popup()
+
     def _update_summary(self) -> None:
         if not self._items:
             self.configure(text=self._empty_text)
@@ -181,7 +205,7 @@ class MultiSelectButton(ctk.CTkButton):
                 lbl = lbl[:23] + "…"
             text = f"{lbl} ▾"
         else:
-            text = f"{n} {self._plural_noun} selected ▾"
+            text = f"{t(self._plural_key, count=n)} ▾"
         self.configure(text=text)
 
     def _get_scale(self) -> float:
@@ -227,16 +251,16 @@ class MultiSelectButton(ctk.CTkButton):
         header.columnconfigure(0, weight=1)
         ctk.CTkLabel(header, text=self._title, font=ctk.CTkFont(size=11),
                      text_color=THEME["text_muted"], anchor="w").grid(row=0, column=0, sticky="w")
-        ctk.CTkButton(header, text="All", width=44, height=22, fg_color=THEME["secondary"],
+        ctk.CTkButton(header, text=t("media.multiselect.all"), width=48, height=22, fg_color=THEME["secondary"],
                       hover_color=THEME["secondary_hover"], command=self._select_all).grid(row=0, column=1, padx=3)
-        clear_lbl = "Reset" if self._min_selected >= 1 else "Clear"
-        ctk.CTkButton(header, text=clear_lbl, width=52, height=22, fg_color=THEME["secondary"],
+        clear_lbl = t("media.multiselect.reset") if self._min_selected >= 1 else t("media.multiselect.clear")
+        ctk.CTkButton(header, text=clear_lbl, width=56, height=22, fg_color=THEME["secondary"],
                       hover_color=THEME["secondary_hover"], command=self._clear_or_reset).grid(row=0, column=2)
 
         if has_search:
             self._search_entry = ctk.CTkEntry(
                 popup,
-                placeholder_text="Filter languages…",
+                placeholder_text=t("media.multiselect.filter"),
                 height=28,
                 fg_color=THEME["surface_alt"],
                 border_color=THEME["border"],
@@ -354,17 +378,27 @@ class MultiSelectButton(ctk.CTkButton):
 
 
 class MediaCard(ctk.CTkFrame):
-    def __init__(self, master, ui_call: Callable[[Callable], None],
-                 on_add: Callable[[DownloadJob, bool], None]) -> None:
+    def __init__(
+        self,
+        master,
+        ui_call: Callable[[Callable], None],
+        on_add: Callable[[DownloadJob, bool], None],
+        on_reset: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(master, fg_color=THEME["surface"], corner_radius=12,
                          border_width=1, border_color=THEME["border"])
         self.ui_call = ui_call
         self.on_add = on_add
+        self.on_reset = on_reset
         self.meta: VideoMetadata | None = None
         self._token = 0
+        self._state = "idle"
+        self._last_url = ""
+        self._last_error = ""
         self._engine_ready = True
         self._aria2c_ok = False
         self._cookies_ok = False
+        self._queue_mode = False
 
         self.columnconfigure(1, weight=1)
         placeholder = Image.new("RGB", THUMB_SIZE, THEME["surface_alt"])
@@ -375,80 +409,145 @@ class MediaCard(ctk.CTkFrame):
         info = ctk.CTkFrame(self, fg_color="transparent")
         info.grid(row=0, column=1, padx=(0, 16), pady=(16, 0), sticky="nsew")
         info.columnconfigure(0, weight=1)
-        self.title_lbl = ctk.CTkLabel(info, text="No video loaded", anchor="w", justify="left", wraplength=480,
+        info.columnconfigure(1, weight=0)
+        self.title_lbl = ctk.CTkLabel(info, text=t("media.no_video"), anchor="w", justify="left", wraplength=455,
                                       font=ctk.CTkFont(size=16, weight="bold"))
         self.title_lbl.grid(row=0, column=0, sticky="ew")
-        self.channel_lbl = ctk.CTkLabel(info, text="Paste a URL above to begin.", anchor="w",
+        self.reset_btn = ctk.CTkButton(
+            info,
+            text="✕",
+            width=26,
+            height=26,
+            corner_radius=6,
+            fg_color="transparent",
+            hover_color=THEME["secondary_hover"],
+            text_color=THEME["text_muted"],
+            font=ctk.CTkFont(size=13, weight="bold"),
+            command=self.reset_preview,
+        )
+        self.reset_btn.grid(row=0, column=1, sticky="ne", padx=(8, 0))
+        self.reset_btn.grid_remove()
+        self._reset_tooltip = _HoverTooltip(self.reset_btn)
+        self._reset_tooltip.set_text(t("media.tooltip.reset"))
+
+        self.channel_lbl = ctk.CTkLabel(info, text=t("media.paste_begin"), anchor="w",
                                         text_color=THEME["text_muted"])
-        self.channel_lbl.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        self.channel_lbl.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         self.duration_lbl = ctk.CTkLabel(info, text="", anchor="w", text_color=THEME["text_muted"])
-        self.duration_lbl.grid(row=2, column=0, sticky="ew")
-        self.loading = ctk.CTkProgressBar(info, mode="indeterminate", progress_color=THEME["accent"], height=6)
-        self.loading.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        self.duration_lbl.grid(row=2, column=0, columnspan=2, sticky="ew")
+        loading_slot = ctk.CTkFrame(info, fg_color="transparent", height=16)
+        loading_slot.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        loading_slot.grid_propagate(False)
+        loading_slot.columnconfigure(0, weight=1)
+        self.loading = ctk.CTkProgressBar(loading_slot, mode="indeterminate", progress_color=THEME["accent"], height=6)
+        self.loading.grid(row=0, column=0, sticky="ew", pady=5)
         self.loading.grid_remove()
         self.status_lbl = ctk.CTkLabel(info, text="", anchor="w", justify="left", wraplength=480,
                                        text_color=THEME["error"])
-        self.status_lbl.grid(row=4, column=0, sticky="ew", pady=(6, 0))
+        self.status_lbl.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(4, 0))
 
         opts = ctk.CTkFrame(self, fg_color="transparent")
-        opts.grid(row=1, column=1, padx=(0, 16), pady=(8, 16), sticky="sew")
-        opts.columnconfigure((0, 1, 2), weight=1)
-        ctk.CTkLabel(opts, text="Video Quality", text_color=THEME["text_muted"], anchor="w").grid(
-            row=0, column=0, sticky="w")
-        ctk.CTkLabel(opts, text="Audio Tracks", text_color=THEME["text_muted"], anchor="w").grid(
-            row=0, column=1, sticky="w", padx=(10, 0))
-        ctk.CTkLabel(opts, text="Subtitles", text_color=THEME["text_muted"], anchor="w").grid(
-            row=0, column=2, sticky="w", padx=(10, 0))
+        opts.grid(row=1, column=1, padx=(0, 16), pady=(8, 14), sticky="sew")
+        opts.columnconfigure((0, 1, 2), weight=1, uniform="opts_col")
+        self.video_lbl = ctk.CTkLabel(opts, text=t("media.video_quality"), text_color=THEME["text_muted"], anchor="w")
+        self.video_lbl.grid(row=0, column=0, sticky="w")
+        self.audio_lbl = ctk.CTkLabel(opts, text=t("media.audio_tracks"), text_color=THEME["text_muted"], anchor="w")
+        self.audio_lbl.grid(row=0, column=1, sticky="w", padx=(10, 0))
+        self.sub_lbl = ctk.CTkLabel(opts, text=t("media.subtitles"), text_color=THEME["text_muted"], anchor="w")
+        self.sub_lbl.grid(row=0, column=2, sticky="w", padx=(10, 0))
 
         self.video_menu = ctk.CTkOptionMenu(opts, values=["—"], height=32, dynamic_resizing=False,
                                             fg_color=THEME["surface_alt"], button_color=THEME["secondary"],
                                             button_hover_color=THEME["secondary_hover"],
                                             command=self._on_video_changed)
-        self.video_menu.grid(row=1, column=0, sticky="ew", pady=(2, 8))
+        self.video_menu.grid(row=1, column=0, sticky="ew", pady=(2, 10))
 
         self.audio_picker = MultiSelectButton(
             opts,
-            title="Audio Tracks (1st = default)",
-            empty_text="Best Audio (Auto)",
-            none_selected_text="Best Audio (Auto)",
-            plural_noun="tracks",
+            title=t("media.audio_popup_title"),
+            empty_text=t("media.audio_auto"),
+            none_selected_text=t("media.audio_auto"),
+            plural_key="media.audio_plural",
             min_selected=1,
             on_change=self._on_audio_selection_changed,
         )
-        self.audio_picker.grid(row=1, column=1, sticky="ew", padx=(10, 0), pady=(2, 8))
+        self.audio_picker.grid(row=1, column=1, sticky="ew", padx=(10, 0), pady=(2, 10))
 
         self.sub_picker = MultiSelectButton(
             opts,
-            title="Embedded Subtitles",
-            empty_text="None available",
-            none_selected_text="None selected",
-            plural_noun="langs",
+            title=t("media.sub_popup_title"),
+            empty_text=t("media.sub_empty"),
+            none_selected_text=t("media.sub_none"),
+            plural_key="media.sub_plural",
             min_selected=0,
         )
-        self.sub_picker.grid(row=1, column=2, sticky="ew", padx=(10, 0), pady=(2, 8))
+        self.sub_picker.grid(row=1, column=2, sticky="ew", padx=(10, 0), pady=(2, 10))
 
-        bottom_row = ctk.CTkFrame(opts, fg_color="transparent")
-        bottom_row.grid(row=2, column=0, columnspan=3, sticky="ew")
-        bottom_row.columnconfigure(1, weight=1)
-
-        self.mkv_switch = ctk.CTkSwitch(bottom_row, text="Keep original codecs / MKV", progress_color=THEME["accent"])
-        self.mkv_switch.grid(row=0, column=0, sticky="w")
-        self.speed_hint_lbl = ctk.CTkLabel(
-            bottom_row,
-            text="",
-            anchor="w",
-            justify="left",
-            wraplength=260,
-            font=ctk.CTkFont(size=11),
-            text_color=THEME["text_muted"],
-        )
-        self.speed_hint_lbl.grid(row=0, column=1, sticky="ew", padx=12)
-        self.add_btn = ctk.CTkButton(bottom_row, text="Download", height=36, width=150, state="disabled",
+        self.mkv_switch = ctk.CTkSwitch(opts, text=t("media.keep_mkv"), progress_color=THEME["accent"])
+        self.mkv_switch.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.add_btn = ctk.CTkButton(opts, text=t("media.btn.download"), height=36, width=160, state="disabled",
                                      fg_color=THEME["accent"], hover_color=THEME["accent_hover"],
                                      font=ctk.CTkFont(weight="bold"), command=self._add)
-        self.add_btn.grid(row=0, column=2, sticky="e")
+        self.add_btn.grid(row=2, column=2, sticky="ew", padx=(10, 0), pady=(4, 0))
 
     # ------------------------------------------------------------------ state
+    def set_queue_mode(self, busy: bool) -> None:
+        self._queue_mode = bool(busy)
+        self.add_btn.configure(text=t("media.btn.add_queue" if self._queue_mode else "media.btn.download"))
+
+    def apply_language(self) -> None:
+        self.video_lbl.configure(text=t("media.video_quality"))
+        self.audio_lbl.configure(text=t("media.audio_tracks"))
+        self.sub_lbl.configure(text=t("media.subtitles"))
+        self.mkv_switch.configure(text=t("media.keep_mkv"))
+        self.add_btn.configure(text=t("media.btn.add_queue" if self._queue_mode else "media.btn.download"))
+        self._reset_tooltip.set_text(t("media.tooltip.reset"))
+
+        if self._state == "idle":
+            self.title_lbl.configure(text=t("media.no_video"))
+            self.channel_lbl.configure(text=t("media.paste_begin"))
+        elif self._state == "loading":
+            self.title_lbl.configure(text=t("media.fetching"))
+        elif self._state == "error":
+            self.title_lbl.configure(text=t("media.load_error"))
+        elif self._state == "cancelled":
+            self.title_lbl.configure(text=t("media.fetch_cancelled"))
+            self.channel_lbl.configure(text=t("media.fetch_cancelled_sub"))
+        elif self._state == "loaded" and self.meta is not None:
+            self.channel_lbl.configure(text=t("media.channel_prefix", channel=self.meta.channel))
+            dur = t("media.duration_live") if not self.meta.duration_seconds else self.meta.duration_text
+            self.duration_lbl.configure(text=t("media.duration_prefix", duration=dur))
+            cur_v = self.video_menu.get()
+            cur_is_audio_only = any(o.is_audio_only and o.label == cur_v for o in self.meta.video_options)
+            for o in self.meta.video_options:
+                if o.is_audio_only:
+                    o.label = t("media.audio_only")
+            v_labels = [o.label for o in self.meta.video_options]
+            self.video_menu.configure(values=v_labels)
+            if cur_is_audio_only:
+                self.video_menu.set(t("media.audio_only"))
+            elif cur_v in v_labels:
+                self.video_menu.set(cur_v)
+
+            for a in self.meta.audio_options:
+                if a.best_format_id == "bestaudio":
+                    a.label = t("media.audio_auto")
+
+        a_labels = [o.label for o in self.meta.audio_options] if self.meta else None
+        a_keys = [f"{o.label} {o.language}" for o in self.meta.audio_options] if self.meta else None
+        self.audio_picker.apply_language(
+            title=t("media.audio_popup_title"),
+            empty_text=t("media.audio_auto"),
+            none_selected_text=t("media.audio_auto"),
+            labels=a_labels,
+            search_keys=a_keys,
+        )
+        self.sub_picker.apply_language(
+            title=t("media.sub_popup_title"),
+            empty_text=t("media.sub_empty"),
+            none_selected_text=t("media.sub_none"),
+        )
+
     def set_engine_ready(self, ready: bool) -> None:
         self._engine_ready = ready
         self._update_add_state()
@@ -458,49 +557,35 @@ class MediaCard(ctk.CTkFrame):
         self._aria2c_ok = aria2c_ok
         self._cookies_ok = cookies_ok
         self._update_add_state()
-        self._update_speed_hint()
 
-    def _update_speed_hint(self) -> None:
-        if not self.meta:
-            self.speed_hint_lbl.configure(text="")
-            return
-        selected_label = self.video_menu.get()
-        v = next((o for o in self.meta.video_options if o.label == selected_label), None)
-        height = v.height if (v and not v.is_audio_only and v.height) else 0
-        if self._aria2c_ok:
-            hint = ("Multi-connection boost active (aria2c • 16 threads, auto-cookie fallback ready)"
-                    if self._cookies_ok
-                    else "Multi-connection boost active (aria2c • 16 threads)")
-            self.speed_hint_lbl.configure(
-                text=hint,
-                text_color=THEME["success"],
-            )
-        elif height >= 1440:
-            self.speed_hint_lbl.configure(
-                text="~1.1 MiB/s YouTube CDN cap on 1440p+ (add aria2c.exe for multi-stream boost)",
-                text_color=THEME["warning"],
-            )
-        else:
-            self.speed_hint_lbl.configure(
-                text="Standard multi-fragment stream active",
-                text_color=THEME["text_muted"],
-            )
+    @property
+    def is_fetching(self) -> bool:
+        return self._state == "loading"
 
     def _update_add_state(self) -> None:
-        ok = self.meta is not None and self._engine_ready
+        ok = (
+            self.meta is not None
+            and bool(self.meta.video_options)
+            and self._engine_ready
+            and not self.is_fetching
+        )
         self.add_btn.configure(state="normal" if ok else "disabled")
 
     def begin_loading(self, url: str) -> int:
         self._token += 1
+        self._state = "loading"
+        self._last_url = url
+        self._last_error = ""
         self.meta = None
+        self.reset_btn.grid_remove()
+        self._reset_tooltip.hide()
         self.audio_picker.set_options([], [], [])
         self.sub_picker.set_options([], [], [])
-        self.title_lbl.configure(text="Fetching metadata…")
+        self.title_lbl.configure(text=t("media.fetching"))
         self.channel_lbl.configure(text=url)
         self.duration_lbl.configure(text="")
         self.status_lbl.configure(text="", text_color=THEME["error"])
         self.thumb.configure(image=self._placeholder)
-        self.speed_hint_lbl.configure(text="")
         self.loading.grid()
         self.loading.start()
         self._update_add_state()
@@ -510,11 +595,37 @@ class MediaCard(ctk.CTkFrame):
         self.loading.stop()
         self.loading.grid_remove()
 
+    def reset_preview(self) -> None:
+        """Reset loaded video preview back to the idle state and clear URL entry."""
+        self._token += 1
+        self._stop_loading()
+        self._state = "idle"
+        self._last_url = ""
+        self._last_error = ""
+        self.meta = None
+        self.reset_btn.grid_remove()
+        self._reset_tooltip.hide()
+        self.title_lbl.configure(text=t("media.no_video"))
+        self.channel_lbl.configure(text=t("media.paste_begin"))
+        self.duration_lbl.configure(text="")
+        self.status_lbl.configure(text="", text_color=THEME["error"])
+        self.thumb.configure(image=self._placeholder)
+        self.video_menu.configure(values=["—"])
+        self.video_menu.set("—")
+        self.audio_picker.set_options([], [], [])
+        self.sub_picker.set_options([], [], [])
+        self._update_add_state()
+        if self.on_reset is not None:
+            self.on_reset()
+
     def show_error(self, token: int, message: str) -> None:
         if token != self._token:
             return
         self._stop_loading()
-        self.title_lbl.configure(text="Could not load video")
+        self._state = "error"
+        self._last_error = message
+        self.reset_btn.grid_remove()
+        self.title_lbl.configure(text=t("media.load_error"))
         self.channel_lbl.configure(text="")
         self.status_lbl.configure(text=message, text_color=THEME["error"])
 
@@ -522,18 +633,23 @@ class MediaCard(ctk.CTkFrame):
         if token != self._token:
             return
         self._stop_loading()
-        self.title_lbl.configure(text="Fetch cancelled")
-        self.channel_lbl.configure(text="Paste another URL above to continue.")
+        self._state = "cancelled"
+        self.reset_btn.grid_remove()
+        self.title_lbl.configure(text=t("media.fetch_cancelled"))
+        self.channel_lbl.configure(text=t("media.fetch_cancelled_sub"))
         self.status_lbl.configure(text="", text_color=THEME["text_muted"])
 
     def show_metadata(self, token: int, meta: VideoMetadata) -> None:
         if token != self._token:
             return
         self._stop_loading()
+        self._state = "loaded"
         self.meta = meta
+        self.reset_btn.grid()
         self.title_lbl.configure(text=meta.title)
-        self.channel_lbl.configure(text=f"Channel: {meta.channel}")
-        self.duration_lbl.configure(text=f"Duration: {meta.duration_text}")
+        self.channel_lbl.configure(text=t("media.channel_prefix", channel=meta.channel))
+        dur = t("media.duration_live") if not meta.duration_seconds else meta.duration_text
+        self.duration_lbl.configure(text=t("media.duration_prefix", duration=dur))
 
         v_labels = [o.label for o in meta.video_options]
         self.video_menu.configure(values=v_labels)
@@ -555,7 +671,6 @@ class MediaCard(ctk.CTkFrame):
         self._on_video_changed(v_labels[0])
 
         self._update_add_state()
-        self._update_speed_hint()
         if meta.thumbnail_url:
             threading.Thread(target=self._load_thumb, args=(token, meta.thumbnail_url), daemon=True).start()
 
@@ -585,7 +700,6 @@ class MediaCard(ctk.CTkFrame):
         v = next((o for o in self.meta.video_options if o.label == selected_label), None)
         is_audio_only = bool(v and v.is_audio_only)
         self.sub_picker.set_disabled(is_audio_only or not self.meta.subtitles)
-        self._update_speed_hint()
 
     def _load_thumb(self, token: int, url: str) -> None:
         try:
@@ -610,10 +724,40 @@ class MediaCard(ctk.CTkFrame):
 
         self.ui_call(apply)
 
+    def get_batch_preset(self) -> dict:
+        """Return currently chosen quality/audio/subtitles/MKV settings as a batch preset."""
+        keep_mkv = bool(self.mkv_switch.get())
+        if self.meta is not None:
+            selected_label = self.video_menu.get()
+            v = next((o for o in self.meta.video_options if o.label == selected_label), self.meta.video_options[0])
+            audio_langs = list(dict.fromkeys(
+                a.language for a in self.audio_picker.get_selected() if a.language
+            ))
+            subtitles = [] if v.is_audio_only else list(self.sub_picker.get_selected())
+            return {
+                "height": v.height,
+                "is_audio_only": v.is_audio_only,
+                "quality_label": v.label,
+                "audio_langs": audio_langs,
+                "subtitles": subtitles,
+                "keep_mkv": keep_mkv,
+            }
+        return {
+            "height": None,
+            "is_audio_only": False,
+            "quality_label": t("media.quality_best"),
+            "audio_langs": [],
+            "subtitles": [],
+            "keep_mkv": keep_mkv,
+        }
+
     def _add(self) -> None:
-        if not self.meta:
+        if self.is_fetching or not self.meta or not self.meta.video_options:
             return
-        v = next(o for o in self.meta.video_options if o.label == self.video_menu.get())
+        v = next(
+            (o for o in self.meta.video_options if o.label == self.video_menu.get()),
+            self.meta.video_options[0],
+        )
         selected_audios = self.audio_picker.get_selected()
         if not selected_audios and self.meta.audio_options:
             selected_audios = [self.meta.audio_options[0]]
@@ -630,6 +774,7 @@ class MediaCard(ctk.CTkFrame):
         self.on_add(job, self.meta.has_separate_audio)
 
     def shutdown(self) -> None:
+        self._reset_tooltip.hide()
         self.audio_picker._destroy_popup()
         self.sub_picker._destroy_popup()
         try:

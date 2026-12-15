@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from .config import AppConfig
+from .i18n import t
 from .models import (
     AudioTrackOption,
     DownloadJob,
@@ -172,43 +173,26 @@ class EngineError(RuntimeError):
 
 
 def translate_error(raw_text: str, *, used_cookies: bool = False) -> TranslatedError:
-    """Translate raw yt-dlp/ffmpeg/aria2c errors into plain-English explanations."""
+    """Translate raw yt-dlp/ffmpeg/aria2c errors into localized human-readable explanations."""
     raw = (raw_text or "").strip()
     low = raw.replace("’", "'").lower()
 
     if any(k in low for k in ("yt-dlp was not found", "yt-dlp.exe not found", "ffmpeg was not found",
                               "ffmpeg not found", "ffprobe not found")):
-        return TranslatedError(
-            ErrorCategory.DEPENDENCY_MISSING,
-            "Required dependency (yt-dlp or ffmpeg) is missing. Use the dependency guide or click Reload.",
-            raw,
-        )
+        return TranslatedError(ErrorCategory.DEPENDENCY_MISSING, t("err.dep_missing"), raw, reason_key="err.dep_missing")
 
     if any(k in low for k in ("geo-restricted", "not available in your country",
                               "made this video available in your country")):
-        return TranslatedError(
-            ErrorCategory.VIDEO_UNAVAILABLE,
-            "This video is geo-restricted and not available in your region.",
-            raw,
-        )
+        return TranslatedError(ErrorCategory.VIDEO_UNAVAILABLE, t("err.geo_restricted"), raw, reason_key="err.geo_restricted")
 
     if any(k in low for k in ("live event will begin", "premieres in", "this live event",
                               "live stream recording is not available", "is offline", "upcoming")):
-        return TranslatedError(
-            ErrorCategory.VIDEO_UNAVAILABLE,
-            "This video is an active live stream or upcoming premiere that cannot be downloaded yet.",
-            raw,
-        )
+        return TranslatedError(ErrorCategory.VIDEO_UNAVAILABLE, t("err.live_upcoming"), raw, reason_key="err.live_upcoming")
 
     if any(k in low for k in ("requested format is not available", "no video formats found",
                               "only images are available", "no suitable formats",
                               "requested subtitle", "requested format not available")):
-        return TranslatedError(
-            ErrorCategory.FORMAT_UNAVAILABLE,
-            "The requested video quality, audio track, or subtitle is not available for this video. "
-            "Try refreshing or choosing a different quality.",
-            raw,
-        )
+        return TranslatedError(ErrorCategory.FORMAT_UNAVAILABLE, t("err.format_unavailable"), raw, reason_key="err.format_unavailable")
 
     is_members = any(k in low for k in ("members-only", "member-only", "join this channel", "channel's members"))
     is_age = any(k in low for k in ("confirm your age", "age-restricted", "inappropriate for some users"))
@@ -217,73 +201,154 @@ def translate_error(raw_text: str, *, used_cookies: bool = False) -> TranslatedE
     is_signin = any(k in low for k in ("sign in", "login required", "use --cookies"))
     if is_members or is_age or is_private or is_bot or is_signin:
         if used_cookies:
-            return TranslatedError(
-                ErrorCategory.COOKIES_INVALID,
-                "Your cookies.txt appears expired, invalid, or lacks access to this video. "
-                "Re-export a fresh cookies.txt file and click Reload.",
-                raw,
-            )
+            return TranslatedError(ErrorCategory.COOKIES_INVALID, t("err.cookies_invalid"), raw, reason_key="err.cookies_invalid")
         if is_members:
-            detail = "This video is Members-only and requires a valid cookies.txt from an enrolled account."
+            key = "err.auth_members"
         elif is_age:
-            detail = "This video is age-restricted and requires sign-in via a valid cookies.txt file."
+            key = "err.auth_age"
         elif is_private:
-            detail = "This video is private and requires authorized access via a valid cookies.txt file."
+            key = "err.auth_private"
         elif is_bot:
-            detail = "YouTube requested anti-bot verification. Please configure a valid cookies.txt file."
+            key = "err.auth_bot"
         else:
-            detail = "This video requires sign-in and cannot be downloaded without a valid cookies.txt file."
-        return TranslatedError(ErrorCategory.AUTH_REQUIRED, detail, raw)
+            key = "err.auth_signin"
+        return TranslatedError(ErrorCategory.AUTH_REQUIRED, t(key), raw, reason_key=key)
 
     is_po_or_403 = any(k in low for k in ("po token", "po_token", "gvs po token", "http error 403",
                                           "403: forbidden", "403 forbidden", "http error 401",
                                           "401: unauthorized", "401 unauthorized"))
     if is_po_or_403:
         if used_cookies:
-            return TranslatedError(
-                ErrorCategory.COOKIES_INVALID,
-                "YouTube returned HTTP 401/403 while using cookies.txt — your cookies may be expired or invalid. "
-                "Re-export a fresh cookies.txt file and click Reload.",
-                raw,
-            )
-        return TranslatedError(
-            ErrorCategory.HTTP_BLOCKED,
-            "YouTube blocked the request (HTTP 403 / PO-token restriction). "
-            "Try updating yt-dlp or configuring a valid cookies.txt file.",
-            raw,
-        )
+            return TranslatedError(ErrorCategory.COOKIES_INVALID, t("err.cookies_403"), raw, reason_key="err.cookies_403")
+        return TranslatedError(ErrorCategory.HTTP_BLOCKED, t("err.http_blocked"), raw, reason_key="err.http_blocked")
 
     if any(k in low for k in ("video unavailable", "this video is unavailable", "video has been removed",
                               "has been deleted", "account associated with this video has been terminated",
                               "no longer available")):
-        return TranslatedError(
-            ErrorCategory.VIDEO_UNAVAILABLE,
-            "This video is unavailable, deleted, or has been removed by the uploader.",
-            raw,
-        )
+        return TranslatedError(ErrorCategory.VIDEO_UNAVAILABLE, t("err.video_unavailable"), raw, reason_key="err.video_unavailable")
 
     if any(k in low for k in ("timed out", "timeout", "getaddrinfo", "failed to resolve",
                               "name or service not known", "connection reset", "connection refused",
                               "unable to download webpage", "network is unreachable",
                               "ssl:", "eof occurred", "aria2c exited", "aria2")):
         if "aria2" in low:
-            return TranslatedError(
-                ErrorCategory.NETWORK_ERROR,
-                "aria2c failed to connect or timed out during multi-connection download. "
-                "Check your connection or try again.",
-                raw,
-            )
-        return TranslatedError(
-            ErrorCategory.NETWORK_ERROR,
-            "Network or DNS timeout while contacting YouTube. Check your internet connection and try again.",
-            raw,
-        )
+            return TranslatedError(ErrorCategory.NETWORK_ERROR, t("err.aria2_network"), raw, reason_key="err.aria2_network")
+        return TranslatedError(ErrorCategory.NETWORK_ERROR, t("err.network_timeout"), raw, reason_key="err.network_timeout")
 
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
     err_lines = [ln for ln in lines if ln.upper().startswith("ERROR")]
-    chosen = err_lines[-1] if err_lines else (lines[-1] if lines else "Download failed with an unexpected error.")
+    chosen = err_lines[-1] if err_lines else (lines[-1] if lines else t("err.unexpected"))
     cleaned = re.sub(r"^ERROR:\s*(?:\[[^\]]+\]\s*[^:]+:\s*)?", "", chosen, flags=re.IGNORECASE).strip()
-    return TranslatedError(ErrorCategory.UNKNOWN, cleaned or chosen, raw)
+    reason_key = "" if (cleaned or chosen) != t("err.unexpected") else "err.unexpected"
+    return TranslatedError(ErrorCategory.UNKNOWN, cleaned or chosen, raw, reason_key=reason_key)
+
+
+SYSTEM_DRIVE_RESERVE_BYTES = 25 * 1024**3
+EXTERNAL_DRIVE_BUFFER_BYTES = 2 * 1024**3
+DEFAULT_ESTIMATE_VIDEO_BYTES = 500 * 1024**2
+DEFAULT_ESTIMATE_AUDIO_BYTES = 50 * 1024**2
+
+
+def format_bytes(num_bytes: int) -> str:
+    """Format byte count into a clean human-readable GB/MB/KB string."""
+    value = max(0, int(num_bytes))
+    gb = 1024**3
+    mb = 1024**2
+    if value >= gb:
+        return f"{value / gb:.1f} GB"
+    if value >= mb:
+        return f"{max(1, round(value / mb))} MB"
+    return f"{max(1, round(value / 1024))} KB"
+
+
+def is_system_drive(target_dir: Path | str) -> bool:
+    """Return True if target_dir resides on the Windows OS/system drive."""
+    sys_root_drive = Path(os.environ.get("SystemRoot", "C:\\Windows")).drive
+    sys_drive = (os.environ.get("SystemDrive") or sys_root_drive or "C:").rstrip("\\/").lower()
+    try:
+        target_drive = os.path.splitdrive(str(Path(target_dir).resolve()))[0].rstrip("\\/").lower()
+    except OSError:
+        target_drive = os.path.splitdrive(str(target_dir))[0].rstrip("\\/").lower()
+    if not target_drive:
+        return True
+    return target_drive == sys_drive
+
+
+def estimate_job_size_bytes(job: DownloadJob) -> int:
+    """Estimate total download size in bytes from selected video and audio options."""
+    if job.video_option.is_audio_only:
+        if job.selected_audios:
+            return sum(a.filesize_bytes or DEFAULT_ESTIMATE_AUDIO_BYTES for a in job.selected_audios)
+        return DEFAULT_ESTIMATE_AUDIO_BYTES
+
+    video_bytes = (
+        job.video_option.best_size_bytes
+        if job.keep_mkv
+        else (job.video_option.mp4_size_bytes or job.video_option.best_size_bytes)
+    )
+    if not video_bytes:
+        h = job.video_option.height or 0
+        if h >= 2160:
+            video_bytes = 1500 * 1024**2
+        elif h >= 1440:
+            video_bytes = 900 * 1024**2
+        elif h >= 1080:
+            video_bytes = DEFAULT_ESTIMATE_VIDEO_BYTES
+        else:
+            video_bytes = 250 * 1024**2
+
+    audio_bytes = 0
+    if job.has_separate_audio:
+        if job.selected_audios:
+            audio_bytes = sum(a.filesize_bytes or DEFAULT_ESTIMATE_AUDIO_BYTES for a in job.selected_audios)
+        else:
+            audio_bytes = DEFAULT_ESTIMATE_AUDIO_BYTES
+    return int(video_bytes) + int(audio_bytes)
+
+
+def check_disk_space(
+    target_dir: Path | str,
+    estimated_bytes: int,
+) -> tuple[bool, TranslatedError | None]:
+    """Verify target_dir has enough free space (25 GB reserve on system drive, 2 GB on external)."""
+    target = Path(target_dir)
+    drive_label = os.path.splitdrive(str(target))[0] or str(target)
+    try:
+        if not target.exists():
+            return False, TranslatedError(
+                ErrorCategory.DISK_SPACE,
+                t("err.disk_unavailable", path=str(target)),
+                reason_key="err.disk_unavailable",
+                reason_kwargs={"path": str(target)},
+            )
+        free_bytes = shutil.disk_usage(target).free
+    except OSError:
+        return False, TranslatedError(
+            ErrorCategory.DISK_SPACE,
+            t("err.disk_unavailable", path=str(target)),
+            reason_key="err.disk_unavailable",
+            reason_kwargs={"path": str(target)},
+        )
+
+    on_system = is_system_drive(target)
+    reserve = SYSTEM_DRIVE_RESERVE_BYTES if on_system else EXTERNAL_DRIVE_BUFFER_BYTES
+    required_bytes = max(0, int(estimated_bytes)) + reserve
+    if free_bytes >= required_bytes:
+        return True, None
+
+    key = "err.disk_space_system" if on_system else "err.disk_space_external"
+    kwargs = {
+        "drive": drive_label,
+        "free": format_bytes(free_bytes),
+        "required": format_bytes(required_bytes),
+        "est": format_bytes(estimated_bytes),
+    }
+    return False, TranslatedError(
+        ErrorCategory.DISK_SPACE,
+        t(key, **kwargs),
+        reason_key=key,
+        reason_kwargs=kwargs,
+    )
 PROGRESS_RE = re.compile(
     r"\[download\]\s+(?P<pct>\d+(?:\.\d+)?)%\s+of\s+~?\s*(?P<total>\S+)"
     r"(?:\s+in\s+\S+)?(?:\s+at\s+(?P<speed>[^(\r\n]+?))?(?:\s+ETA\s+(?P<eta>\S+))?(?:\s+\(frag.*\))?\s*$"
@@ -328,7 +393,7 @@ def _is_unknown_metric(value: str) -> bool:
 
 def format_duration(seconds: int | float | None) -> str:
     if not seconds or seconds <= 0:
-        return "Live / Unknown"
+        return t("media.duration_live")
     seconds = int(seconds)
     h, rem = divmod(seconds, 3600)
     m, s = divmod(rem, 60)
@@ -371,7 +436,21 @@ def _language_name(code: str) -> str:
     return LANGUAGE_NAMES.get(primary, code.upper())
 
 
-def _parse_video_options(formats: list[dict]) -> list[VideoFormatOption]:
+def _format_size_bytes(fmt: dict | None, duration_seconds: float | None = None) -> int | None:
+    if not isinstance(fmt, dict):
+        return None
+    for key in ("filesize", "filesize_approx"):
+        val = fmt.get(key)
+        if isinstance(val, (int, float)) and val > 0:
+            return int(val)
+    if isinstance(duration_seconds, (int, float)) and duration_seconds > 0:
+        tbr = _num(fmt.get("tbr")) or (_num(fmt.get("vbr")) + _num(fmt.get("abr")))
+        if tbr > 0:
+            return int((tbr * 1000.0 / 8.0) * float(duration_seconds))
+    return None
+
+
+def _parse_video_options(formats: list[dict], duration_seconds: float | None = None) -> list[VideoFormatOption]:
     buckets: dict[tuple[int, int], dict] = {}
     for f in formats:
         if not _is_video(f):
@@ -389,8 +468,10 @@ def _parse_video_options(formats: list[dict]) -> list[VideoFormatOption]:
         label = f"{height}p {fps}fps" if fps else f"{height}p"
         best_id = str(b["best"]["format_id"])
         mp4_id = str(b["mp4"]["format_id"]) if b["mp4"] else best_id
-        options.append(VideoFormatOption(label, height, fps or None, best_id, mp4_id))
-    options.append(VideoFormatOption("Audio Only", None, None, None, None, is_audio_only=True))
+        best_sz = _format_size_bytes(b["best"], duration_seconds)
+        mp4_sz = _format_size_bytes(b["mp4"], duration_seconds) if b["mp4"] else best_sz
+        options.append(VideoFormatOption(label, height, fps or None, best_id, mp4_id, False, best_sz, mp4_sz))
+    options.append(VideoFormatOption(t("media.audio_only"), None, None, None, None, is_audio_only=True))
     return options
 
 
@@ -398,10 +479,11 @@ def _parse_audio_options(
     formats: list[dict],
     video_language: str | None = None,
     system_lang: str | None = None,
+    duration_seconds: float | None = None,
 ) -> tuple[list[AudioTrackOption], bool, str]:
     audio = [f for f in formats if _is_audio_only(f)]
     vid_primary = _primary_lang(video_language)
-    default = AudioTrackOption("Best Audio (Auto)", "", "", "bestaudio", "bestaudio[ext=m4a]")
+    default = AudioTrackOption(t("media.audio_auto"), "", "", "bestaudio", "bestaudio[ext=m4a]")
     if not audio:
         return [default], False, vid_primary
 
@@ -455,6 +537,7 @@ def _parse_audio_options(
                 best_format_id=str(g["best"]["format_id"]),
                 m4a_format_id=str(g["m4a"]["format_id"]) if g["m4a"] else None,
                 bitrate_kbps=rate or None,
+                filesize_bytes=_format_size_bytes(g["best"], duration_seconds),
             )
         )
 
@@ -509,10 +592,15 @@ def parse_metadata(url: str, data: dict) -> VideoMetadata:
             if t.get("url"):
                 thumb = t["url"]
                 break
-    video_options = _parse_video_options(formats)
-    audio_options, has_sep, original_lang = _parse_audio_options(formats, video_language=data.get("language"))
-    subtitles = _parse_subtitle_options(data.get("subtitles"), original_lang=original_lang)
     duration = data.get("duration")
+    dur_val = float(duration) if isinstance(duration, (int, float)) else None
+    video_options = _parse_video_options(formats, duration_seconds=dur_val)
+    audio_options, has_sep, original_lang = _parse_audio_options(
+        formats,
+        video_language=data.get("language"),
+        duration_seconds=dur_val,
+    )
+    subtitles = _parse_subtitle_options(data.get("subtitles"), original_lang=original_lang)
     return VideoMetadata(
         url=url,
         title=data.get("title") or "Untitled",
@@ -632,7 +720,8 @@ class YTDLPEngine:
             raise EngineError(
                 TranslatedError(
                     ErrorCategory.DEPENDENCY_MISSING,
-                    "yt-dlp was not found in the application folder or system PATH.",
+                    t("err.yt_dlp_missing"),
+                    reason_key="err.yt_dlp_missing",
                 )
             )
         cmd = [str(self.config.yt_dlp_path), "--encoding", "utf-8"]
@@ -669,7 +758,7 @@ class YTDLPEngine:
             data = json.loads(out_text)
         except json.JSONDecodeError as e:
             raise EngineError(
-                TranslatedError(ErrorCategory.UNKNOWN, f"Could not parse yt-dlp metadata output: {e}", out_text[:1000])
+                TranslatedError(ErrorCategory.UNKNOWN, t("err.parse_metadata", err=e), out_text[:1000])
             )
         return parse_metadata(url, data)
 
@@ -690,13 +779,13 @@ class YTDLPEngine:
             if not force_cookies and is_auth_or_block:
                 if self.config.check_environment().cookies_ok:
                     if on_log:
-                        on_log("[auth] Access restricted anonymously — retrying with cookies.txt (8 threads)...")
+                        on_log(t("log.auth_retry"))
                     return self._run_metadata_attempt(url, use_cookies=True)
                 if e.translated.category == ErrorCategory.AUTH_REQUIRED and on_auth_required is not None:
                     if not on_auth_required() or not self.config.check_environment().cookies_ok:
-                        raise UserCancelledError("Cancelled by user.")
+                        raise UserCancelledError(t("err.cancelled_by_user"))
                     if on_log:
-                        on_log("[auth] cookies.txt configured — retrying with cookies.txt (8 threads)...")
+                        on_log(t("log.auth_loaded_retry"))
                     return self._run_metadata_attempt(url, use_cookies=True)
             raise
 
@@ -704,14 +793,14 @@ class YTDLPEngine:
     def update_engine(self, on_output: Callable[[str], None] | None = None) -> tuple[bool, str]:
         env = self.config.check_environment()
         if not env.yt_dlp_ok or self.config.yt_dlp_path is None:
-            return False, "yt-dlp was not found in the application folder or system PATH."
+            return False, t("err.yt_dlp_missing")
         try:
             proc = subprocess.Popen(
                 [str(self.config.yt_dlp_path), "-U"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 creationflags=CREATE_NO_WINDOW, env=self._env(),
             )
         except OSError as e:
-            return False, f"Could not run yt-dlp: {e}"
+            return False, t("err.could_not_run_ytdlp", err=e)
         lines: list[str] = []
         assert proc.stdout is not None
         for raw_line in proc.stdout:
@@ -721,7 +810,7 @@ class YTDLPEngine:
                 if on_output:
                     on_output(line)
         code = proc.wait()
-        summary = lines[-1] if lines else ("Update finished." if code == 0 else f"Exited with code {code}")
+        summary = lines[-1] if lines else (t("err.update_finished") if code == 0 else t("err.exit_code", code=code))
         return code == 0, summary
 
     # ----------------------------------------------------------------- download
@@ -780,7 +869,27 @@ class YTDLPEngine:
                     cmd += ["-x", "--audio-format", "m4a"]
         else:
             video_id = v.best_format_id if job.keep_mkv else (v.mp4_format_id or v.best_format_id)
-            if has_separate_audio:
+            is_portable_selector = bool(video_id and video_id.startswith("bv*"))
+            if is_portable_selector:
+                b_fb = f"b[height<={v.height}]/bv*+ba/b" if v.height else "bv*+ba/b"
+                if has_separate_audio:
+                    if len(audios) >= 2:
+                        audio_ids = [self._pick_audio_id(a, job.keep_mkv) for a in audios]
+                        cmd += ["--audio-multistreams"]
+                        fmt = f"{video_id}+" + "+".join(audio_ids) + f"/{video_id}+ba/{b_fb}"
+                        cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
+                        cmd += self._audio_disposition_args(len(audios))
+                    else:
+                        if len(audios) == 1 and audios[0].best_format_id != "bestaudio":
+                            audio_id = self._pick_audio_id(audios[0], job.keep_mkv)
+                            fmt = f"{video_id}+{audio_id}/{video_id}+ba/{b_fb}"
+                        else:
+                            fmt = (f"{video_id}+ba/{b_fb}" if job.keep_mkv
+                                   else f"{video_id}+ba[ext=m4a]/{video_id}+ba/{b_fb}")
+                        cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
+                else:
+                    cmd += ["-f", f"{video_id}/b", "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
+            elif has_separate_audio:
                 if len(audios) >= 2:
                     audio_ids = [self._pick_audio_id(a, job.keep_mkv) for a in audios]
                     cmd += ["--audio-multistreams"]
@@ -868,7 +977,7 @@ class YTDLPEngine:
                 creationflags=CREATE_NO_WINDOW, env=self._env(),
             )
         except OSError as e:
-            return JobStatus.FAILED, f"Could not start yt-dlp.exe: {e}", str(e)
+            return JobStatus.FAILED, t("err.start_ytdlp", err=e), str(e)
         with self._lock:
             self._active_proc = proc
 
@@ -884,7 +993,11 @@ class YTDLPEngine:
         stream_max_pct = 0.0
         media_streams_started = 0
         is_sub_stream = False
-        progress = DownloadProgress(stage="Starting", detail="Starting yt-dlp…")
+        progress = DownloadProgress(
+            stage="Starting",
+            detail=t("queue.starting_ytdlp"),
+            detail_key="queue.starting_ytdlp",
+        )
         on_progress(progress)
         last_error = ""
         diag_lines: list[str] = []
@@ -932,7 +1045,8 @@ class YTDLPEngine:
                         progress = DownloadProgress(
                             percent=progress.percent,
                             stage="Downloading",
-                            detail="Downloading subtitles...",
+                            detail=t("queue.downloading_subs"),
+                            detail_key="queue.downloading_subs",
                         )
                         on_progress(progress)
                         continue
@@ -947,12 +1061,21 @@ class YTDLPEngine:
                         last_eta = info["eta"]
                     elif info["percent"] >= 100.0:
                         last_eta = ""
-                    detail = ("Starting stream..." if not (last_speed or last_eta)
-                              else f"Stream {min(stream_idx + 1, len(weights))}/{len(weights)}")
+                    if not (last_speed or last_eta):
+                        detail_key = "queue.starting_stream"
+                        detail_kwargs: dict[str, str] = {}
+                    else:
+                        detail_key = "queue.stream_progress"
+                        detail_kwargs = {
+                            "current": str(min(stream_idx + 1, len(weights))),
+                            "total": str(len(weights)),
+                        }
+                    detail = t(detail_key, **detail_kwargs)
                     progress = DownloadProgress(
                         percent=max(overall, progress.percent),
                         total_size=total, speed=last_speed, eta=last_eta,
                         stage="Downloading", detail=detail,
+                        detail_key=detail_key, detail_kwargs=detail_kwargs,
                     )
                     on_progress(progress)
                 elif kind == "merging":
@@ -970,10 +1093,10 @@ class YTDLPEngine:
                 cancelled = self._cancelled
 
         if cancelled:
-            return JobStatus.CANCELLED, "Cancelled by user.", ""
+            return JobStatus.CANCELLED, t("err.cancelled_by_user"), ""
         if code == 0:
             return JobStatus.COMPLETED, "", ""
-        err_msg = last_error or f"yt-dlp exited with code {code}"
+        err_msg = last_error or t("err.exit_code", code=code)
         raw_diag = "\n".join(diag_lines) if diag_lines else ("\n".join(recent_lines) or err_msg)
         return JobStatus.FAILED, err_msg, raw_diag
 
@@ -1002,7 +1125,7 @@ class YTDLPEngine:
                 )
                 if not use_cookies and is_auth_or_block:
                     if self.config.check_environment().cookies_ok:
-                        on_log("[auth] Access restricted anonymously — retrying with cookies.txt (8 threads)...")
+                        on_log(t("log.auth_retry"))
                         cleanup_staging_dir(staging_dir)
                         used_cookies = True
                         status, msg, diag = self._execute_download_attempt(
@@ -1011,8 +1134,10 @@ class YTDLPEngine:
                     elif translated.category == ErrorCategory.AUTH_REQUIRED and on_auth_required is not None:
                         if not on_auth_required() or not self.config.check_environment().cookies_ok:
                             cleanup_staging_dir(staging_dir)
-                            return JobStatus.CANCELLED, "Cancelled by user."
-                        on_log("[auth] cookies.txt configured — retrying with cookies.txt (8 threads)...")
+                            job.error_key = "err.cancelled_by_user"
+                            job.error_kwargs = {}
+                            return JobStatus.CANCELLED, t("err.cancelled_by_user")
+                        on_log(t("log.auth_loaded_retry"))
                         cleanup_staging_dir(staging_dir)
                         used_cookies = True
                         status, msg, diag = self._execute_download_attempt(
@@ -1026,7 +1151,13 @@ class YTDLPEngine:
             if status == JobStatus.FAILED:
                 final_t = translate_error(diag or msg, used_cookies=used_cookies)
                 job.raw_error_log = final_t.raw_log or diag or msg
+                job.error_key = final_t.reason_key
+                job.error_kwargs = dict(final_t.reason_kwargs)
                 return JobStatus.FAILED, final_t.reason
+
+            if status == JobStatus.CANCELLED:
+                job.error_key = "err.cancelled_by_user"
+                job.error_kwargs = {}
 
             return status, msg
         finally:

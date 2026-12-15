@@ -6,6 +6,7 @@
 .env
 .env.*
 *.log
+settings.json
 
 # Binaries & build artifacts
 *.exe

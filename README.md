@@ -25,7 +25,8 @@ A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-d
 - **Guided Dependency Onboarding**: Missing `yt-dlp`, `ffmpeg`/`ffprobe`, or `aria2c` triggers a dark guided modal with direct links to official GitHub releases, exact filenames/archives to extract, a one-click **Open YT-Sniper Folder** button, and **Reload & Check Again**. Clicking any **Missing** status badge in the top bar opens its guide directly.
 - **Optional `aria2c` Acceleration**: Automatically detects `aria2c.exe` (local folder or `PATH`) to split direct HTTPS streams across 8/16 parallel connections, with a quality-aware speed hint in the UI.
 - **Isolated `%TEMP%` Staging & Clean Cancel**: Stages all intermediate video, audio, subtitle, and partial files in `%TEMP%\YT-Sniper\<job_id>` and places only the final merged file in `%USERPROFILE%\Downloads`. Clicking **Cancel** terminates the full `yt-dlp`/`ffmpeg`/`aria2c` process tree and deletes the staging folder immediately; stale temp folders older than 24 hours are purged on startup.
-- **Copyable Log Console & Clear Logs**: Read-only live log console supporting `Ctrl+C` / `Ctrl+A`, right-click `Copy Selected` / `Copy All Logs`, and a **Clear Logs** button.
+- **Copyable, Collapsible Console Log & Clear Logs**: Read-only live log console supporting `Ctrl+C` / `Ctrl+A`, right-click `Copy Selected` / `Copy All Logs`, a **Clear Logs** button, and a **Console Log** collapse/expand toggle (shrinking the window height cleanly and surfacing an error badge if an error occurs while collapsed).
+- **Multi-Language Runtime UI Localization (9 Languages)**: Switch live without restarting via the top header dropdown (`English`, `Українська`, `Español`, `Português (BR)`, `हिन्दी`, `Bahasa Indonesia`, `Türkçe`, `Polski`, `Deutsch`). Auto-detects your OS language on first launch and saves preferences cleanly across launches.
 
 ## Prerequisites
 
@@ -73,7 +74,7 @@ Place `YT-Sniper.exe` alongside `yt-dlp.exe`, `ffmpeg.exe` (and optionally `aria
 
 ## Usage
 
-1. Check the top status bar to confirm `yt-dlp` and `ffmpeg` show **Ready** (click any **Missing** badge for step-by-step installation links and instructions).
+1. Check the top status pill to confirm tools show **Ready** (hover for tool breakdown, or click **Tools & Cookies** to inspect `yt-dlp`, `ffmpeg`, `aria2c`, `deno`, update `yt-dlp`, or configure `cookies.txt`).
 2. Paste a YouTube URL and click **Paste & Fetch** (or enable **Auto-detect URL from Clipboard**).
 3. Choose **Video Quality**, **Audio Tracks** (multi-select), **Subtitles** (multi-select), and whether to **Keep original codecs / MKV**.
 4. Click **Download** to queue the job. Finished files are saved to your Windows `Downloads` folder; use **Open Folder** to open it directly, or **Clear Logs** / **Clear Finished** to tidy the panel.
@@ -86,8 +87,8 @@ YT-Sniper runs anonymously by default (`Cookies: Not Found` in the top bar) for 
 If you also want seamless fallback for **members-only**, **private**, or **age-restricted** videos:
 
 1. See [`example.cookies.txt`](example.cookies.txt) for instructions and Netscape format details.
-2. Export your YouTube cookies in Netscape format to `cookies.txt` in the project root folder, or click **Select Cookies** in the top bar to load a cookies file from another location.
-3. Click **Reload** to refresh the status indicator to `Cookies: Auto-Fallback`.
+2. Export your YouTube cookies in Netscape format to `cookies.txt` in the project root folder, or open **Tools & Cookies** in the top bar and click **Select Cookies** to load a cookies file from another location.
+3. Click **Refresh Status** to refresh the status indicator to `Cookies: Auto-Fallback`.
    - Public videos still download **anonymously at 16 threads** first; `cookies.txt` (**8 threads**) is used automatically only when anonymous access is restricted.
 
 > **Security note:** Never commit or share your `cookies.txt` file—it grants access to your session. `.gitignore` excludes `*cookies*` and `*.txt` (except `requirements.txt` and `example.cookies.txt`).
@@ -96,7 +97,7 @@ If you also want seamless fallback for **members-only**, **private**, or **age-r
 
 YouTube frequently updates its player scripts, so keeping `yt-dlp` up to date prevents extraction errors:
 
-- **In-app:** Click **Update yt-dlp** in the top bar (runs `yt-dlp -U` in the background; works with portable binaries or self-updating installs).
+- **In-app:** Open **Tools & Cookies** in the top bar and click **Update yt-dlp** (runs `yt-dlp -U` in the background; works with portable binaries or self-updating installs).
 - **Via `winget`:**
   ```powershell
   winget upgrade yt-dlp.yt-dlp

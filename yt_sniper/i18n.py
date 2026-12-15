@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import ctypes
+import json
+import locale
+import os
+from pathlib import Path
+
+from .config import get_locales_dir
+
+# Supported UI languages in display order (9 languages; Russian excluded by requirement).
+SUPPORTED_LANGUAGES: list[tuple[str, str]] = [
+    ("en", "English"),
+    ("uk", "Українська"),
+    ("es", "Español"),
+    ("pt_BR", "Português (BR)"),
+    ("hi", "हिन्दी"),
+    ("id", "Bahasa Indonesia"),
+    ("tr", "Türkçe"),
+    ("pl", "Polski"),
+    ("de", "Deutsch"),
+]
+
+SUPPORTED_CODES: frozenset[str] = frozenset(code for code, _ in SUPPORTED_LANGUAGES)
+CODE_TO_LABEL: dict[str, str] = dict(SUPPORTED_LANGUAGES)
+LABEL_TO_CODE: dict[str, str] = {label: code for code, label in SUPPORTED_LANGUAGES}
+
+_NAME_ALIASES: dict[str, str] = {
+    "english": "en",
+    "ukrainian": "uk",
+    "spanish": "es",
+    "portuguese": "pt_BR",
+    "hindi": "hi",
+    "indonesian": "id",
+    "turkish": "tr",
+    "polish": "pl",
+    "german": "de",
+}
+
+
+def normalize_locale_code(raw: str | None) -> str:
+    """Normalize an OS or saved locale tag to one of the 9 supported codes (default 'en')."""
+    if not raw:
+        return "en"
+    cleaned = str(raw).strip().replace("-", "_").split(".")[0]
+    if not cleaned:
+        return "en"
+    low = cleaned.lower()
+    if low == "pt_br" or low.startswith("pt_br") or low == "pt" or low.startswith("pt_"):
+        return "pt_BR"
+    primary = low.split("_")[0]
+    if primary == "in":  # Legacy Java/Windows ISO 639-1 code for Indonesian
+        return "id"
+    if primary in SUPPORTED_CODES:
+        return primary
+    return _NAME_ALIASES.get(primary, "en")
+
+
+def detect_system_locale() -> str:
+    """Detect the active OS UI language and map it to a supported locale code."""
+    try:
+        if hasattr(ctypes, "windll"):
+            lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+            win_tag = locale.windows_locale.get(lang_id, "")
+            if win_tag:
+                return normalize_locale_code(win_tag)
+    except Exception:
+        pass
+
+    for candidate in (locale.getlocale()[0], os.environ.get("LANG")):
+        if candidate:
+            code = normalize_locale_code(candidate)
+            if code != "en" or str(candidate).lower().startswith("en"):
+                return code
+    return "en"
+
+
+class I18n:
+    """Lightweight JSON-backed runtime localization manager."""
+
+    def __init__(self, locales_dir: Path | None = None) -> None:
+        self._locales_dir = locales_dir
+        self._base: dict[str, str] = {}
+        self._active: dict[str, str] = {}
+        self._lang: str = "en"
+        self._load_base()
+
+    def _dir(self) -> Path:
+        return self._locales_dir if self._locales_dir is not None else get_locales_dir()
+
+    def _read_locale(self, code: str) -> dict[str, str]:
+        path = self._dir() / f"{code}.json"
+        if not path.is_file():
+            return {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(k): str(v) for k, v in data.items() if isinstance(v, str)}
+
+    def _load_base(self) -> None:
+        self._base = self._read_locale("en")
+        if self._lang == "en":
+            self._active = dict(self._base)
+
+    def set_language(self, code: str | None) -> str:
+        if not self._base:
+            self._load_base()
+        normalized = normalize_locale_code(code)
+        self._lang = normalized
+        if normalized == "en":
+            self._active = dict(self._base)
+        else:
+            loaded = self._read_locale(normalized)
+            self._active = loaded if loaded else dict(self._base)
+        return self._lang
+
+    @property
+    def language(self) -> str:
+        return self._lang
+
+    def translate(self, key: str, **kwargs) -> str:
+        if not self._base:
+            self._load_base()
+        text = self._active.get(key) or self._base.get(key) or key
+        if kwargs:
+            try:
+                return text.format(**kwargs)
+            except Exception:
+                return text
+        return text
+
+
+_manager = I18n()
+
+
+def set_language(code: str | None) -> str:
+    return _manager.set_language(code)
+
+
+def get_language() -> str:
+    return _manager.language
+
+
+def get_language_label(code: str | None = None) -> str:
+    c = normalize_locale_code(code if code is not None else _manager.language)
+    return CODE_TO_LABEL.get(c, "English")
+
+
+def code_from_label(label: str) -> str:
+    return LABEL_TO_CODE.get(label, "en")
+
+
+def t(key: str, **kwargs) -> str:
+    return _manager.translate(key, **kwargs)

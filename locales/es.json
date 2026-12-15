@@ -196,5 +196,6 @@
   "media.btn.add_queue": "Añadir a la cola",
   "media.tooltip.reset": "Limpiar video y URL",
   "queue.clear_menu.cancelled_failed": "Canceladas y fallidas",
-  "queue.tooltip.retry": "Reintentar descarga"
+  "queue.tooltip.retry": "Reintentar descarga",
+  "unavailable": "No disponible"
 }

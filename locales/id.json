@@ -196,5 +196,6 @@
   "media.btn.add_queue": "Tambah ke Antrean",
   "media.tooltip.reset": "Hapus video & URL",
   "queue.clear_menu.cancelled_failed": "Dibatalkan & Gagal",
-  "queue.tooltip.retry": "Coba unduh ulang"
+  "queue.tooltip.retry": "Coba unduh ulang",
+  "unavailable": "Tidak tersedia"
 }

@@ -30,11 +30,342 @@ def _widget_inside(widget: tk.Misc | None, container: tk.Misc | None) -> bool:
         return False
 
 
-class MultiSelectButton(ctk.CTkButton):
-    """Compact button that opens an embedded dark checklist overlay."""
+class _MediaDropdownBase(ctk.CTkButton):
+    """Shared base for embedded custom dark rounded dropdown menus."""
 
-    _active_instance: MultiSelectButton | None = None
+    _active_instance: _MediaDropdownBase | None = None
     _bound_roots: set[int] = set()
+    _focus_after_ids: dict[int, str] = {}
+
+    def __init__(self, master, empty_text: str, command: Callable[[], None]) -> None:
+        self._empty_text = empty_text
+        self._popup: ctk.CTkFrame | None = None
+        self._is_open: bool = False
+        self._cached_size: tuple[int, int] = (0, 0)
+        self._open_root_geom: tuple[int, int, int, int] | None = None
+        super().__init__(
+            master,
+            text=empty_text,
+            height=32,
+            corner_radius=8,
+            anchor="w",
+            fg_color=THEME["surface_alt"],
+            hover_color=THEME["secondary_hover"],
+            border_width=1,
+            border_color=THEME["border"],
+            text_color=THEME["text"],
+            state="disabled",
+            command=command,
+        )
+
+    @classmethod
+    def _ensure_root_bindings(cls, root: tk.Misc) -> None:
+        rid = id(root)
+        if rid not in cls._bound_roots:
+            root.bind("<Button-1>", cls._on_root_click, add="+")
+            root.bind("<Escape>", cls._on_root_escape, add="+")
+            root.bind("<FocusOut>", cls._on_root_focus_out, add="+")
+            root.bind("<Configure>", cls._on_root_configure, add="+")
+            cls._bound_roots.add(rid)
+
+    @classmethod
+    def cleanup_root(cls, root: tk.Misc) -> None:
+        rid = id(root)
+        aid = cls._focus_after_ids.pop(rid, None)
+        if aid is not None:
+            try:
+                root.after_cancel(aid)
+            except Exception:
+                pass
+        cls._bound_roots.discard(rid)
+        if cls._active_instance is not None:
+            try:
+                if cls._active_instance.winfo_toplevel() is root:
+                    cls._active_instance = None
+            except Exception:
+                cls._active_instance = None
+
+    @classmethod
+    def _on_root_click(cls, event) -> None:
+        active = cls._active_instance
+        if active is None or not active._is_open or active._popup is None:
+            return
+        if _widget_inside(event.widget, active._popup) or _widget_inside(event.widget, active):
+            return
+        active.close_popup()
+        try:
+            active.winfo_toplevel().update_idletasks()
+        except Exception:
+            pass
+
+    @classmethod
+    def _on_root_escape(cls, _event=None) -> None:
+        if cls._active_instance is not None:
+            cls._active_instance.close_popup()
+
+    @classmethod
+    def _on_root_focus_out(cls, _event=None) -> None:
+        active = cls._active_instance
+        if active is None or not active._is_open:
+            return
+        try:
+            root = active.winfo_toplevel()
+        except Exception:
+            return
+        rid = id(root)
+        prev = cls._focus_after_ids.pop(rid, None)
+        if prev is not None:
+            try:
+                root.after_cancel(prev)
+            except Exception:
+                pass
+        try:
+            cls._focus_after_ids[rid] = root.after(20, lambda r=root, k=rid: cls._check_focus_lost(r, k))
+        except Exception:
+            pass
+
+    @classmethod
+    def _check_focus_lost(cls, root: tk.Misc, rid: int) -> None:
+        cls._focus_after_ids.pop(rid, None)
+        active = cls._active_instance
+        if active is None or not active._is_open:
+            return
+        try:
+            if not root.winfo_exists():
+                active.close_popup()
+                return
+            focused = root.focus_displayof()
+        except Exception:
+            focused = None
+        if focused is None:
+            active.close_popup()
+        elif active._popup is not None and (
+            not _widget_inside(focused, active._popup) and not _widget_inside(focused, active)
+        ):
+            active.close_popup()
+
+    @classmethod
+    def _on_root_configure(cls, event) -> None:
+        active = cls._active_instance
+        if active is None or not active._is_open or active._open_root_geom is None:
+            return
+        try:
+            root = active.winfo_toplevel()
+        except Exception:
+            return
+        if event.widget is not root:
+            return
+        cur_geom = (event.x, event.y, event.width, event.height)
+        if cur_geom != active._open_root_geom:
+            active.close_popup()
+
+    def _get_scale(self) -> float:
+        try:
+            return float(self._get_widget_scaling()) or 1.0
+        except Exception:
+            return 1.0
+
+    def close_popup(self) -> None:
+        if _MediaDropdownBase._active_instance is self:
+            _MediaDropdownBase._active_instance = None
+        self._is_open = False
+        self._open_root_geom = None
+        if self._popup is not None:
+            try:
+                if self._popup.winfo_exists():
+                    self._popup.place_forget()
+            except Exception:
+                pass
+
+    def _destroy_popup(self) -> None:
+        self.close_popup()
+        if self._popup is not None:
+            try:
+                if self._popup.winfo_exists():
+                    self._popup.destroy()
+            except Exception:
+                pass
+            self._popup = None
+        self._cached_size = (0, 0)
+
+    def _place_popup(self, popup: ctk.CTkFrame, logical_w: int, logical_h: int) -> None:
+        root = self.winfo_toplevel()
+        self._ensure_root_bindings(root)
+
+        active = _MediaDropdownBase._active_instance
+        if active is not None and active is not self:
+            active.close_popup()
+            root.update_idletasks()
+
+        scale = self._get_scale()
+        if (logical_w, logical_h) != self._cached_size:
+            popup.configure(width=logical_w, height=logical_h)
+            self._cached_size = (logical_w, logical_h)
+
+        px_w = int(round(logical_w * scale))
+        px_h = int(round(logical_h * scale))
+        px_x = self.winfo_rootx() - root.winfo_rootx()
+        px_y = self.winfo_rooty() - root.winfo_rooty() + self.winfo_height() + int(round(4 * scale))
+        root_w = root.winfo_width()
+        root_h = root.winfo_height()
+        margin = int(round(8 * scale))
+        if root_w > 0 and px_x + px_w > root_w - margin:
+            px_x = max(margin, root_w - px_w - margin)
+        if root_h > 0 and px_y + px_h > root_h - margin:
+            px_y = max(margin, self.winfo_rooty() - root.winfo_rooty() - px_h - int(round(4 * scale)))
+
+        self._open_root_geom = (root.winfo_x(), root.winfo_y(), root.winfo_width(), root.winfo_height())
+        self._is_open = True
+        _MediaDropdownBase._active_instance = self
+        popup.place(x=px_x / scale, y=px_y / scale)
+        popup.lift()
+
+
+class SingleSelectButton(_MediaDropdownBase):
+    """Compact button opening a custom dark rounded single-choice dropdown menu."""
+
+    def __init__(
+        self,
+        master,
+        empty_text: str,
+        command: Callable[[str], None] | None = None,
+    ) -> None:
+        self._on_select = command
+        self._values: list[str] = []
+        self._value: str = ""
+        self._option_buttons: list[tuple[str, ctk.CTkButton]] = []
+        super().__init__(master, empty_text=empty_text, command=self._toggle_popup)
+
+    def get(self) -> str:
+        return self._value if self._values else ""
+
+    def set(self, value: str) -> None:
+        if value not in self._values:
+            return
+        self._value = value
+        self._update_summary()
+        self._refresh_button_highlights()
+
+    def set_options(self, values: list[str], selected: str | None = None) -> None:
+        self._destroy_popup()
+        self._values = list(values)
+        if self._values:
+            self._value = selected if selected in self._values else self._values[0]
+        else:
+            self._value = ""
+        self.configure(state="normal" if self._values else "disabled")
+        self._update_summary()
+        if self._values:
+            self._build_popup()
+
+    def apply_language(self, empty_text: str) -> None:
+        self._empty_text = empty_text
+        self._update_summary()
+
+    def _update_summary(self) -> None:
+        if not self._values:
+            self.configure(text=self._empty_text)
+            return
+        lbl = self._value
+        if len(lbl) > 24:
+            lbl = lbl[:23] + "…"
+        self.configure(text=f"{lbl} ▾")
+
+    def _refresh_button_highlights(self) -> None:
+        for val, btn in self._option_buttons:
+            is_sel = val == self._value
+            btn.configure(
+                fg_color="#2A3142" if is_sel else "transparent",
+                text_color="#FFFFFF" if is_sel else THEME["text"],
+            )
+
+    def _compute_logical_size(self, scale: float) -> tuple[int, int]:
+        w = self.winfo_width()
+        logical_w = max(180, int(round(w / scale))) if w > 1 else 180
+        rows = len(self._values)
+        if rows > 8:
+            logical_h = 280
+        else:
+            logical_h = min(280, 14 + rows * 32)
+        return logical_w, logical_h
+
+    def _build_popup(self) -> None:
+        self._destroy_popup()
+        if not self._values:
+            return
+        root = self.winfo_toplevel()
+        self._ensure_root_bindings(root)
+        scale = self._get_scale()
+        logical_w, logical_h = self._compute_logical_size(scale)
+
+        popup = ctk.CTkFrame(
+            root,
+            width=logical_w,
+            height=logical_h,
+            fg_color="#1E222D",
+            border_width=1,
+            border_color="#323848",
+            corner_radius=10,
+        )
+        popup.grid_propagate(False)
+        popup.columnconfigure(0, weight=1)
+        popup.rowconfigure(0, weight=1)
+
+        use_scroll = len(self._values) > 8
+        if use_scroll:
+            container = ctk.CTkScrollableFrame(popup, fg_color="transparent", corner_radius=6)
+        else:
+            container = ctk.CTkFrame(popup, fg_color="transparent")
+        container.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
+        container.columnconfigure(0, weight=1)
+
+        self._option_buttons = []
+        for idx, val in enumerate(self._values):
+            is_sel = val == self._value
+            btn = ctk.CTkButton(
+                container,
+                text=val,
+                height=30,
+                corner_radius=6,
+                anchor="w",
+                fg_color="#2A3142" if is_sel else "transparent",
+                hover_color="#2A3142",
+                text_color="#FFFFFF" if is_sel else THEME["text"],
+                font=ctk.CTkFont(size=12),
+                command=lambda v=val: self._select_value(v),
+            )
+            btn.grid(row=idx, column=0, sticky="ew", pady=1)
+            self._option_buttons.append((val, btn))
+
+        self._popup = popup
+        self._cached_size = (logical_w, logical_h)
+
+    def _destroy_popup(self) -> None:
+        super()._destroy_popup()
+        self._option_buttons = []
+
+    def _select_value(self, value: str) -> None:
+        self.close_popup()
+        self.set(value)
+        if self._on_select is not None:
+            self._on_select(value)
+
+    def _toggle_popup(self) -> None:
+        if self._is_open:
+            self.close_popup()
+            return
+        if not self._values:
+            return
+        if self._popup is None or not self._popup.winfo_exists():
+            self._build_popup()
+        assert self._popup is not None
+        scale = self._get_scale()
+        logical_w, logical_h = self._compute_logical_size(scale)
+        self._place_popup(self._popup, logical_w, logical_h)
+
+
+class MultiSelectButton(_MediaDropdownBase):
+    """Compact button that opens an embedded dark checklist overlay."""
 
     def __init__(
         self,
@@ -47,7 +378,6 @@ class MultiSelectButton(ctk.CTkButton):
         on_change: Callable[[], None] | None = None,
     ) -> None:
         self._title = title
-        self._empty_text = empty_text
         self._none_selected_text = none_selected_text
         self._plural_key = plural_key
         self._min_selected = min_selected
@@ -59,23 +389,7 @@ class MultiSelectButton(ctk.CTkButton):
         self._checkboxes: list[tuple[ctk.CTkCheckBox, str]] = []
         self._search_entry: ctk.CTkEntry | None = None
         self._forced_disabled = False
-        self._popup: ctk.CTkFrame | None = None
-        self._is_open: bool = False
-        self._cached_size: tuple[int, int] = (0, 0)
-
-        super().__init__(
-            master,
-            text=empty_text,
-            height=32,
-            anchor="w",
-            fg_color=THEME["surface_alt"],
-            hover_color=THEME["secondary_hover"],
-            border_width=1,
-            border_color=THEME["border"],
-            text_color=THEME["text"],
-            state="disabled",
-            command=self._toggle_popup,
-        )
+        super().__init__(master, empty_text=empty_text, command=self._toggle_popup)
 
     def set_options(
         self,
@@ -104,46 +418,8 @@ class MultiSelectButton(ctk.CTkButton):
     def get_selected(self) -> list:
         return [opt for opt, var in zip(self._items, self._vars) if var.get()]
 
-    @classmethod
-    def _ensure_root_bindings(cls, root: tk.Misc) -> None:
-        rid = id(root)
-        if rid not in cls._bound_roots:
-            root.bind("<Button-1>", cls._on_root_click, add="+")
-            root.bind("<Escape>", cls._on_root_escape, add="+")
-            cls._bound_roots.add(rid)
-
-    @classmethod
-    def cleanup_root(cls, root: tk.Misc) -> None:
-        cls._bound_roots.discard(id(root))
-
-    @classmethod
-    def _on_root_click(cls, event) -> None:
-        active = cls._active_instance
-        if active is None or not active._is_open or active._popup is None:
-            return
-        if _widget_inside(event.widget, active._popup) or _widget_inside(event.widget, active):
-            return
-        active.close_popup()
-        try:
-            active.winfo_toplevel().update_idletasks()
-        except Exception:
-            pass
-
-    @classmethod
-    def _on_root_escape(cls, _event=None) -> None:
-        if cls._active_instance is not None:
-            cls._active_instance.close_popup()
-
     def close_popup(self) -> None:
-        if MultiSelectButton._active_instance is self:
-            MultiSelectButton._active_instance = None
-        self._is_open = False
-        if self._popup is not None:
-            try:
-                if self._popup.winfo_exists():
-                    self._popup.place_forget()
-            except Exception:
-                pass
+        super().close_popup()
         if self._search_entry is not None:
             try:
                 if self._search_entry.winfo_exists():
@@ -153,17 +429,9 @@ class MultiSelectButton(ctk.CTkButton):
                 pass
 
     def _destroy_popup(self) -> None:
-        self.close_popup()
-        if self._popup is not None:
-            try:
-                if self._popup.winfo_exists():
-                    self._popup.destroy()
-            except Exception:
-                pass
-            self._popup = None
+        super()._destroy_popup()
         self._checkboxes = []
         self._search_entry = None
-        self._cached_size = (0, 0)
 
     def _refresh_state(self) -> None:
         enabled = bool(self._items) and not self._forced_disabled
@@ -208,12 +476,6 @@ class MultiSelectButton(ctk.CTkButton):
             text = f"{t(self._plural_key, count=n)} ▾"
         self.configure(text=text)
 
-    def _get_scale(self) -> float:
-        try:
-            return float(self._get_widget_scaling()) or 1.0
-        except Exception:
-            return 1.0
-
     def _compute_logical_size(self, scale: float) -> tuple[int, int]:
         w = self.winfo_width()
         logical_w = max(260, int(round(w / scale))) if w > 1 else 260
@@ -237,10 +499,10 @@ class MultiSelectButton(ctk.CTkButton):
             root,
             width=logical_w,
             height=logical_h,
-            fg_color=THEME["surface"],
+            fg_color="#1E222D",
             border_width=1,
-            border_color="#2D333F",
-            corner_radius=8,
+            border_color="#323848",
+            corner_radius=10,
         )
         popup.grid_propagate(False)
         popup.columnconfigure(0, weight=1)
@@ -315,41 +577,12 @@ class MultiSelectButton(ctk.CTkButton):
             return
         if not self._items:
             return
-
-        root = self.winfo_toplevel()
-        self._ensure_root_bindings(root)
-
-        active = MultiSelectButton._active_instance
-        if active is not None and active is not self:
-            active.close_popup()
-            root.update_idletasks()
-
         if self._popup is None or not self._popup.winfo_exists():
             self._build_popup()
         assert self._popup is not None
-
         scale = self._get_scale()
         logical_w, logical_h = self._compute_logical_size(scale)
-        if (logical_w, logical_h) != self._cached_size:
-            self._popup.configure(width=logical_w, height=logical_h)
-            self._cached_size = (logical_w, logical_h)
-
-        px_w = int(round(logical_w * scale))
-        px_h = int(round(logical_h * scale))
-        px_x = self.winfo_rootx() - root.winfo_rootx()
-        px_y = self.winfo_rooty() - root.winfo_rooty() + self.winfo_height() + int(round(4 * scale))
-        root_w = root.winfo_width()
-        root_h = root.winfo_height()
-        margin = int(round(8 * scale))
-        if root_w > 0 and px_x + px_w > root_w - margin:
-            px_x = max(margin, root_w - px_w - margin)
-        if root_h > 0 and px_y + px_h > root_h - margin:
-            px_y = max(margin, self.winfo_rooty() - root.winfo_rooty() - px_h - int(round(4 * scale)))
-
-        self._is_open = True
-        MultiSelectButton._active_instance = self
-        self._popup.place(x=px_x / scale, y=px_y / scale)
-        self._popup.lift()
+        self._place_popup(self._popup, logical_w, logical_h)
 
     def _on_check(self, idx: int) -> None:
         if self._min_selected >= 1 and sum(1 for v in self._vars if v.get()) < self._min_selected:
@@ -456,16 +689,17 @@ class MediaCard(ctk.CTkFrame):
         self.sub_lbl = ctk.CTkLabel(opts, text=t("media.subtitles"), text_color=THEME["text_muted"], anchor="w")
         self.sub_lbl.grid(row=0, column=2, sticky="w", padx=(10, 0))
 
-        self.video_menu = ctk.CTkOptionMenu(opts, values=["—"], height=32, dynamic_resizing=False,
-                                            fg_color=THEME["surface_alt"], button_color=THEME["secondary"],
-                                            button_hover_color=THEME["secondary_hover"],
-                                            command=self._on_video_changed)
+        self.video_menu = SingleSelectButton(
+            opts,
+            empty_text=t("unavailable"),
+            command=self._on_video_changed,
+        )
         self.video_menu.grid(row=1, column=0, sticky="ew", pady=(2, 10))
 
         self.audio_picker = MultiSelectButton(
             opts,
             title=t("media.audio_popup_title"),
-            empty_text=t("media.audio_auto"),
+            empty_text=t("unavailable"),
             none_selected_text=t("media.audio_auto"),
             plural_key="media.audio_plural",
             min_selected=1,
@@ -476,7 +710,7 @@ class MediaCard(ctk.CTkFrame):
         self.sub_picker = MultiSelectButton(
             opts,
             title=t("media.sub_popup_title"),
-            empty_text=t("media.sub_empty"),
+            empty_text=t("unavailable"),
             none_selected_text=t("media.sub_none"),
             plural_key="media.sub_plural",
             min_selected=0,
@@ -523,28 +757,27 @@ class MediaCard(ctk.CTkFrame):
                 if o.is_audio_only:
                     o.label = t("media.audio_only")
             v_labels = [o.label for o in self.meta.video_options]
-            self.video_menu.configure(values=v_labels)
-            if cur_is_audio_only:
-                self.video_menu.set(t("media.audio_only"))
-            elif cur_v in v_labels:
-                self.video_menu.set(cur_v)
+            target_v = t("media.audio_only") if cur_is_audio_only else (cur_v if cur_v in v_labels else None)
+            self.video_menu.set_options(v_labels, target_v)
 
             for a in self.meta.audio_options:
                 if a.best_format_id == "bestaudio":
                     a.label = t("media.audio_auto")
 
+        self.video_menu.apply_language(empty_text=t("unavailable"))
+
         a_labels = [o.label for o in self.meta.audio_options] if self.meta else None
         a_keys = [f"{o.label} {o.language}" for o in self.meta.audio_options] if self.meta else None
         self.audio_picker.apply_language(
             title=t("media.audio_popup_title"),
-            empty_text=t("media.audio_auto"),
+            empty_text=t("unavailable"),
             none_selected_text=t("media.audio_auto"),
             labels=a_labels,
             search_keys=a_keys,
         )
         self.sub_picker.apply_language(
             title=t("media.sub_popup_title"),
-            empty_text=t("media.sub_empty"),
+            empty_text=t("unavailable"),
             none_selected_text=t("media.sub_none"),
         )
 
@@ -579,6 +812,7 @@ class MediaCard(ctk.CTkFrame):
         self.meta = None
         self.reset_btn.grid_remove()
         self._reset_tooltip.hide()
+        self.video_menu.set_options([])
         self.audio_picker.set_options([], [], [])
         self.sub_picker.set_options([], [], [])
         self.title_lbl.configure(text=t("media.fetching"))
@@ -610,8 +844,7 @@ class MediaCard(ctk.CTkFrame):
         self.duration_lbl.configure(text="")
         self.status_lbl.configure(text="", text_color=THEME["error"])
         self.thumb.configure(image=self._placeholder)
-        self.video_menu.configure(values=["—"])
-        self.video_menu.set("—")
+        self.video_menu.set_options([])
         self.audio_picker.set_options([], [], [])
         self.sub_picker.set_options([], [], [])
         self._update_add_state()
@@ -652,8 +885,7 @@ class MediaCard(ctk.CTkFrame):
         self.duration_lbl.configure(text=t("media.duration_prefix", duration=dur))
 
         v_labels = [o.label for o in meta.video_options]
-        self.video_menu.configure(values=v_labels)
-        self.video_menu.set(v_labels[0])
+        self.video_menu.set_options(v_labels, v_labels[0] if v_labels else None)
 
         a_labels = [o.label for o in meta.audio_options]
         a_keys = [f"{o.label} {o.language}" for o in meta.audio_options]
@@ -775,9 +1007,10 @@ class MediaCard(ctk.CTkFrame):
 
     def shutdown(self) -> None:
         self._reset_tooltip.hide()
+        self.video_menu._destroy_popup()
         self.audio_picker._destroy_popup()
         self.sub_picker._destroy_popup()
         try:
-            MultiSelectButton.cleanup_root(self.winfo_toplevel())
+            _MediaDropdownBase.cleanup_root(self.winfo_toplevel())
         except Exception:
             pass

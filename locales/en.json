@@ -196,5 +196,6 @@
   "media.btn.add_queue": "Add to Queue",
   "media.tooltip.reset": "Clear video & URL",
   "queue.clear_menu.cancelled_failed": "Clear Cancelled & Failed",
-  "queue.tooltip.retry": "Retry download"
+  "queue.tooltip.retry": "Retry download",
+  "unavailable": "Unavailable"
 }

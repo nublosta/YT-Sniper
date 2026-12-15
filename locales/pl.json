@@ -196,5 +196,6 @@
   "media.btn.add_queue": "Dodaj do kolejki",
   "media.tooltip.reset": "Wyczyść wideo i URL",
   "queue.clear_menu.cancelled_failed": "Anulowane i nieudane",
-  "queue.tooltip.retry": "Ponów pobieranie"
+  "queue.tooltip.retry": "Ponów pobieranie",
+  "unavailable": "Niedostępne"
 }

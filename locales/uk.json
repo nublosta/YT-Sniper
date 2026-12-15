@@ -196,5 +196,6 @@
   "media.btn.add_queue": "Додати в чергу",
   "media.tooltip.reset": "Очистити відео та URL",
   "queue.clear_menu.cancelled_failed": "Скасовані й невдалі",
-  "queue.tooltip.retry": "Повторити завантаження"
+  "queue.tooltip.retry": "Повторити завантаження",
+  "unavailable": "Недоступно"
 }

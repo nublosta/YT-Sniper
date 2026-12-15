@@ -31,6 +31,7 @@ from yt_sniper.models import (
     EnvironmentStatus,
     ErrorCategory,
     JobStatus,
+    SubtitleTrackOption,
     TranslatedError,
     VideoFormatOption,
     VideoMetadata,
@@ -42,6 +43,7 @@ from yt_sniper.ui.dialogs import (
     ErrorDialog,
     ToolsAndCookiesDialog,
 )
+from yt_sniper.ui.media_card import SingleSelectButton, _MediaDropdownBase
 from yt_sniper.ui.queue_panel import QueuePanel
 
 PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
@@ -276,6 +278,7 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertGreater(int(app.url_bar.paste_btn.cget("width")), 0)
                 self.assertGreater(int(app.media_card.add_btn.cget("width")), 0)
                 self.assertEqual(app.media_card.reset_btn.winfo_manager(), "")
+                self.assertIsInstance(app.media_card.video_menu, SingleSelectButton)
 
                 # Switch through all 9 languages live and confirm TopBar, UrlBar & QueuePanel fit cleanly
                 for code, label in SUPPORTED_LANGUAGES:
@@ -291,6 +294,10 @@ class LocalizationAndUITests(unittest.TestCase):
                     self.assertEqual(app.media_card.add_btn.cget("text"), t("media.btn.download"))
                     self.assertEqual(app.queue_panel.header_lbl.cget("text"), t("queue.header"))
                     self.assertEqual(app.queue_panel.clear_menu_btn.cget("text"), f"{t('queue.btn.clear')} ▾")
+                    # Empty selectors show localized "unavailable" (never "—")
+                    self.assertEqual(app.media_card.video_menu.cget("text"), t("unavailable"))
+                    self.assertEqual(app.media_card.audio_picker.cget("text"), t("unavailable"))
+                    self.assertEqual(app.media_card.sub_picker.cget("text"), t("unavailable"))
 
                 # MediaCard Download/Add to Queue button must align flush with Subtitles picker column
                 app._on_language_changed("en")
@@ -319,9 +326,13 @@ class LocalizationAndUITests(unittest.TestCase):
                     duration_seconds=120,
                     duration_text="2:00",
                     thumbnail_url=None,
-                    video_options=[VideoFormatOption("1080p", 1080, 30, "137", "137")],
+                    video_options=[
+                        VideoFormatOption("1080p", 1080, 30, "137", "137"),
+                        VideoFormatOption("720p", 720, 30, "136", "136"),
+                    ],
                     audio_options=[AudioTrackOption("English", "en", "Original", "140", "140")],
                     has_separate_audio=True,
+                    subtitles=[SubtitleTrackOption("English (en)", "en", False)],
                 )
                 app.url_bar._set_text(sample_meta.url)
                 tok = app.media_card.begin_loading(sample_meta.url)
@@ -329,11 +340,65 @@ class LocalizationAndUITests(unittest.TestCase):
                 app.media_card.show_metadata(tok, sample_meta)
                 app.update()
                 self.assertEqual(app.media_card.reset_btn.winfo_manager(), "grid")
+
+                # Verify custom dark dropdown menus across all 3 selectors (exclusivity + dismissals)
+                app.media_card.video_menu._toggle_popup()
+                app.update()
+                self.assertTrue(app.media_card.video_menu._is_open)
+                self.assertEqual(app.media_card.video_menu._popup.winfo_manager(), "place")
+
+                # Opening audio_picker closes video_menu cleanly
+                app.media_card.audio_picker._toggle_popup()
+                app.update()
+                self.assertFalse(app.media_card.video_menu._is_open)
+                self.assertTrue(app.media_card.audio_picker._is_open)
+
+                # Window move/resize (<Configure>) dismisses active dropdown automatically
+                geom = app.media_card.audio_picker._open_root_geom
+                cfg_evt = type("Evt", (), {"widget": app, "x": geom[0] + 10, "y": geom[1], "width": geom[2], "height": geom[3]})()
+                _MediaDropdownBase._on_root_configure(cfg_evt)
+                app.update()
+                self.assertFalse(app.media_card.audio_picker._is_open)
+
+                # Focus loss (focus_displayof() is None) dismisses active dropdown
+                app.media_card.sub_picker._toggle_popup()
+                app.update()
+                self.assertTrue(app.media_card.sub_picker._is_open)
+                with patch.object(app, "focus_displayof", return_value=None):
+                    _MediaDropdownBase._check_focus_lost(app, id(app))
+                app.update()
+                self.assertFalse(app.media_card.sub_picker._is_open)
+
+                # Escape and option click selection work on custom video_menu
+                app.media_card.video_menu._toggle_popup()
+                app.update()
+                _MediaDropdownBase._on_root_escape()
+                app.update()
+                self.assertFalse(app.media_card.video_menu._is_open)
+
+                app.media_card.video_menu._toggle_popup()
+                app.update()
+                app.media_card.video_menu._select_value("720p")
+                app.update()
+                self.assertEqual(app.media_card.video_menu.get(), "720p")
+                self.assertFalse(app.media_card.video_menu._is_open)
+
+                # Reset clears back to localized "unavailable" across all 3 selectors
                 app.media_card.reset_preview()
                 app.update()
                 self.assertEqual(app.media_card.reset_btn.winfo_manager(), "")
                 self.assertIsNone(app.media_card.meta)
                 self.assertEqual(app.url_bar.entry.get(), "")
+                self.assertEqual(app.media_card.video_menu.cget("text"), t("unavailable"))
+                self.assertEqual(app.media_card.audio_picker.cget("text"), t("unavailable"))
+                self.assertEqual(app.media_card.sub_picker.cget("text"), t("unavailable"))
+
+                app._on_language_changed("uk")
+                app.update()
+                self.assertEqual(t("unavailable"), "Недоступно")
+                self.assertEqual(app.media_card.video_menu.cget("text"), "Недоступно")
+                self.assertEqual(app.media_card.audio_picker.cget("text"), "Недоступно")
+                self.assertEqual(app.media_card.sub_picker.cget("text"), "Недоступно")
 
                 # Verify 3-level traffic-light status pill in TopBar
                 app._on_language_changed("en")

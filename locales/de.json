@@ -196,5 +196,6 @@
   "media.btn.add_queue": "Zur Warteschlange",
   "media.tooltip.reset": "Video & URL zurücksetzen",
   "queue.clear_menu.cancelled_failed": "Abgebrochene & Fehlgeschlagene",
-  "queue.tooltip.retry": "Download wiederholen"
+  "queue.tooltip.retry": "Download wiederholen",
+  "unavailable": "Nicht verfügbar"
 }

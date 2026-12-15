@@ -755,6 +755,56 @@ class LocalizationAndUITests(unittest.TestCase):
             finally:
                 app.on_close()
 
+    def test_splash_asset_build_flag_and_single_instance_guard(self) -> None:
+        import sys
+        import types
+        import uuid
+        from PIL import Image
+        import main as app_main
+        from yt_sniper.single_instance import SingleInstanceGuard
+
+        root_dir = Path(__file__).resolve().parent.parent
+        splash_path = root_dir / "assets" / "splash.png"
+        self.assertTrue(splash_path.is_file(), f"Missing splash asset: {splash_path}")
+        with Image.open(splash_path) as im:
+            self.assertEqual(im.size, (520, 240))
+
+        build_bat = (root_dir / "build.bat").read_text(encoding="utf-8")
+        self.assertIn("--splash", build_bat)
+        self.assertIn("splash.png", build_bat)
+
+        mutex_name = f"Local\\YT-Sniper-Test-{uuid.uuid4().hex}"
+        g1 = SingleInstanceGuard(mutex_name)
+        g2 = SingleInstanceGuard(mutex_name)
+        try:
+            self.assertTrue(g1.acquire())
+            self.assertFalse(g2.acquire())
+        finally:
+            g2.release()
+            g1.release()
+
+        g3 = SingleInstanceGuard(mutex_name)
+        try:
+            self.assertTrue(g3.acquire())
+        finally:
+            g3.release()
+
+        # Verify close_splash_screen is safe when pyi_splash is absent and closes when present
+        app_main.close_splash_screen()
+        closed = []
+        fake_splash = types.SimpleNamespace(is_alive=lambda: True, close=lambda: closed.append(True))
+        with patch.dict(sys.modules, {"pyi_splash": fake_splash}):
+            app_main.close_splash_screen()
+        self.assertEqual(closed, [True])
+
+        # Verify main() exits cleanly without creating YTSniperApp if mutex is already held
+        with patch.object(app_main.SingleInstanceGuard, "acquire", return_value=False):
+            with patch.object(app_main, "focus_existing_window") as mock_focus:
+                with patch.object(app_main, "YTSniperApp") as mock_app_cls:
+                    app_main.main()
+                    mock_focus.assert_called_once_with("YT-Sniper")
+                    mock_app_cls.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

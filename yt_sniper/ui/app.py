@@ -57,16 +57,17 @@ class YTSniperApp(ctk.CTk):
             pass
         super().__init__(fg_color=THEME["bg"])
         self._start_hidden = bool(start_hidden)
+        self._closing = False
+        self._is_fetching = False
+        self._tools_dialog: ToolsAndCookiesDialog | None = None
         self._reveal_after_id: str | None = None
         try:
             self.attributes("-alpha", 0.0)
         except Exception:
             pass
+        if not self._start_hidden:
+            self._reveal_after_id = self.after(300, self._reveal_window)
         self.title("YT-Sniper")
-
-        self._closing = False
-        self._is_fetching = False
-        self._tools_dialog: ToolsAndCookiesDialog | None = None
         icon_path = get_icon_path()
         if icon_path is not None:
             icon_str = str(icon_path)
@@ -137,9 +138,12 @@ class YTSniperApp(ctk.CTk):
             self.log(t("log.deno_ready", source=self.config_.deno_source))
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
-        self.update_idletasks()
+        self._apply_dark_titlebar()
         if not self._start_hidden:
-            self._reveal_after_id = self.after(15, self._reveal_window)
+            try:
+                self.attributes("-alpha", 1.0)
+            except Exception:
+                pass
 
     # ----------------------------------------------------------------- helpers
     def _scale(self) -> float:
@@ -175,6 +179,18 @@ class YTSniperApp(ctk.CTk):
         x = max(0, (self.winfo_screenwidth() - win_w_px) // 2)
         y = max(0, (self.winfo_screenheight() - win_h_px) // 2)
         self.geometry(f"{BASE_WIDTH}x{target_h}+{x}+{y}")
+
+    def _apply_dark_titlebar(self) -> None:
+        try:
+            if hasattr(ctypes, "windll"):
+                hwnd = ctypes.windll.user32.GetParent(self.winfo_id()) or self.winfo_id()
+                val = ctypes.c_int(1)
+                for attr in (20, 19):
+                    ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                        hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)
+                    )
+        except Exception:
+            pass
 
     def _reveal_window(self) -> None:
         self._reveal_after_id = None

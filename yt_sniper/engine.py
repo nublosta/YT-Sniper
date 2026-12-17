@@ -443,6 +443,21 @@ def _is_mp4_friendly(f: dict) -> bool:
     return vc.startswith(("avc1", "h264")) or f.get("ext") == "mp4"
 
 
+def _mp4_video_rank(f: dict) -> tuple:
+    vc = str(f.get("vcodec") or "").lower()
+    is_h264 = vc.startswith(("avc1", "h264"))
+    return (1 if is_h264 else 0,) + _video_rank(f)
+
+
+def _dedup_format_chain(parts: list[str]) -> str:
+    seen: list[str] = []
+    for p in parts:
+        cleaned = (p or "").strip()
+        if cleaned and cleaned not in seen:
+            seen.append(cleaned)
+    return "/".join(seen)
+
+
 _ORIGINAL_MARKERS = frozenset({
     "original", "оригінал", "оригинал", "oryginał", "oryginal", "orijinal", "asli", "मूल",
 })
@@ -651,7 +666,7 @@ def _parse_video_options(formats: list[dict], duration_seconds: float | None = N
         b = buckets.setdefault(key, {"best": None, "mp4": None})
         if b["best"] is None or _video_rank(f) > _video_rank(b["best"]):
             b["best"] = f
-        if _is_mp4_friendly(f) and (b["mp4"] is None or _video_rank(f) > _video_rank(b["mp4"])):
+        if _is_mp4_friendly(f) and (b["mp4"] is None or _mp4_video_rank(f) > _mp4_video_rank(b["mp4"])):
             b["mp4"] = f
 
     options: list[VideoFormatOption] = []
@@ -933,7 +948,7 @@ def parse_progress_line(line: str) -> tuple[str, dict] | None:
     m = EXTRACT_RE.search(line)
     if m:
         return "merging", {"detail": line, "output_path": m.group("path").strip()}
-    if line.startswith(("[Merger]", "[Fixup", "[ExtractAudio]", "[VideoRemuxer]", "[VideoConvertor]", "[EmbedSubtitle]")):
+    if line.startswith(("[Merger]", "[Fixup", "[ExtractAudio]", "[VideoRemuxer]", "[VideoConvertor]", "[EmbedSubtitle]", "[ModifyChapters]")):
         return "merging", {"detail": line, "output_path": ""}
     m = DEST_RE.search(line)
     if m:
@@ -1091,13 +1106,16 @@ class YTDLPEngine:
         effective_cookies = bool(job.force_cookies if use_cookies is None else use_cookies) and env.cookies_ok
         threads = 8 if effective_cookies else 16
         stage = staging_dir if staging_dir is not None else get_job_staging_dir(job.job_id)
+        stage_temp = stage / "tmp"
+        stage_out = stage / "out"
         cmd = self._base_cmd(use_cookies=effective_cookies) + [
             "--newline", "--progress", "--no-playlist", "--windows-filenames",
+            "--force-overwrites",
             "--concurrent-fragments", str(threads),
             "--http-chunk-size", "10M",
             "-S", "proto:https",
-            "-P", f"temp:{stage}",
-            "-P", f"home:{self.config.downloads_dir}",
+            "-P", f"temp:{stage_temp}",
+            "-P", f"home:{stage_out}",
             "-o", "%(title)s.%(ext)s",
         ]
         if env.aria2c_ok and self.config.aria2c_path is not None:
@@ -1111,62 +1129,112 @@ class YTDLPEngine:
         if v.is_audio_only:
             if len(audios) >= 2:
                 audio_ids = [self._pick_audio_id(a, job.keep_mkv) for a in audios]
-                cmd += ["--audio-multistreams", "-f", "+".join(audio_ids)]
+                best_audio_ids = [a.best_format_id for a in audios]
+                fmt = _dedup_format_chain([
+                    "+".join(audio_ids),
+                    "+".join(best_audio_ids),
+                    "bestaudio/best",
+                ])
+                cmd += ["--audio-multistreams", "-f", fmt]
                 cmd += self._audio_disposition_args(len(audios))
                 cmd += ["--merge-output-format", "mkv" if job.keep_mkv else "m4a"]
             else:
                 if len(audios) == 1:
                     audio_id = self._pick_audio_id(audios[0], job.keep_mkv)
+                    fmt = _dedup_format_chain([audio_id, audios[0].best_format_id, "bestaudio", "best"])
                 else:
                     audio_id = "bestaudio" if job.keep_mkv else "bestaudio[ext=m4a]"
-                cmd += ["-f", f"{audio_id}/bestaudio/best"]
+                    fmt = _dedup_format_chain([audio_id, "bestaudio", "best"])
+                cmd += ["-f", fmt]
                 if not job.keep_mkv:
                     cmd += ["-x", "--audio-format", "m4a"]
         else:
-            video_id = v.best_format_id if job.keep_mkv else (v.mp4_format_id or v.best_format_id)
+            best_vid = str(v.best_format_id or "bv*")
+            video_id = best_vid if job.keep_mkv else str(v.mp4_format_id or best_vid)
+            b_fb = f"bv*[height<={v.height}]+ba/b[height<={v.height}]/bv*+ba/b" if v.height else "bv*+ba/b"
             is_portable_selector = bool(video_id and video_id.startswith("bv*"))
             if is_portable_selector:
-                b_fb = f"b[height<={v.height}]/bv*+ba/b" if v.height else "bv*+ba/b"
                 if has_separate_audio:
                     if len(audios) >= 2:
                         audio_ids = [self._pick_audio_id(a, job.keep_mkv) for a in audios]
+                        best_audio_ids = [a.best_format_id for a in audios]
                         cmd += ["--audio-multistreams"]
-                        fmt = f"{video_id}+" + "+".join(audio_ids) + f"/{video_id}+ba/{b_fb}"
+                        fmt = _dedup_format_chain([
+                            f"{video_id}+" + "+".join(audio_ids),
+                            f"{best_vid}+" + "+".join(best_audio_ids),
+                            f"{video_id}+ba",
+                            b_fb,
+                        ])
                         cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
                         cmd += self._audio_disposition_args(len(audios))
                     else:
                         if len(audios) == 1 and audios[0].best_format_id != "bestaudio":
                             audio_id = self._pick_audio_id(audios[0], job.keep_mkv)
-                            fmt = f"{video_id}+{audio_id}/{video_id}+ba/{b_fb}"
+                            fmt = _dedup_format_chain([
+                                f"{video_id}+{audio_id}",
+                                f"{video_id}+{audios[0].best_format_id}",
+                                f"{video_id}+ba",
+                                b_fb,
+                            ])
                         else:
-                            fmt = (f"{video_id}+ba/{b_fb}" if job.keep_mkv
-                                   else f"{video_id}+ba[ext=m4a]/{video_id}+ba/{b_fb}")
+                            parts = ([f"{video_id}+ba"] if job.keep_mkv
+                                     else [f"{video_id}+ba[ext=m4a]", f"{video_id}+ba"])
+                            parts.append(b_fb)
+                            fmt = _dedup_format_chain(parts)
                         cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
                 else:
-                    cmd += ["-f", f"{video_id}/b", "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
+                    fmt = _dedup_format_chain([f"{video_id}", b_fb])
+                    cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
             elif has_separate_audio:
                 if len(audios) >= 2:
                     audio_ids = [self._pick_audio_id(a, job.keep_mkv) for a in audios]
+                    best_audio_ids = [a.best_format_id for a in audios]
                     cmd += ["--audio-multistreams"]
-                    fmt = f"{video_id}+" + "+".join(audio_ids)
+                    fmt = _dedup_format_chain([
+                        f"{video_id}+" + "+".join(audio_ids),
+                        f"{best_vid}+" + "+".join(best_audio_ids),
+                        f"{video_id}+ba",
+                        f"{best_vid}+ba",
+                        b_fb,
+                    ])
                     cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
                     cmd += self._audio_disposition_args(len(audios))
                 else:
                     if len(audios) == 1 and audios[0].best_format_id != "bestaudio":
                         audio_id = self._pick_audio_id(audios[0], job.keep_mkv)
-                        fmt = f"{video_id}+{audio_id}/{video_id}+bestaudio/{video_id}"
+                        fmt = _dedup_format_chain([
+                            f"{video_id}+{audio_id}",
+                            f"{video_id}+{audios[0].best_format_id}",
+                            f"{best_vid}+{audio_id}",
+                            f"{best_vid}+{audios[0].best_format_id}",
+                            f"{video_id}+bestaudio",
+                            f"{best_vid}+bestaudio",
+                            f"{video_id}",
+                            b_fb,
+                        ])
                     else:
-                        fmt = (f"{video_id}+bestaudio/{video_id}" if job.keep_mkv
-                               else f"{video_id}+bestaudio[ext=m4a]/{video_id}+bestaudio/{video_id}")
+                        parts = ([] if job.keep_mkv else [f"{video_id}+bestaudio[ext=m4a]"]) + [
+                            f"{video_id}+bestaudio",
+                            f"{best_vid}+bestaudio",
+                            f"{video_id}",
+                            b_fb,
+                        ]
+                        fmt = _dedup_format_chain(parts)
                     cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
             else:
-                cmd += ["-f", str(video_id), "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
+                fmt = _dedup_format_chain([f"{video_id}", f"{best_vid}", b_fb])
+                cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
+            if not job.keep_mkv:
+                cmd += ["--remux-video", "mp4"]
 
         if job.selected_subtitles and not v.is_audio_only:
             lang_codes = ",".join(s.lang_code for s in job.selected_subtitles)
             cmd += ["--embed-subs", "--sub-langs", lang_codes]
             if not job.keep_mkv:
                 cmd += ["--sub-format", "srt"]
+
+        if job.remove_sponsors:
+            cmd += ["--sponsorblock-remove", "sponsor"]
 
         cmd.append(job.url)
         return cmd
@@ -1223,7 +1291,8 @@ class YTDLPEngine:
             )
         except RuntimeError as e:
             return JobStatus.FAILED, str(e), str(e)
-        staging_dir.mkdir(parents=True, exist_ok=True)
+        (staging_dir / "tmp").mkdir(parents=True, exist_ok=True)
+        (staging_dir / "out").mkdir(parents=True, exist_ok=True)
         with self._lock:
             self._cancelled = False
         try:
@@ -1246,7 +1315,9 @@ class YTDLPEngine:
             weights = [1.0]
         stream_idx = 0
         stream_max_pct = 0.0
+        download_overall_pct = 0.0
         media_streams_started = 0
+        downloaded_any_media = False
         is_sub_stream = False
         progress = DownloadProgress(
             stage="Starting",
@@ -1288,6 +1359,8 @@ class YTDLPEngine:
                         is_sub_stream = True
                     else:
                         is_sub_stream = False
+                        if info.get("already"):
+                            downloaded_any_media = True
                         if out_path:
                             job.output_path = out_path
                         if media_streams_started > 0 and stream_idx < len(weights) - 1 and not info.get("already"):
@@ -1305,10 +1378,14 @@ class YTDLPEngine:
                         )
                         on_progress(progress)
                         continue
+                    downloaded_any_media = True
+                    if media_streams_started == 0:
+                        media_streams_started = 1
                     stream_max_pct = max(stream_max_pct, info["percent"])
                     base = sum(weights[:stream_idx])
                     w = weights[min(stream_idx, len(weights) - 1)]
                     overall = round(min(100.0, (base + w * stream_max_pct / 100.0) * 100.0), 2)
+                    download_overall_pct = max(download_overall_pct, overall)
                     total = "" if _is_unknown_metric(info["total"]) else info["total"]
                     if not _is_unknown_metric(info["speed"]):
                         last_speed = info["speed"]
@@ -1327,7 +1404,7 @@ class YTDLPEngine:
                         }
                     detail = t(detail_key, **detail_kwargs)
                     progress = DownloadProgress(
-                        percent=max(overall, progress.percent),
+                        percent=download_overall_pct,
                         total_size=total, speed=last_speed, eta=last_eta,
                         stage="Downloading", detail=detail,
                         detail_key=detail_key, detail_kwargs=detail_kwargs,
@@ -1336,12 +1413,18 @@ class YTDLPEngine:
                 elif kind == "merging":
                     if info.get("output_path"):
                         job.output_path = info["output_path"]
-                    progress = DownloadProgress(
-                        percent=99.0 if progress.percent < 99.0 else progress.percent,
-                        stage="Merging", detail=info["detail"],
-                    )
-                    on_progress(progress)
+                    if media_streams_started > 0 and downloaded_any_media:
+                        progress = DownloadProgress(
+                            percent=99.0 if progress.percent < 99.0 else progress.percent,
+                            stage="Merging", detail=info["detail"],
+                        )
+                        on_progress(progress)
         finally:
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except Exception:
+                pass
             code = proc.wait()
             with self._lock:
                 self._active_proc = None
@@ -1354,6 +1437,50 @@ class YTDLPEngine:
         err_msg = last_error or t("err.exit_code", code=code)
         raw_diag = "\n".join(diag_lines) if diag_lines else ("\n".join(recent_lines) or err_msg)
         return JobStatus.FAILED, err_msg, raw_diag
+
+    def _move_staged_outputs(self, stage_out: Path, job: DownloadJob) -> str | None:
+        if not stage_out.is_dir():
+            return None
+        files: list[Path] = []
+        for p in stage_out.iterdir():
+            if not p.is_file():
+                continue
+            low = p.name.lower()
+            if low.endswith((".part", ".ytdl", ".aria2")) or ".temp." in low:
+                continue
+            files.append(p)
+        if not files:
+            return None
+        out_dir = self.config.downloads_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
+        moved: list[Path] = []
+        for src in files:
+            dest = out_dir / src.name
+            try:
+                if dest.exists():
+                    os.replace(src, dest)
+                else:
+                    shutil.move(str(src), str(dest))
+                moved.append(dest)
+            except PermissionError:
+                n = 1
+                while True:
+                    alt = out_dir / f"{src.stem} ({n}){src.suffix}"
+                    if not alt.exists():
+                        shutil.move(str(src), str(alt))
+                        moved.append(alt)
+                        break
+                    n += 1
+        if not moved:
+            return None
+        target_ext = ("" if job.keep_mkv else ".m4a") if job.video_option.is_audio_only else (
+            ".mkv" if job.keep_mkv else ".mp4"
+        )
+        if target_ext:
+            matching = [p for p in moved if p.suffix.lower() == target_ext]
+            if matching:
+                return str(max(matching, key=lambda p: p.stat().st_size if p.exists() else 0))
+        return str(max(moved, key=lambda p: p.stat().st_size if p.exists() else 0))
 
     def run_download(
         self,
@@ -1400,7 +1527,8 @@ class YTDLPEngine:
                         )
 
             if status == JobStatus.COMPLETED:
-                job.output_path = self.resolve_output_path(job, started_at=started_at)
+                moved = self._move_staged_outputs(staging_dir / "out", job)
+                job.output_path = moved or self.resolve_output_path(job, started_at=started_at)
                 return status, msg
 
             if status == JobStatus.FAILED:

@@ -628,12 +628,14 @@ class MediaCard(ctk.CTkFrame):
         ui_call: Callable[[Callable], None],
         on_add: Callable[[DownloadJob, bool], None],
         on_reset: Callable[[], None] | None = None,
+        is_duplicate_job: Callable[[DownloadJob], bool] | None = None,
     ) -> None:
         super().__init__(master, fg_color=THEME["surface"], corner_radius=12,
                          border_width=1, border_color=THEME["border"])
         self.ui_call = ui_call
         self.on_add = on_add
         self.on_reset = on_reset
+        self._is_duplicate_job = is_duplicate_job
         self.meta: VideoMetadata | None = None
         self._token = 0
         self._state = "idle"
@@ -725,27 +727,74 @@ class MediaCard(ctk.CTkFrame):
             none_selected_text=t("media.sub_none"),
             plural_key="media.sub_plural",
             min_selected=0,
+            on_change=self._on_options_changed,
         )
         self.sub_picker.grid(row=1, column=2, sticky="ew", padx=(10, 0), pady=(2, 10))
 
-        self.mkv_switch = ctk.CTkSwitch(opts, text=t("media.compat_mode"), progress_color=THEME["accent"])
+        switches = ctk.CTkFrame(opts, fg_color="transparent")
+        switches.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self._mkv_var = tk.IntVar(value=0)
+        self._sponsorblock_var = tk.IntVar(value=0)
+        self._mkv_var.trace_add("write", lambda *_: self._on_options_changed())
+        self._sponsorblock_var.trace_add("write", lambda *_: self._on_options_changed())
+        self.mkv_switch = ctk.CTkSwitch(
+            switches,
+            text=t("media.compat_mode"),
+            variable=self._mkv_var,
+            onvalue=1,
+            offvalue=0,
+            command=self._on_options_changed,
+            progress_color=THEME["accent"],
+        )
         self.compat_switch = self.mkv_switch
-        self.mkv_switch.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        self.add_btn = ctk.CTkButton(opts, text=t("media.btn.download"), height=36, width=160, state="disabled",
-                                     fg_color=THEME["accent"], hover_color=THEME["accent_hover"],
-                                     font=ctk.CTkFont(weight="bold"), command=self._add)
+        self.mkv_switch.grid(row=0, column=0, sticky="w", pady=(0, 4))
+        self.sponsorblock_switch = ctk.CTkSwitch(
+            switches,
+            text=t("media.remove_ads"),
+            variable=self._sponsorblock_var,
+            onvalue=1,
+            offvalue=0,
+            command=self._on_options_changed,
+            progress_color=THEME["accent"],
+        )
+        self.sponsorblock_switch.grid(row=1, column=0, sticky="w")
+        self.add_btn = ctk.CTkButton(
+            opts,
+            text=t("media.btn.download"),
+            height=36,
+            width=160,
+            state="disabled",
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary"],
+            text_color="#FFFFFF",
+            text_color_disabled=THEME["text_muted"],
+            font=ctk.CTkFont(weight="bold"),
+            command=self._add,
+        )
         self.add_btn.grid(row=2, column=2, sticky="ew", padx=(10, 0), pady=(4, 0))
 
     # ------------------------------------------------------------------ state
     def set_queue_mode(self, busy: bool) -> None:
         self._queue_mode = bool(busy)
         self.add_btn.configure(text=t("media.btn.add_queue" if self._queue_mode else "media.btn.download"))
+        self._update_add_state()
+
+    def set_duplicate_checker(self, checker: Callable[[DownloadJob], bool] | None) -> None:
+        self._is_duplicate_job = checker
+        self._update_add_state()
+
+    def refresh_action_state(self) -> None:
+        self._update_add_state()
+
+    def _on_options_changed(self) -> None:
+        self._update_add_state()
 
     def apply_language(self) -> None:
         self.video_lbl.configure(text=t("media.video_quality"))
         self.audio_lbl.configure(text=t("media.audio_tracks"))
         self.sub_lbl.configure(text=t("media.subtitles"))
         self.mkv_switch.configure(text=t("media.compat_mode"))
+        self.sponsorblock_switch.configure(text=t("media.remove_ads"))
         self.add_btn.configure(text=t("media.btn.add_queue" if self._queue_mode else "media.btn.download"))
         self._reset_tooltip.set_text(t("media.tooltip.reset"))
 
@@ -812,6 +861,29 @@ class MediaCard(ctk.CTkFrame):
     def is_fetching(self) -> bool:
         return self._state == "loading"
 
+    def build_current_job(self) -> DownloadJob | None:
+        """Build a DownloadJob matching the current MediaCard controls, or None if unavailable."""
+        if self.is_fetching or not self.meta or not self.meta.video_options:
+            return None
+        v = next(
+            (o for o in self.meta.video_options if o.label == self.video_menu.get()),
+            self.meta.video_options[0],
+        )
+        selected_audios = self.audio_picker.get_selected()
+        if not selected_audios and self.meta.audio_options:
+            selected_audios = [self.meta.audio_options[0]]
+        selected_subtitles = [] if v.is_audio_only else self.sub_picker.get_selected()
+        return DownloadJob(
+            job_id=uuid.uuid4().hex[:8],
+            url=self.meta.url,
+            title=self.meta.title,
+            video_option=v,
+            selected_audios=selected_audios,
+            selected_subtitles=selected_subtitles,
+            keep_mkv=not bool(self.mkv_switch.get()),
+            remove_sponsors=bool(self.sponsorblock_switch.get()),
+        )
+
     def _update_add_state(self) -> None:
         ok = (
             self.meta is not None
@@ -819,7 +891,25 @@ class MediaCard(ctk.CTkFrame):
             and self._engine_ready
             and not self.is_fetching
         )
-        self.add_btn.configure(state="normal" if ok else "disabled")
+        if ok and self._is_duplicate_job is not None:
+            candidate = self.build_current_job()
+            if candidate is not None and self._is_duplicate_job(candidate):
+                ok = False
+        if ok:
+            self.add_btn.configure(
+                state="normal",
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                text_color="#FFFFFF",
+            )
+        else:
+            self.add_btn.configure(
+                state="disabled",
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary"],
+                text_color="#FFFFFF",
+                text_color_disabled=THEME["text_muted"],
+            )
 
     def begin_loading(self, url: str) -> int:
         self._token += 1
@@ -925,6 +1015,7 @@ class MediaCard(ctk.CTkFrame):
 
     def _on_audio_selection_changed(self) -> None:
         if not self.meta or not self.meta.subtitles:
+            self._update_add_state()
             return
         checked_codes = {s.lang_code for s in self.sub_picker.get_selected()}
         sel_audio_langs = {a.language for a in self.audio_picker.get_selected() if a.language}
@@ -934,6 +1025,7 @@ class MediaCard(ctk.CTkFrame):
             selected_audio_langs=sel_audio_langs,
         )
         if [s.lang_code for s in new_subs] == [s.lang_code for s in self.meta.subtitles]:
+            self._update_add_state()
             return
         self.meta.subtitles = new_subs
         s_labels = [s.label for s in new_subs]
@@ -944,11 +1036,13 @@ class MediaCard(ctk.CTkFrame):
 
     def _on_video_changed(self, _value: str = "") -> None:
         if not self.meta:
+            self._update_add_state()
             return
         selected_label = self.video_menu.get()
         v = next((o for o in self.meta.video_options if o.label == selected_label), None)
         is_audio_only = bool(v and v.is_audio_only)
         self.sub_picker.set_disabled(is_audio_only or not self.meta.subtitles)
+        self._update_add_state()
 
     def _load_thumb(self, token: int, url: str) -> None:
         try:
@@ -976,6 +1070,7 @@ class MediaCard(ctk.CTkFrame):
     def get_batch_preset(self) -> dict:
         """Return currently chosen quality/audio/subtitles/MKV settings as a batch preset."""
         keep_mkv = not bool(self.mkv_switch.get())
+        remove_sponsors = bool(self.sponsorblock_switch.get())
         if self.meta is not None:
             selected_label = self.video_menu.get()
             v = next((o for o in self.meta.video_options if o.label == selected_label), self.meta.video_options[0])
@@ -990,6 +1085,7 @@ class MediaCard(ctk.CTkFrame):
                 "audio_langs": audio_langs,
                 "subtitles": subtitles,
                 "keep_mkv": keep_mkv,
+                "remove_sponsors": remove_sponsors,
             }
         return {
             "height": None,
@@ -998,28 +1094,16 @@ class MediaCard(ctk.CTkFrame):
             "audio_langs": [],
             "subtitles": [],
             "keep_mkv": keep_mkv,
+            "remove_sponsors": remove_sponsors,
         }
 
     def _add(self) -> None:
-        if self.is_fetching or not self.meta or not self.meta.video_options:
+        job = self.build_current_job()
+        if job is None or not self.meta:
             return
-        v = next(
-            (o for o in self.meta.video_options if o.label == self.video_menu.get()),
-            self.meta.video_options[0],
-        )
-        selected_audios = self.audio_picker.get_selected()
-        if not selected_audios and self.meta.audio_options:
-            selected_audios = [self.meta.audio_options[0]]
-        selected_subtitles = [] if v.is_audio_only else self.sub_picker.get_selected()
-        job = DownloadJob(
-            job_id=uuid.uuid4().hex[:8],
-            url=self.meta.url,
-            title=self.meta.title,
-            video_option=v,
-            selected_audios=selected_audios,
-            selected_subtitles=selected_subtitles,
-            keep_mkv=not bool(self.mkv_switch.get()),
-        )
+        if self._is_duplicate_job is not None and self._is_duplicate_job(job):
+            self._update_add_state()
+            return
         self.on_add(job, self.meta.has_separate_audio)
 
     def shutdown(self) -> None:

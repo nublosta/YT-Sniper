@@ -22,6 +22,7 @@ STATUS_COLORS = {
     JobStatus.FAILED: THEME["error"],
 }
 FINISHED = (JobStatus.COMPLETED, JobStatus.CANCELLED, JobStatus.FAILED)
+QUEUE_LIST_HEIGHT = 72
 
 
 def _status_label(status: JobStatus) -> str:
@@ -180,6 +181,7 @@ class QueuePanel(ctk.CTkFrame):
         on_folder_changed: Callable[[Path], None] | None = None,
         on_clear_pending: Callable[[], list[str]] | None = None,
         on_clear_cancelled_failed: Callable[[], list[str]] | None = None,
+        on_clear_all: Callable[[], list[str]] | None = None,
         on_retry: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(master, fg_color=THEME["surface"], corner_radius=12,
@@ -190,6 +192,7 @@ class QueuePanel(ctk.CTkFrame):
         self.on_clear_finished = on_clear
         self.on_clear_cancelled_failed = on_clear_cancelled_failed
         self.on_clear_pending = on_clear_pending
+        self.on_clear_all = on_clear_all
         self.on_retry = on_retry
         self.on_toggle_log = on_toggle_log
         self.on_layout_changed = on_layout_changed
@@ -200,10 +203,13 @@ class QueuePanel(ctk.CTkFrame):
         self._active_id: str | None = None
         self._last_job: DownloadJob | None = None
         self._log_collapsed: bool = bool(log_collapsed)
+        self._last_expanded_log_h_px: int = 0
         self._has_unseen_error: bool = False
         self._list_visible: bool = False
         self._clear_menu_open: bool = False
         self._clear_popup: ctk.CTkFrame | None = None
+        self._clear_opt_all: ctk.CTkButton | None = None
+        self._clear_sep_top: ctk.CTkFrame | None = None
         self._clear_opt_finished: ctk.CTkButton | None = None
         self._clear_opt_cancelled_failed: ctk.CTkButton | None = None
         self._clear_opt_pending: ctk.CTkButton | None = None
@@ -211,6 +217,7 @@ class QueuePanel(ctk.CTkFrame):
 
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=0)
+        self.rowconfigure(4, weight=0 if self._log_collapsed else 1)
 
         self._header_frame = ctk.CTkFrame(self, fg_color="transparent")
         self._header_frame.grid(row=0, column=0, sticky="ew", padx=16, pady=(10, 4))
@@ -283,12 +290,13 @@ class QueuePanel(ctk.CTkFrame):
                                         command=self._cancel_active)
         self.cancel_btn.grid(row=0, column=1, rowspan=4, padx=12)
 
-        self.list = ctk.CTkScrollableFrame(self, fg_color="transparent", height=64)
+        self.list = ctk.CTkScrollableFrame(self, fg_color="transparent", height=QUEUE_LIST_HEIGHT)
         self.list.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 4))
         self.list.columnconfigure(0, weight=1)
         sb = getattr(self.list, "_scrollbar", None)
         if sb is not None:
             try:
+                sb.configure(height=QUEUE_LIST_HEIGHT)
                 sb.grid_remove()
             except Exception:
                 pass
@@ -327,7 +335,7 @@ class QueuePanel(ctk.CTkFrame):
 
         self.log = ctk.CTkTextbox(self, height=104, fg_color=THEME["bg"], text_color=THEME["text_muted"],
                                   font=ctk.CTkFont(family="Consolas", size=11))
-        self.log.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 12))
+        self.log.grid(row=4, column=0, sticky="nsew", padx=16, pady=(0, 12))
         self.log.configure(state="disabled")
         self.log.bind("<Button-1>", lambda _e: self.log._textbox.focus_set())
         self.log.bind("<Control-KeyPress>", self._on_log_ctrl_key)
@@ -358,6 +366,8 @@ class QueuePanel(ctk.CTkFrame):
                 pass
         self._log_menu = self._build_log_context_menu()
 
+        if self._clear_opt_all is not None:
+            self._clear_opt_all.configure(text=t("queue.clear_menu.all"))
         if self._clear_opt_finished is not None:
             self._clear_opt_finished.configure(text=t("queue.clear_menu.finished"))
         if self._clear_opt_cancelled_failed is not None:
@@ -402,11 +412,14 @@ class QueuePanel(ctk.CTkFrame):
             h_px += self.log.winfo_reqheight() + int(round(12 * s))
         return max(140, int(round(h_px / s)))
 
-    def get_log_block_height(self, scale: float = 1.0) -> int:
+    def get_log_block_height(self, scale: float = 1.0, for_collapse: bool = False) -> int:
         """Logical height difference between expanded and collapsed Console Log states."""
         s = scale or 1.0
+        base_log_h = self.log.winfo_reqheight()
+        if for_collapse and self._last_expanded_log_h_px > 0:
+            base_log_h = max(base_log_h, self._last_expanded_log_h_px)
         # CTkTextbox height + bottom pad difference (12 + 4 - 10 = 6)
-        log_h = self.log.winfo_reqheight() + int(round(6 * s))
+        log_h = base_log_h + int(round(6 * s))
         return max(80, int(round(log_h / s)))
 
     def get_list_block_height(self, scale: float = 1.0) -> int:
@@ -424,6 +437,8 @@ class QueuePanel(ctk.CTkFrame):
             return
         try:
             self.list.update_idletasks()
+            bbox = canvas.bbox("all")
+            canvas.configure(scrollregion=bbox or (0, 0, 0, 0))
             y0, y1 = canvas.yview()
             if (y1 - y0) < 0.995:
                 sb.grid()
@@ -454,6 +469,13 @@ class QueuePanel(ctk.CTkFrame):
             if sb is not None:
                 try:
                     sb.grid_remove()
+                except Exception:
+                    pass
+            canvas = getattr(self.list, "_parent_canvas", None)
+            if canvas is not None:
+                try:
+                    canvas.configure(scrollregion=(0, 0, 0, 0))
+                    canvas.yview_moveto(0.0)
                 except Exception:
                     pass
 
@@ -489,11 +511,17 @@ class QueuePanel(ctk.CTkFrame):
             text=t("queue.log.toggle_collapsed" if self._log_collapsed else "queue.log.toggle_expanded")
         )
         if self._log_collapsed:
+            if self.log.winfo_manager() == "grid":
+                cur_log_h = self.log.winfo_height()
+                if cur_log_h > 1:
+                    self._last_expanded_log_h_px = cur_log_h
+            self.rowconfigure(4, weight=0)
             self.log.grid_remove()
             self._log_bar.grid_configure(pady=(4, 10))
         else:
             self._clear_error_badge()
             self._log_bar.grid_configure(pady=(4, 4))
+            self.rowconfigure(4, weight=1)
             self.log.grid()
             self.log.see("end")
         if notify and self.on_toggle_log is not None:
@@ -652,13 +680,24 @@ class QueuePanel(ctk.CTkFrame):
             "text_color": THEME["text"],
             "font": ctk.CTkFont(size=12),
         }
+        self._clear_opt_all = ctk.CTkButton(
+            popup,
+            text=t("queue.clear_menu.all"),
+            command=lambda: run_action(self._clear_all),
+            **btn_kwargs,
+        )
+        self._clear_opt_all.grid(row=0, column=0, sticky="ew", padx=6, pady=(6, 2))
+
+        self._clear_sep_top = ctk.CTkFrame(popup, height=1, fg_color="#323848", corner_radius=0)
+        self._clear_sep_top.grid(row=1, column=0, sticky="ew", padx=8, pady=3)
+
         self._clear_opt_finished = ctk.CTkButton(
             popup,
             text=t("queue.clear_menu.finished"),
             command=lambda: run_action(self._clear_finished),
             **btn_kwargs,
         )
-        self._clear_opt_finished.grid(row=0, column=0, sticky="ew", padx=6, pady=(6, 2))
+        self._clear_opt_finished.grid(row=2, column=0, sticky="ew", padx=6, pady=2)
 
         self._clear_opt_cancelled_failed = ctk.CTkButton(
             popup,
@@ -666,7 +705,7 @@ class QueuePanel(ctk.CTkFrame):
             command=lambda: run_action(self._clear_cancelled_failed),
             **btn_kwargs,
         )
-        self._clear_opt_cancelled_failed.grid(row=1, column=0, sticky="ew", padx=6, pady=2)
+        self._clear_opt_cancelled_failed.grid(row=3, column=0, sticky="ew", padx=6, pady=2)
 
         self._clear_opt_pending = ctk.CTkButton(
             popup,
@@ -674,10 +713,10 @@ class QueuePanel(ctk.CTkFrame):
             command=lambda: run_action(self._clear_pending),
             **btn_kwargs,
         )
-        self._clear_opt_pending.grid(row=2, column=0, sticky="ew", padx=6, pady=2)
+        self._clear_opt_pending.grid(row=4, column=0, sticky="ew", padx=6, pady=2)
 
         ctk.CTkFrame(popup, height=1, fg_color="#323848", corner_radius=0).grid(
-            row=3, column=0, sticky="ew", padx=8, pady=3
+            row=5, column=0, sticky="ew", padx=8, pady=3
         )
 
         self._clear_opt_logs = ctk.CTkButton(
@@ -686,7 +725,7 @@ class QueuePanel(ctk.CTkFrame):
             command=lambda: run_action(self.clear_logs),
             **btn_kwargs,
         )
-        self._clear_opt_logs.grid(row=4, column=0, sticky="ew", padx=6, pady=(2, 6))
+        self._clear_opt_logs.grid(row=6, column=0, sticky="ew", padx=6, pady=(2, 6))
 
         self._clear_popup = popup
         return popup
@@ -773,6 +812,14 @@ class QueuePanel(ctk.CTkFrame):
         if self.on_clear_pending is None:
             return []
         return self._remove_cleared_rows(self.on_clear_pending())
+
+    def _clear_all(self) -> list[str]:
+        if self.on_clear_all is not None:
+            return self._remove_cleared_rows(self.on_clear_all())
+        cleared = list(self._clear_finished())
+        cleared.extend(self._clear_cancelled_failed())
+        cleared.extend(self._clear_pending())
+        return list(dict.fromkeys(cleared))
 
     def _cancel_active(self) -> None:
         if self._active_id:

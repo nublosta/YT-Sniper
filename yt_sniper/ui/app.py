@@ -38,7 +38,7 @@ from .url_bar import UrlBar
 
 BASE_WIDTH = 980
 MIN_WIDTH = 860
-OUTER_GRID_PAD_Y = 58
+OUTER_GRID_PAD_Y = 60
 GEOMETRY_RE = re.compile(r"^(?P<w>\d+)x(?P<h>\d+)(?P<pos>[+-]-?\d+[+-]-?\d+)?$")
 
 
@@ -96,7 +96,13 @@ class YTSniperApp(ctk.CTk):
         self.top_bar.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
         self.url_bar = UrlBar(self, self.fetch_metadata, on_add_batch=self.add_batch_urls)
         self.url_bar.grid(row=1, column=0, sticky="ew", padx=14, pady=6)
-        self.media_card = MediaCard(self, self.ui_call, self.add_job, on_reset=self.url_bar.clear)
+        self.media_card = MediaCard(
+            self,
+            self.ui_call,
+            self.add_job,
+            on_reset=self.url_bar.clear,
+            is_duplicate_job=self._is_duplicate_active_or_queued,
+        )
         self.media_card.grid(row=2, column=0, sticky="ew", padx=14, pady=6)
 
         self.queue = DownloadQueueManager(
@@ -116,6 +122,7 @@ class YTSniperApp(ctk.CTk):
             on_folder_changed=self._on_download_folder_changed,
             on_clear_pending=self._clear_pending_jobs,
             on_clear_cancelled_failed=self.queue.clear_cancelled_failed,
+            on_clear_all=self._clear_all_jobs,
             on_retry=self.retry_job,
         )
         self.queue_panel.grid(row=3, column=0, sticky="nsew", padx=14, pady=(6, 12))
@@ -176,7 +183,7 @@ class YTSniperApp(ctk.CTk):
     def _apply_initial_geometry(self) -> None:
         min_h = self._compute_min_height()
         max_h = self._max_screen_logical_height()
-        target_h = min(max_h, min_h + 18)
+        target_h = min(max_h, min_h)
         self.minsize(MIN_WIDTH, min(min_h, max_h))
         if self._start_hidden:
             self.geometry(f"{BASE_WIDTH}x{target_h}+-32000+-32000")
@@ -397,7 +404,8 @@ class YTSniperApp(ctk.CTk):
         self.update_idletasks()
         min_h = self._compute_min_height()
         max_h = self._max_screen_logical_height()
-        self.minsize(MIN_WIDTH, min(min_h, max_h))
+        clamped_min = min(min_h, max_h)
+        self.minsize(MIN_WIDTH, clamped_min)
         try:
             if self.state() == "zoomed":
                 return
@@ -408,26 +416,35 @@ class YTSniperApp(ctk.CTk):
             cur_w_logical = max(MIN_WIDTH, int(round(int(m.group("w")) / scale)))
             cur_h_logical = int(round(int(m.group("h")) / scale))
             pos = m.group("pos") or ""
-            target_h = max(min_h, min(max_h, cur_h_logical + delta))
+            target_h = max(clamped_min, min(max_h, cur_h_logical + delta))
             self.geometry(f"{cur_w_logical}x{target_h}{pos}")
             self.update_idletasks()
         except Exception:
             pass
 
     def _on_queue_layout_changed(self, list_visible: bool) -> None:
-        delta = self.queue_panel.get_list_block_height(scale=self._scale())
-        self._adjust_window_height(delta if list_visible else -delta)
+        block_h = self.queue_panel.get_list_block_height(scale=self._scale())
+        if list_visible:
+            self._last_list_delta = block_h
+            self._adjust_window_height(block_h)
+        else:
+            delta = getattr(self, "_last_list_delta", block_h)
+            self._last_list_delta = 0
+            self._adjust_window_height(-delta)
 
     def _on_log_toggled(self, collapsed: bool) -> None:
         self.config_.set_log_collapsed(collapsed)
         scale = self._scale()
-        delta = self.queue_panel.get_log_block_height(scale=scale)
+        delta = self.queue_panel.get_log_block_height(scale=scale, for_collapse=collapsed)
         self._adjust_window_height(-delta if collapsed else delta)
 
     # ------------------------------------------------------------------ modals
     def _reload_environment(self) -> EnvironmentStatus:
         self.top_bar.refresh()
         return self.config_.check_environment()
+
+    def _is_duplicate_active_or_queued(self, job: DownloadJob) -> bool:
+        return self.queue.has_matching_active_or_queued(job)
 
     def _sync_queue_mode(self) -> None:
         busy = self.queue.has_active_or_pending()
@@ -438,6 +455,11 @@ class YTSniperApp(ctk.CTk):
         ids = self.queue.clear_pending()
         if ids:
             self.log(t("log.pending_cleared", count=len(ids)))
+        self._sync_queue_mode()
+        return ids
+
+    def _clear_all_jobs(self) -> list[str]:
+        ids = self.queue.clear_all()
         self._sync_queue_mode()
         return ids
 
@@ -608,6 +630,9 @@ class YTSniperApp(ctk.CTk):
     def add_job(self, job: DownloadJob, has_separate_audio: bool) -> None:
         if self._is_fetching or self.media_card.is_fetching or job.video_option is None:
             return
+        if self.queue.has_matching_active_or_queued(job):
+            self.media_card.refresh_action_state()
+            return
         if not self._ensure_download_deps():
             return
         est_bytes = estimate_job_size_bytes(job)
@@ -656,6 +681,7 @@ class YTSniperApp(ctk.CTk):
                         selected_subtitles=sel_subs,
                         keep_mkv=bool(preset["keep_mkv"]),
                         has_separate_audio=meta.has_separate_audio,
+                        remove_sponsors=bool(preset.get("remove_sponsors", False)),
                     )
                 )
             else:
@@ -687,6 +713,7 @@ class YTSniperApp(ctk.CTk):
                         selected_subtitles=list(preset["subtitles"]),
                         keep_mkv=bool(preset["keep_mkv"]),
                         has_separate_audio=True,
+                        remove_sponsors=bool(preset.get("remove_sponsors", False)),
                     )
                 )
 

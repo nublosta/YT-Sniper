@@ -125,3 +125,4 @@ class DownloadJob:
     has_separate_audio: bool = True
     force_cookies: bool = False
     raw_error_log: str = ""
+    remove_sponsors: bool = False

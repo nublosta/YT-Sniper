@@ -4,9 +4,66 @@ import queue
 import threading
 from typing import Callable
 
+from .clipboard import _VIDEO_ID_RE
 from .engine import EngineError, YTDLPEngine
 from .i18n import t
 from .models import DownloadJob, DownloadProgress, JobStatus
+
+ACTIVE_OR_QUEUED_STATUSES = (
+    JobStatus.QUEUED,
+    JobStatus.DOWNLOADING,
+    JobStatus.MERGING,
+)
+
+
+def _canonical_url_key(url: str) -> str:
+    raw = (url or "").strip()
+    m = _VIDEO_ID_RE.search(raw)
+    if m:
+        return f"yt:{m.group(1)}"
+    return raw
+
+
+def job_config_signature(job: DownloadJob) -> tuple:
+    """Return a canonical signature of a job's URL and format/option configuration."""
+    v = job.video_option
+    if v is None:
+        v_sig: tuple = ()
+    elif v.is_audio_only:
+        v_sig = (True, None, None, "", "")
+    else:
+        v_sig = (
+            False,
+            v.height,
+            v.fps,
+            str(v.best_format_id or ""),
+            str(v.mp4_format_id or ""),
+        )
+
+    audio_sig = tuple(
+        (
+            str(a.best_format_id or ""),
+            str(a.m4a_format_id or ""),
+            str(a.language or "").lower(),
+            str(a.role or "").lower(),
+            bool(a.is_auto_dub),
+        )
+        for a in (job.selected_audios or [])
+    )
+
+    if v is not None and v.is_audio_only:
+        sub_sig: tuple = ()
+    else:
+        sub_sig = tuple(sorted(str(s.lang_code or "").lower() for s in (job.selected_subtitles or [])))
+
+    return (
+        _canonical_url_key(job.url),
+        v_sig,
+        audio_sig,
+        sub_sig,
+        bool(job.keep_mkv),
+        bool(job.remove_sponsors),
+    )
 
 
 class DownloadQueueManager:
@@ -37,6 +94,16 @@ class DownloadQueueManager:
             if self._active_id is not None:
                 return True
             return any(j.status == JobStatus.QUEUED for j in self._jobs.values())
+
+    def has_matching_active_or_queued(self, job: DownloadJob) -> bool:
+        """Return True if an active or queued job has the exact same configuration."""
+        target_sig = job_config_signature(job)
+        with self._lock:
+            return any(
+                existing.status in ACTIVE_OR_QUEUED_STATUSES
+                and job_config_signature(existing) == target_sig
+                for existing in self._jobs.values()
+            )
 
     def enqueue(self, job: DownloadJob, has_separate_audio: bool = True) -> None:
         job.has_separate_audio = has_separate_audio
@@ -118,6 +185,23 @@ class DownloadQueueManager:
                     detail=t("err.cancelled_by_user"),
                     detail_key="err.cancelled_by_user",
                 )
+        return ids
+
+    def clear_all(self) -> list[str]:
+        """Remove all non-active jobs (completed, cancelled, failed, and pending) from the queue."""
+        with self._lock:
+            ids = [i for i in self._jobs if i != self._active_id]
+            for i in ids:
+                job = self._jobs.pop(i)
+                if job.status == JobStatus.QUEUED:
+                    job.status = JobStatus.CANCELLED
+                    job.error_key = "err.cancelled_by_user"
+                    job.error_kwargs = {}
+                    job.progress = DownloadProgress(
+                        stage="Cancelled",
+                        detail=t("err.cancelled_by_user"),
+                        detail_key="err.cancelled_by_user",
+                    )
         return ids
 
     def shutdown(self) -> None:

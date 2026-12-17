@@ -17,7 +17,7 @@ from yt_sniper.clipboard import (
     parse_valid_url_input,
     short_url_title,
 )
-from yt_sniper.config import AppConfig, get_downloads_dir, get_locales_dir
+from yt_sniper.config import THEME, AppConfig, get_downloads_dir, get_locales_dir
 from yt_sniper.engine import (
     YTDLPEngine,
     check_disk_space,
@@ -25,6 +25,7 @@ from yt_sniper.engine import (
     format_audio_track_label,
     format_subtitle_track_label,
     parse_metadata,
+    parse_progress_line,
     translate_error,
 )
 from yt_sniper.i18n import (
@@ -2447,6 +2448,716 @@ class LocalizationAndUITests(unittest.TestCase):
                     app.on_close()
         finally:
             set_language(prev_lang)
+
+    def test_remove_embedded_ads_sponsorblock_toggle_and_command(self) -> None:
+        locales_dir = get_locales_dir()
+        en_data = json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))
+        uk_data = json.loads((locales_dir / "uk.json").read_text(encoding="utf-8"))
+        self.assertEqual(en_data["media.remove_ads"], "Remove embedded ads")
+        self.assertEqual(uk_data["media.remove_ads"], "Прибрати вбудовану рекламу")
+
+        parsed = parse_progress_line("[ModifyChapters] Removing chapters from video.mkv")
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed[0], "merging")
+        parsed_sb = parse_progress_line("[SponsorBlock] Fetching SponsorBlock segments")
+        self.assertIsNone(parsed_sb)
+
+        sample_info = {
+            "id": "sb-test",
+            "title": "SponsorBlock Test",
+            "uploader": "Channel",
+            "duration": 120,
+            "language": "en",
+            "formats": [
+                {"format_id": "137", "vcodec": "avc1.640028", "acodec": "none", "ext": "mp4", "height": 1080, "fps": 30},
+                {"format_id": "248", "vcodec": "vp9", "acodec": "none", "ext": "webm", "height": 1080, "fps": 30},
+                {"format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "language": "en", "abr": 128},
+                {"format_id": "251", "vcodec": "none", "acodec": "opus", "ext": "webm", "language": "en", "abr": 131},
+            ],
+            "subtitles": {
+                "en": [{"name": "English", "ext": "vtt"}],
+            },
+        }
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.set_language("en")
+            app = YTSniperApp(cfg, start_hidden=True)
+            emitted: list[tuple[DownloadJob, bool]] = []
+            app.media_card.on_add = lambda job, sep: emitted.append((job, sep))
+            try:
+                # Default OFF state and runtime localization switch
+                self.assertEqual(app.media_card.sponsorblock_switch.get(), 0)
+                self.assertEqual(app.media_card.sponsorblock_switch.cget("text"), "Remove embedded ads")
+                self.assertFalse(app.media_card.get_batch_preset()["remove_sponsors"])
+
+                app._on_language_changed("uk")
+                app.update()
+                self.assertEqual(app.media_card.sponsorblock_switch.cget("text"), "Прибрати вбудовану рекламу")
+                app._on_language_changed("en")
+                app.update()
+                self.assertEqual(app.media_card.sponsorblock_switch.cget("text"), "Remove embedded ads")
+
+                tok = app.media_card.begin_loading("https://youtu.be/sb-test")
+                app.media_card.show_metadata(tok, parse_metadata("https://youtu.be/sb-test", sample_info))
+                app.update()
+                app.media_card.sub_picker._vars[0].set(True)
+                app.media_card.sub_picker._update_summary()
+
+                engine = YTDLPEngine(cfg)
+                fake_env = EnvironmentStatus(
+                    yt_dlp_ok=True, ffmpeg_ok=True, ffprobe_ok=True,
+                    cookies_ok=False, cookies_path=tmp_path / "cookies.txt", base_dir=tmp_path,
+                )
+
+                # Switch OFF: --sponsorblock-remove omitted
+                app.media_card._add()
+                job_off, sep_off = emitted[-1]
+                self.assertFalse(job_off.remove_sponsors)
+                with patch.object(cfg, "check_environment", return_value=fake_env):
+                    cmd_off = engine.build_download_command(job_off, has_separate_audio=sep_off)
+                self.assertNotIn("--sponsorblock-remove", cmd_off)
+
+                # Switch ON + MKV (compat OFF): appends --sponsorblock-remove sponsor cleanly
+                app.media_card.sponsorblock_switch.select()
+                self.assertTrue(app.media_card.get_batch_preset()["remove_sponsors"])
+                app.media_card._add()
+                job_mkv, sep_mkv = emitted[-1]
+                self.assertTrue(job_mkv.remove_sponsors)
+                with patch.object(cfg, "check_environment", return_value=fake_env):
+                    cmd_mkv = engine.build_download_command(job_mkv, has_separate_audio=sep_mkv)
+                self.assertIn("--sponsorblock-remove", cmd_mkv)
+                idx = cmd_mkv.index("--sponsorblock-remove")
+                self.assertEqual(cmd_mkv[idx + 1], "sponsor")
+                self.assertEqual(cmd_mkv[cmd_mkv.index("--merge-output-format") + 1], "mkv")
+
+                # Switch ON + MP4 compat mode + subtitles
+                app.media_card.mkv_switch.select()
+                app.media_card._add()
+                job_mp4, sep_mp4 = emitted[-1]
+                self.assertTrue(job_mp4.remove_sponsors)
+                self.assertFalse(job_mp4.keep_mkv)
+                with patch.object(cfg, "check_environment", return_value=fake_env):
+                    cmd_mp4 = engine.build_download_command(job_mp4, has_separate_audio=sep_mp4)
+                self.assertIn("--sponsorblock-remove", cmd_mp4)
+                idx_mp4 = cmd_mp4.index("--sponsorblock-remove")
+                self.assertEqual(cmd_mp4[idx_mp4 + 1], "sponsor")
+                self.assertEqual(cmd_mp4[cmd_mp4.index("--merge-output-format") + 1], "mp4")
+                self.assertEqual(cmd_mp4[cmd_mp4.index("--sub-format") + 1], "srt")
+
+                # Switch ON + Audio Only mode
+                audio_only_lbl = next(o.label for o in app.media_card.meta.video_options if o.is_audio_only)
+                app.media_card.video_menu.set(audio_only_lbl)
+                app.media_card._add()
+                job_audio, sep_audio = emitted[-1]
+                self.assertTrue(job_audio.remove_sponsors)
+                with patch.object(cfg, "check_environment", return_value=fake_env):
+                    cmd_audio = engine.build_download_command(job_audio, has_separate_audio=sep_audio)
+                self.assertIn("--sponsorblock-remove", cmd_audio)
+                self.assertEqual(cmd_audio[cmd_audio.index("--sponsorblock-remove") + 1], "sponsor")
+
+                # Batch enqueue propagates remove_sponsors=True
+                queued_jobs: list[DownloadJob] = []
+                with patch.object(app, "_ensure_download_deps", return_value=True):
+                    with patch("yt_sniper.ui.app.check_disk_space", return_value=(True, None)):
+                        with patch.object(app.queue, "enqueue", side_effect=lambda j, _s: queued_jobs.append(j)):
+                            app.add_batch_urls([
+                                "https://youtu.be/11111111111",
+                                "https://youtu.be/22222222222",
+                            ])
+                self.assertEqual(len(queued_jobs), 2)
+                self.assertTrue(all(j.remove_sponsors for j in queued_jobs))
+            finally:
+                set_language(prev_lang)
+                app.on_close()
+
+    def test_sponsorblock_progress_does_not_jump_to_99_early(self) -> None:
+        class _FakeStdout:
+            def __init__(self, lines: list[str]) -> None:
+                self._data = ("\n".join(lines) + "\n").encode("utf-8")
+                self._pos = 0
+
+            def read1(self, n: int = 1024) -> bytes:
+                if self._pos >= len(self._data):
+                    return b""
+                chunk = self._data[self._pos:self._pos + n]
+                self._pos += len(chunk)
+                return chunk
+
+            def read(self, n: int = 64) -> bytes:
+                return self.read1(n)
+
+        class _FakeProc:
+            def __init__(self, lines: list[str]) -> None:
+                self.stdout = _FakeStdout(lines)
+                self.pid = 12345
+
+            def wait(self) -> int:
+                return 0
+
+            def poll(self) -> int:
+                return 0
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            engine = YTDLPEngine(cfg)
+            job = DownloadJob(
+                job_id="sb-prog-1",
+                url="https://youtu.be/sb-prog",
+                title="SB Progress",
+                video_option=VideoFormatOption("1080p", 1080, 30, "248", "137"),
+                selected_audios=[AudioTrackOption("English", "en", "Original", "251", "140")],
+                keep_mkv=False,
+                remove_sponsors=True,
+            )
+            fake_lines = [
+                "[SponsorBlock] Fetching SponsorBlock segments",
+                "[SponsorBlock] Found 2 segments in the SponsorBlock database",
+                "[Merger] Unexpected pre-download notice should not spike",
+                r"[download] Destination: C:\temp\video.f248.webm",
+                "[#56f3ac 14MiB/88MiB(15%) CN:16 DL:12MiB ETA:6s]",
+                "[download] 100.0% of 88.00MiB at 14.00MiB/s ETA 00:00",
+                r"[download] Destination: C:\temp\video.f251.webm",
+                "[#abc123 2MiB/5MiB(40%) CN:16 DL:8MiB ETA:0s]",
+                "[download] 100.0% of 5.00MiB at 9.00MiB/s ETA 00:00",
+                r'[Merger] Merging formats into "C:\temp\video.mp4"',
+                r"[ModifyChapters] Removing chapters from C:\temp\video.mp4",
+            ]
+            events: list[DownloadProgress] = []
+            fake_env = EnvironmentStatus(
+                yt_dlp_ok=True, ffmpeg_ok=True, ffprobe_ok=True,
+                cookies_ok=False, cookies_path=tmp_path / "cookies.txt", base_dir=tmp_path,
+            )
+            cfg.yt_dlp_path = tmp_path / "yt-dlp.exe"
+            with patch.object(cfg, "check_environment", return_value=fake_env):
+                with patch("yt_sniper.engine.subprocess.Popen", return_value=_FakeProc(fake_lines)):
+                    status, _msg, _diag = engine._execute_download_attempt(
+                        job,
+                        has_separate_audio=True,
+                        staging_dir=tmp_path / "stage",
+                        use_cookies=False,
+                        on_progress=events.append,
+                        on_log=lambda _line: None,
+                    )
+
+            self.assertEqual(status, JobStatus.COMPLETED)
+            downloading = [e for e in events if e.stage == "Downloading"]
+            merging = [e for e in events if e.stage == "Merging"]
+            self.assertGreaterEqual(len(downloading), 3)
+            self.assertAlmostEqual(downloading[0].percent, 12.75, places=1)
+            self.assertTrue(all(e.percent < 99.0 for e in downloading[:2]))
+            self.assertTrue(any(abs(e.percent - 91.0) < 0.2 for e in downloading))
+            # Monotonic non-decreasing percentages throughout the whole run
+            pcts = [e.percent for e in events]
+            self.assertEqual(pcts, sorted(pcts))
+            self.assertGreaterEqual(len(merging), 1)
+            self.assertGreaterEqual(merging[0].percent, 99.0)
+
+    def test_queue_height_bounded_with_completed_items_and_clear_all(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.language = "en"
+            cfg.log_collapsed = False
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+                start_h = app.winfo_height()
+                start_min = tk.Tk.minsize(app)
+                list_outer = getattr(app.queue_panel.list, "_parent_frame", app.queue_panel.list)
+                self.assertEqual(list_outer.winfo_manager(), "")
+
+                for i in range(8):
+                    job = DownloadJob(
+                        f"done-{i}",
+                        f"https://youtu.be/{i:011d}",
+                        f"Completed Video {i}",
+                        VideoFormatOption("1080p", 1080, 30, "137", "137"),
+                        status=JobStatus.COMPLETED,
+                    )
+                    with app.queue._lock:
+                        app.queue._jobs[job.job_id] = job
+                    app.queue_panel.update_job(job)
+                app.update()
+
+                self.assertEqual(list_outer.winfo_manager(), "grid")
+                self.assertLessEqual(list_outer.winfo_height(), 110)
+                self.assertLessEqual(list_outer.winfo_reqheight(), 110)
+
+                win_h = app.winfo_height()
+                toggle_bottom = (
+                    app.queue_panel.log_toggle_btn.winfo_rooty()
+                    + app.queue_panel.log_toggle_btn.winfo_height()
+                    - app.winfo_rooty()
+                )
+                log_bottom = (
+                    app.queue_panel.log.winfo_rooty()
+                    + app.queue_panel.log.winfo_height()
+                    - app.winfo_rooty()
+                )
+                self.assertLessEqual(toggle_bottom, win_h)
+                self.assertLessEqual(log_bottom, win_h)
+
+                sb = getattr(app.queue_panel.list, "_scrollbar", None)
+                if sb is not None:
+                    self.assertEqual(sb.winfo_manager(), "grid")
+
+                # Collapsing Console Log with 8 completed items still keeps toggle button inside window
+                app.queue_panel.toggle_log()
+                app.update()
+                col_toggle_bottom = (
+                    app.queue_panel.log_toggle_btn.winfo_rooty()
+                    + app.queue_panel.log_toggle_btn.winfo_height()
+                    - app.winfo_rooty()
+                )
+                self.assertLessEqual(col_toggle_bottom, app.winfo_height())
+
+                app.queue_panel.toggle_log()
+                app.update()
+
+                # Clear All collapses list cleanly and restores original compact height & minsize
+                cleared = app.queue_panel._clear_all()
+                app.update()
+                self.assertEqual(len(cleared), 8)
+                self.assertEqual(list_outer.winfo_manager(), "")
+                self.assertEqual(app.winfo_height(), start_h)
+                self.assertEqual(tk.Tk.minsize(app), start_min)
+            finally:
+                app.on_close()
+
+    def test_compatibility_mode_succeeds_with_existing_mkv_and_clears_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            dl_dir = tmp_path / "Downloads"
+            dl_dir.mkdir()
+            existing_mkv = dl_dir / "Sample Video.mkv"
+            existing_mkv.write_bytes(b"existing-mkv-data")
+
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.set_downloads_dir(dl_dir)
+            engine = YTDLPEngine(cfg)
+
+            job = DownloadJob(
+                job_id="mkv-col-1",
+                url="https://youtu.be/mkvcol12345",
+                title="Sample Video",
+                video_option=VideoFormatOption("1080p", 1080, 30, "248", "137"),
+                selected_audios=[AudioTrackOption("English", "en", "Original", "251", "140")],
+                selected_subtitles=[SubtitleTrackOption("English (en)", "en", False)],
+                keep_mkv=False,
+            )
+
+            fake_env = EnvironmentStatus(
+                yt_dlp_ok=True, ffmpeg_ok=True, ffprobe_ok=True,
+                cookies_ok=False, cookies_path=tmp_path / "cookies.txt", base_dir=tmp_path,
+            )
+            cfg.yt_dlp_path = tmp_path / "yt-dlp.exe"
+            stage_root = tmp_path / "stage_root"
+            with patch.object(cfg, "check_environment", return_value=fake_env):
+                cmd = engine.build_download_command(job, has_separate_audio=True, staging_dir=stage_root)
+
+            # Command routes output strictly to isolated stage/out (never touching Downloads/*.mkv)
+            self.assertIn("--force-overwrites", cmd)
+            self.assertIn("--remux-video", cmd)
+            self.assertEqual(cmd[cmd.index("--remux-video") + 1], "mp4")
+            self.assertIn("--merge-output-format", cmd)
+            self.assertEqual(cmd[cmd.index("--merge-output-format") + 1], "mp4")
+            home_arg = next(arg for arg in cmd if arg.startswith("home:"))
+            temp_arg = next(arg for arg in cmd if arg.startswith("temp:"))
+            self.assertEqual(Path(home_arg[5:]), stage_root / "out")
+            self.assertEqual(Path(temp_arg[5:]), stage_root / "tmp")
+            f_expr = cmd[cmd.index("-f") + 1]
+            self.assertIn("137+140", f_expr)
+            self.assertIn("248+251", f_expr)
+            self.assertIn("bv*[height<=1080]+ba", f_expr)
+
+            # Staging output move creates Sample Video.mp4 beside untouched Sample Video.mkv
+            stage_job = tmp_path / "run_stage"
+            stage_out = stage_job / "out"
+            stage_out.mkdir(parents=True)
+            (stage_out / "Sample Video.mp4").write_bytes(b"mp4-content")
+
+            def fake_attempt(j, _sep, sdir, _ck, _op, _ol):
+                (sdir / "out").mkdir(parents=True, exist_ok=True)
+                (sdir / "out" / "Sample Video.mp4").write_bytes(b"mp4-content")
+                return JobStatus.COMPLETED, "", ""
+
+            with patch("yt_sniper.engine.get_job_staging_dir", return_value=stage_job):
+                with patch.object(engine, "_execute_download_attempt", side_effect=fake_attempt):
+                    status, _msg = engine.run_download(job, lambda _p: None, lambda _l: None)
+
+            self.assertEqual(status, JobStatus.COMPLETED)
+            self.assertTrue((dl_dir / "Sample Video.mp4").is_file())
+            self.assertTrue(existing_mkv.is_file())
+            self.assertEqual(existing_mkv.read_bytes(), b"existing-mkv-data")
+            self.assertEqual(Path(job.output_path), dl_dir / "Sample Video.mp4")
+            self.assertFalse(stage_job.exists())
+
+            # Live check against local yt-dlp.exe + ffmpeg.exe if present in project root
+            repo_root = Path(__file__).resolve().parent.parent
+            real_yt = repo_root / "yt-dlp.exe"
+            real_ff = repo_root / "ffmpeg.exe"
+            if real_yt.is_file() and real_ff.is_file():
+                import http.server
+                import subprocess
+                import threading
+
+                media_dir = tmp_path / "media"
+                media_dir.mkdir()
+                vwebm = media_dir / "v.webm"
+                awebm = media_dir / "a.webm"
+                subprocess.run(
+                    [str(real_ff), "-y", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=1", "-c:v", "libvpx-vp9", str(vwebm)],
+                    capture_output=True, check=True,
+                )
+                subprocess.run(
+                    [str(real_ff), "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "1", "-c:a", "libopus", str(awebm)],
+                    capture_output=True, check=True,
+                )
+
+                class _Handler(http.server.SimpleHTTPRequestHandler):
+                    def __init__(self, *a, **kw):
+                        super().__init__(*a, directory=str(media_dir), **kw)
+                    def log_message(self, *a):
+                        pass
+
+                srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+                port = srv.server_address[1]
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                try:
+                    info_path = media_dir / "info.json"
+                    info_path.write_text(json.dumps({
+                        "id": "livecompat",
+                        "title": "Sample Video",
+                        "formats": [
+                            {"format_id": "248", "url": f"http://127.0.0.1:{port}/v.webm", "ext": "webm", "vcodec": "vp9", "acodec": "none", "height": 1080, "protocol": "https"},
+                            {"format_id": "251", "url": f"http://127.0.0.1:{port}/a.webm", "ext": "webm", "vcodec": "none", "acodec": "opus", "abr": 128, "protocol": "https"},
+                        ],
+                    }), encoding="utf-8")
+
+                    real_stage = tmp_path / "real_stage"
+                    real_job = DownloadJob(
+                        job_id="real-compat-1",
+                        url=f"http://127.0.0.1:{port}/unused",
+                        title="Sample Video",
+                        # Request missing mp4 IDs 137/140 alongside real webm IDs 248/251 to verify fallback chain
+                        video_option=VideoFormatOption("1080p", 1080, 30, "248", "137"),
+                        selected_audios=[AudioTrackOption("English", "en", "Original", "251", "140")],
+                        keep_mkv=False,
+                    )
+                    cfg.yt_dlp_path = real_yt
+                    cfg.ffmpeg_path = real_ff
+                    cfg.ffprobe_path = repo_root / "ffprobe.exe"
+                    real_env = EnvironmentStatus(
+                        yt_dlp_ok=True, ffmpeg_ok=True, ffprobe_ok=(repo_root / "ffprobe.exe").is_file(),
+                        cookies_ok=False, cookies_path=tmp_path / "cookies.txt", base_dir=repo_root,
+                    )
+                    (dl_dir / "Sample Video.mp4").unlink(missing_ok=True)
+                    orig_build = engine.build_download_command
+
+                    def build_with_info_json(j, has_separate_audio=True, staging_dir=None, use_cookies=None):
+                        c = orig_build(j, has_separate_audio, staging_dir=staging_dir, use_cookies=use_cookies)
+                        c = c[:-1] + ["--load-info-json", str(info_path)]
+                        return c
+
+                    with patch.object(cfg, "check_environment", return_value=real_env):
+                        with patch("yt_sniper.engine.get_job_staging_dir", return_value=real_stage):
+                            with patch.object(engine, "build_download_command", side_effect=build_with_info_json):
+                                real_status, real_msg = engine.run_download(
+                                    real_job, lambda _p: None, lambda _l: None, has_separate_audio=True
+                                )
+                    self.assertEqual(real_status, JobStatus.COMPLETED, real_msg)
+                    self.assertTrue((dl_dir / "Sample Video.mp4").is_file())
+                    self.assertTrue(existing_mkv.is_file())
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+
+    def test_clear_menu_all_first_item_divider_localization_and_behavior(self) -> None:
+        locales_dir = get_locales_dir()
+        for code, _ in SUPPORTED_LANGUAGES:
+            data = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+            self.assertIn("queue.clear_menu.all", data)
+            self.assertTrue(data["queue.clear_menu.all"].strip())
+        self.assertEqual(
+            json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))["queue.clear_menu.all"],
+            "All",
+        )
+        self.assertEqual(
+            json.loads((locales_dir / "uk.json").read_text(encoding="utf-8"))["queue.clear_menu.all"],
+            "Усе",
+        )
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.set_language("en")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.queue_panel._toggle_clear_menu()
+                app.update()
+                popup = app.queue_panel._clear_popup
+                self.assertIsNotNone(popup)
+                self.assertIsNotNone(app.queue_panel._clear_opt_all)
+                self.assertIsNotNone(app.queue_panel._clear_sep_top)
+
+                # "All" at row 0, separator line at row 1, then Finished(2), Cancelled/Failed(3), Pending(4), sep(5), Logs(6)
+                self.assertEqual(int(app.queue_panel._clear_opt_all.grid_info()["row"]), 0)
+                self.assertEqual(int(app.queue_panel._clear_sep_top.grid_info()["row"]), 1)
+                self.assertEqual(int(app.queue_panel._clear_opt_finished.grid_info()["row"]), 2)
+                self.assertEqual(int(app.queue_panel._clear_opt_cancelled_failed.grid_info()["row"]), 3)
+                self.assertEqual(int(app.queue_panel._clear_opt_pending.grid_info()["row"]), 4)
+                self.assertEqual(int(app.queue_panel._clear_opt_logs.grid_info()["row"]), 6)
+                self.assertEqual(app.queue_panel._clear_opt_all.cget("text"), "All")
+
+                app._on_language_changed("uk")
+                app.update()
+                self.assertEqual(app.queue_panel._clear_opt_all.cget("text"), "Усе")
+
+                app._on_language_changed("de")
+                app.update()
+                self.assertEqual(app.queue_panel._clear_opt_all.cget("text"), "Alle")
+
+                app.queue_panel._close_clear_menu()
+
+                # Clearing All removes completed, cancelled, failed, and pending jobs while preserving active
+                j_act = DownloadJob("act-1", "https://youtu.be/00000000001", "Active", VideoFormatOption("1080p", 1080, 30, "137", "137"), status=JobStatus.DOWNLOADING)
+                j_q = DownloadJob("q-1", "https://youtu.be/00000000002", "Queued", VideoFormatOption("1080p", 1080, 30, "137", "137"), status=JobStatus.QUEUED)
+                j_done = DownloadJob("d-1", "https://youtu.be/00000000003", "Done", VideoFormatOption("1080p", 1080, 30, "137", "137"), status=JobStatus.COMPLETED)
+                j_fail = DownloadJob("f-1", "https://youtu.be/00000000004", "Fail", VideoFormatOption("1080p", 1080, 30, "137", "137"), status=JobStatus.FAILED)
+                j_canc = DownloadJob("c-1", "https://youtu.be/00000000005", "Canc", VideoFormatOption("1080p", 1080, 30, "137", "137"), status=JobStatus.CANCELLED)
+
+                with app.queue._lock:
+                    app.queue._jobs = {j.job_id: j for j in (j_act, j_q, j_done, j_fail, j_canc)}
+                    app.queue._active_id = "act-1"
+                for j in (j_act, j_q, j_done, j_fail, j_canc):
+                    app.queue_panel.update_job(j)
+                app.update()
+
+                app.queue_panel._clear_opt_all.invoke()
+                app.update()
+
+                self.assertEqual(set(app.queue_panel.rows.keys()), {"act-1"})
+                with app.queue._lock:
+                    self.assertEqual(set(app.queue._jobs.keys()), {"act-1"})
+                self.assertEqual(j_q.status, JobStatus.CANCELLED)
+            finally:
+                set_language(prev_lang)
+                app.on_close()
+
+    def test_trimmed_bottom_spacing_below_console_log(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.language = "en"
+            cfg.log_collapsed = False
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+                ry = app.winfo_rooty()
+                win_h = app.winfo_height()
+                qp = app.queue_panel
+                qp_bot = qp.winfo_rooty() + qp.winfo_height() - ry
+                log_bot = qp.log.winfo_rooty() + qp.log.winfo_height() - ry
+
+                self.assertLessEqual(qp_bot - log_bot, 14)
+                self.assertLessEqual(win_h - log_bot, 26)
+
+                # Stretching the window taller expands Console Log smoothly without dead gap below it
+                app._adjust_window_height(120)
+                app.update()
+                stretched_h = app.winfo_height()
+                stretched_qp_bot = qp.winfo_rooty() + qp.winfo_height() - app.winfo_rooty()
+                stretched_log_bot = qp.log.winfo_rooty() + qp.log.winfo_height() - app.winfo_rooty()
+                self.assertGreater(stretched_h, win_h)
+                self.assertLessEqual(stretched_qp_bot - stretched_log_bot, 14)
+
+                # Collapsing after stretch trims window snugly below the toggle button
+                app.queue_panel.toggle_log()
+                app.update()
+                col_h = app.winfo_height()
+                tog_bot = (
+                    qp.log_toggle_btn.winfo_rooty()
+                    + qp.log_toggle_btn.winfo_height()
+                    - app.winfo_rooty()
+                )
+                self.assertLessEqual(tog_bot, col_h)
+                self.assertLessEqual(col_h - tog_bot, 24)
+
+                app.queue_panel.toggle_log()
+                app.update()
+                reexp_h = app.winfo_height()
+                reexp_log_bot = qp.log.winfo_rooty() + qp.log.winfo_height() - app.winfo_rooty()
+                self.assertLessEqual(reexp_log_bot, reexp_h)
+                self.assertLessEqual(reexp_h - reexp_log_bot, 26)
+            finally:
+                app.on_close()
+
+    def test_action_button_disabled_and_greyed_for_matching_active_or_queued_config(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.set_language("uk")
+            app = YTSniperApp(cfg, start_hidden=True)
+            prev_lang = get_language()
+            try:
+                v1080 = VideoFormatOption("1080p", 1080, 30, "248", "137")
+                v720 = VideoFormatOption("720p", 720, 30, "247", "136")
+                v_aud = VideoFormatOption("Audio Only", None, None, None, None, is_audio_only=True)
+                a_en = AudioTrackOption("English", "en", "Original", "251", "140")
+                a_uk = AudioTrackOption("Ukrainian", "uk", "", "251-uk", "140-uk")
+                s_en = SubtitleTrackOption("English (en)", "en", False)
+                s_uk = SubtitleTrackOption("Ukrainian (uk)", "uk", False)
+                meta = VideoMetadata(
+                    url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    title="Duplicate Check Video",
+                    channel="Channel",
+                    duration_seconds=120,
+                    duration_text="2:00",
+                    thumbnail_url=None,
+                    video_options=[v1080, v720, v_aud],
+                    audio_options=[a_en, a_uk],
+                    has_separate_audio=True,
+                    subtitles=[s_en, s_uk],
+                )
+                tok = app.media_card.begin_loading(meta.url)
+                app.media_card.show_metadata(tok, meta)
+                app.update()
+
+                btn = app.media_card.add_btn
+                self.assertEqual(btn.cget("state"), "normal")
+                self.assertEqual(btn.cget("fg_color"), THEME["accent"])
+
+                # Place an identical active DOWNLOADING job into the queue manager
+                active_job = app.media_card.build_current_job()
+                self.assertIsNotNone(active_job)
+                assert active_job is not None
+                active_job.url = "https://youtu.be/dQw4w9WgXcQ"
+                active_job.status = JobStatus.DOWNLOADING
+                with app.queue._lock:
+                    app.queue._jobs = {active_job.job_id: active_job}
+                    app.queue._active_id = active_job.job_id
+                app._on_job_updated(active_job)
+                app.update()
+
+                # Matching active job -> button switches to Add to Queue, disabled & greyed out
+                self.assertEqual(btn.cget("text"), t("media.btn.add_queue"))
+                self.assertEqual(btn.cget("state"), "disabled")
+                self.assertEqual(btn.cget("fg_color"), THEME["secondary"])
+                self.assertEqual(btn.cget("hover_color"), THEME["secondary"])
+
+                # Direct _add() invocation must not enqueue a duplicate
+                with patch.object(app.queue, "enqueue") as mock_enq:
+                    app.media_card._add()
+                    mock_enq.assert_not_called()
+
+                # 1) Changing video quality re-enables accent button; reverting disables & greys it
+                app.media_card.video_menu.set("720p")
+                app.media_card._on_video_changed("720p")
+                self.assertEqual(btn.cget("state"), "normal")
+                self.assertEqual(btn.cget("fg_color"), THEME["accent"])
+                app.media_card.video_menu.set("1080p")
+                app.media_card._on_video_changed("1080p")
+                self.assertEqual(btn.cget("state"), "disabled")
+                self.assertEqual(btn.cget("fg_color"), THEME["secondary"])
+
+                # 2) Changing audio tracks re-enables button; unchecking restores disabled greyed state
+                app.media_card.audio_picker._vars[1].set(True)
+                app.media_card.audio_picker._on_check(1)
+                self.assertEqual(btn.cget("state"), "normal")
+                self.assertEqual(btn.cget("fg_color"), THEME["accent"])
+                app.media_card.audio_picker._vars[1].set(False)
+                app.media_card.audio_picker._on_check(1)
+                self.assertEqual(btn.cget("state"), "disabled")
+                self.assertEqual(btn.cget("fg_color"), THEME["secondary"])
+
+                # 3) Changing subtitles re-enables button; unchecking restores disabled greyed state
+                app.media_card.sub_picker._vars[0].set(True)
+                app.media_card.sub_picker._on_check(0)
+                self.assertEqual(btn.cget("state"), "normal")
+                self.assertEqual(btn.cget("fg_color"), THEME["accent"])
+                app.media_card.sub_picker._vars[0].set(False)
+                app.media_card.sub_picker._on_check(0)
+                self.assertEqual(btn.cget("state"), "disabled")
+                self.assertEqual(btn.cget("fg_color"), THEME["secondary"])
+
+                # 4) Toggling compatibility mode re-enables button; toggling back disables & greys it
+                app.media_card.mkv_switch.select()
+                app.update()
+                self.assertEqual(btn.cget("state"), "normal")
+                self.assertEqual(btn.cget("fg_color"), THEME["accent"])
+                app.media_card.mkv_switch.deselect()
+                app.update()
+                self.assertEqual(btn.cget("state"), "disabled")
+                self.assertEqual(btn.cget("fg_color"), THEME["secondary"])
+
+                # 5) Toggling Remove embedded ads re-enables button; toggling back disables & greys it
+                app.media_card.sponsorblock_switch.select()
+                app.update()
+                self.assertEqual(btn.cget("state"), "normal")
+                self.assertEqual(btn.cget("fg_color"), THEME["accent"])
+                app.media_card.sponsorblock_switch.deselect()
+                app.update()
+                self.assertEqual(btn.cget("state"), "disabled")
+                self.assertEqual(btn.cget("fg_color"), THEME["secondary"])
+
+                # Transitioning active job to MERGING keeps it disabled; COMPLETED re-enables it
+                active_job.status = JobStatus.MERGING
+                app._on_job_updated(active_job)
+                self.assertEqual(btn.cget("state"), "disabled")
+                self.assertEqual(btn.cget("fg_color"), THEME["secondary"])
+
+                active_job.status = JobStatus.COMPLETED
+                with app.queue._lock:
+                    app.queue._active_id = None
+                app._on_job_updated(active_job)
+                app.update()
+                self.assertEqual(btn.cget("state"), "normal")
+                self.assertEqual(btn.cget("fg_color"), THEME["accent"])
+
+                # Matching QUEUED job disables & greys it out; clearing pending re-enables it
+                queued_job = app.media_card.build_current_job()
+                assert queued_job is not None
+                queued_job.status = JobStatus.QUEUED
+                with app.queue._lock:
+                    app.queue._jobs[queued_job.job_id] = queued_job
+                app._on_job_updated(queued_job)
+                app.update()
+                self.assertEqual(btn.cget("state"), "disabled")
+                self.assertEqual(btn.cget("fg_color"), THEME["secondary"])
+
+                app.queue_panel._clear_pending()
+                app.update()
+                self.assertEqual(btn.cget("state"), "normal")
+                self.assertEqual(btn.cget("fg_color"), THEME["accent"])
+
+                # Failed job allows retry; retrying re-disables & greys button while queued
+                failed_job = app.media_card.build_current_job()
+                assert failed_job is not None
+                failed_job.status = JobStatus.FAILED
+                with app.queue._lock:
+                    app.queue._jobs[failed_job.job_id] = failed_job
+                app._sync_queue_mode()
+                self.assertEqual(btn.cget("state"), "normal")
+                with patch("yt_sniper.ui.app.check_disk_space", return_value=(True, None)):
+                    with patch.object(app.queue._queue, "put"):
+                        app.retry_job(failed_job.job_id)
+                app.update()
+                self.assertEqual(btn.cget("state"), "disabled")
+                self.assertEqual(btn.cget("fg_color"), THEME["secondary"])
+
+                # Clearing all queue items re-enables action button
+                app.queue_panel._clear_all()
+                app.update()
+                self.assertEqual(btn.cget("state"), "normal")
+                self.assertEqual(btn.cget("fg_color"), THEME["accent"])
+            finally:
+                set_language(prev_lang)
+                app.on_close()
 
 
 if __name__ == "__main__":

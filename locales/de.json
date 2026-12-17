@@ -240,5 +240,6 @@
   "lang.uk": "Ukrainisch",
   "lang.ur": "Urdu",
   "lang.vi": "Vietnamesisch",
-  "lang.zh": "Chinesisch"
+  "lang.zh": "Chinesisch",
+  "url.invalid_input": "Gültige http(s)-URL eingeben"
 }

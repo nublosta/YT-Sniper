@@ -6,7 +6,7 @@ from typing import Callable
 
 import customtkinter as ctk
 
-from ..clipboard import ClipboardWatcher, extract_urls, get_clipboard_text
+from ..clipboard import ClipboardWatcher, get_clipboard_text, parse_valid_url_input
 from ..config import THEME
 from ..i18n import t
 
@@ -24,6 +24,8 @@ class UrlBar(ctk.CTkFrame):
         self.on_add_batch = on_add_batch
         self._queue_mode: bool = False
         self._is_fetching: bool = False
+        self._validation_error_key: str = ""
+        self._validation_after_id: str | None = None
         self.watcher = ClipboardWatcher(self, self._on_clipboard_url)
 
         self.columnconfigure(0, weight=1)
@@ -51,7 +53,11 @@ class UrlBar(ctk.CTkFrame):
 
         self.auto_switch = ctk.CTkSwitch(self, text=t("url.auto_clipboard"),
                                          progress_color=THEME["accent"], command=self._toggle_auto)
-        self.auto_switch.grid(row=1, column=0, columnspan=3, padx=16, pady=(0, 12), sticky="w")
+        self.auto_switch.grid(row=1, column=0, padx=16, pady=(0, 12), sticky="w")
+        self.validation_lbl = ctk.CTkLabel(
+            self, text="", text_color=THEME["error"], font=ctk.CTkFont(size=12), anchor="e"
+        )
+        self.validation_lbl.grid(row=1, column=1, columnspan=2, padx=(8, 16), pady=(0, 12), sticky="e")
 
     def _refresh_action_labels(self) -> None:
         if self._queue_mode:
@@ -88,6 +94,8 @@ class UrlBar(ctk.CTkFrame):
         else:
             self.entry._placeholder_text = new_ph
 
+        if self._validation_error_key:
+            self.validation_lbl.configure(text=t(self._validation_error_key))
         self._rebuild_context_menu()
 
     def _build_context_menu(self) -> tk.Menu:
@@ -117,16 +125,47 @@ class UrlBar(ctk.CTkFrame):
             self._context_menu.grab_release()
         return "break"
 
+    def _show_validation_error(self, key: str = "url.invalid_input") -> None:
+        if self._validation_after_id is not None:
+            try:
+                self.after_cancel(self._validation_after_id)
+            except Exception:
+                pass
+            self._validation_after_id = None
+        self._validation_error_key = key
+        try:
+            self.validation_lbl.configure(text=t(key))
+            self.entry.configure(border_color=THEME["error"])
+            self._validation_after_id = self.after(3500, self._clear_validation_error)
+        except Exception:
+            pass
+
+    def _clear_validation_error(self) -> None:
+        if self._validation_after_id is not None:
+            try:
+                self.after_cancel(self._validation_after_id)
+            except Exception:
+                pass
+            self._validation_after_id = None
+        self._validation_error_key = ""
+        try:
+            if self.winfo_exists():
+                self.validation_lbl.configure(text="")
+                self.entry.configure(border_color=THEME["border"])
+        except Exception:
+            pass
+
     def _on_entry_key_press(self, event) -> None:
-        if not getattr(self.entry, "_placeholder_text_active", False):
-            return
         ch = getattr(event, "char", "") or ""
-        if (ch and (ch.isprintable() or ch in ("\x08", "\x7f"))):
-            if hasattr(self.entry, "_deactivate_placeholder"):
-                try:
-                    self.entry._deactivate_placeholder()
-                except Exception:
-                    pass
+        if ch and (ch.isprintable() or ch in ("\x08", "\x7f")):
+            if self._validation_error_key:
+                self._clear_validation_error()
+            if getattr(self.entry, "_placeholder_text_active", False):
+                if hasattr(self.entry, "_deactivate_placeholder"):
+                    try:
+                        self.entry._deactivate_placeholder()
+                    except Exception:
+                        pass
 
     def _on_entry_ctrl_key(self, event) -> str | None:
         code = getattr(event, "keycode", None)
@@ -144,9 +183,15 @@ class UrlBar(ctk.CTkFrame):
         return self._paste_into_entry()
 
     def _paste_into_entry(self) -> str:
-        clip = re.sub(r"[\r\n]+", " ", get_clipboard_text(self)).strip()
-        if not clip:
+        raw = get_clipboard_text(self)
+        if not raw.strip():
             return "break"
+        urls = parse_valid_url_input(raw)
+        if not urls:
+            self._show_validation_error()
+            return "break"
+        self._clear_validation_error()
+        clip = " ".join(urls)
         self.entry.focus_set()
         if hasattr(self.entry, "_deactivate_placeholder"):
             self.entry._deactivate_placeholder()
@@ -249,45 +294,57 @@ class UrlBar(ctk.CTkFrame):
         text = self.entry.get().strip()
         if not text:
             return
-        urls = extract_urls(text)
+        urls = parse_valid_url_input(text)
+        if not urls:
+            self.clear()
+            self._show_validation_error()
+            return
+        self._clear_validation_error()
         if len(urls) >= 2 and self.on_add_batch is not None:
             self.on_add_batch(urls)
-        elif len(urls) == 1:
-            self.on_fetch(urls[0])
         else:
-            self.on_fetch(text)
+            if urls[0] != text:
+                self._set_text(urls[0])
+            self.on_fetch(urls[0])
 
     def paste_and_fetch(self) -> None:
         if self._is_fetching:
             return
-        clip = re.sub(r"[\r\n]+", " ", get_clipboard_text(self)).strip()
-        if clip:
-            urls = extract_urls(clip)
+        raw = get_clipboard_text(self)
+        if raw.strip():
+            urls = parse_valid_url_input(raw)
+            if not urls:
+                self._show_validation_error()
+                return
+            self._clear_validation_error()
             if len(urls) >= 2 and self.on_add_batch is not None:
                 self._set_text(" ".join(urls))
                 self.on_add_batch(urls)
                 return
-            if len(urls) == 1:
-                self._set_text(urls[0])
-                self.on_fetch(urls[0])
-                return
-            self._set_text(clip)
+            self._set_text(urls[0])
+            self.on_fetch(urls[0])
+            return
         self.fetch()
 
     def add_to_queue(self) -> None:
         text = self.entry.get().strip()
         if not text:
-            clip = re.sub(r"[\r\n]+", " ", get_clipboard_text(self)).strip()
-            clip_urls = extract_urls(clip)
-            if clip_urls:
-                text = " ".join(clip_urls)
-                self._set_text(text)
-            elif clip:
-                text = clip
-                self._set_text(text)
-        if not text:
-            return
-        urls = extract_urls(text) or [text]
+            raw = get_clipboard_text(self)
+            if not raw.strip():
+                return
+            urls = parse_valid_url_input(raw)
+            if not urls:
+                self._show_validation_error()
+                return
+            self._clear_validation_error()
+            self._set_text(" ".join(urls))
+        else:
+            urls = parse_valid_url_input(text)
+            if not urls:
+                self.clear()
+                self._show_validation_error()
+                return
+            self._clear_validation_error()
         if self.on_add_batch is not None:
             self.on_add_batch(urls)
 
@@ -304,4 +361,5 @@ class UrlBar(ctk.CTkFrame):
         self.on_fetch(url)
 
     def shutdown(self) -> None:
+        self._clear_validation_error()
         self.watcher.stop()

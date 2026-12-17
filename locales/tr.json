@@ -240,5 +240,6 @@
   "lang.uk": "Ukraynaca",
   "lang.ur": "Urduca",
   "lang.vi": "Vietnamca",
-  "lang.zh": "Çince"
+  "lang.zh": "Çince",
+  "url.invalid_input": "Geçerli bir http(s) URL girin"
 }

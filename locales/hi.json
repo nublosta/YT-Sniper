@@ -240,5 +240,6 @@
   "lang.uk": "यूक्रेनी",
   "lang.ur": "उर्दू",
   "lang.vi": "वियतनामी",
-  "lang.zh": "चीनी"
+  "lang.zh": "चीनी",
+  "url.invalid_input": "मान्य http(s) URL दर्ज करें"
 }

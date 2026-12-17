@@ -8,7 +8,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from yt_sniper.clipboard import extract_url, extract_urls, short_url_title
+from yt_sniper.clipboard import (
+    extract_url,
+    extract_urls,
+    is_valid_http_url,
+    is_valid_youtube_url,
+    normalize_youtube_url,
+    parse_valid_url_input,
+    short_url_title,
+)
 from yt_sniper.config import AppConfig, get_downloads_dir, get_locales_dir
 from yt_sniper.engine import (
     YTDLPEngine,
@@ -2072,6 +2080,150 @@ class LocalizationAndUITests(unittest.TestCase):
             self.assertEqual(nl_en[0].label, "Dutch — 129 kbps")
         finally:
             set_language(prev_lang)
+
+    def test_url_bar_blocks_non_url_pastes_and_submits(self) -> None:
+        # 1. Helper-level YouTube normalization & validation checks
+        valid_pairs = [
+            ("https://youtu.be/dQw4w9WgXcQ", "https://youtu.be/dQw4w9WgXcQ"),
+            ("youtu.be/G7ECpIyXC2Y?si=OGdO79tR4z1NGWyY", "https://youtu.be/G7ECpIyXC2Y?si=OGdO79tR4z1NGWyY"),
+            ("https://m.youtube.com/watch?v=G7ECpIyXC2Y", "https://m.youtube.com/watch?v=G7ECpIyXC2Y"),
+            ("m.youtube.com/watch?v=G7ECpIyXC2Y", "https://m.youtube.com/watch?v=G7ECpIyXC2Y"),
+            ("www.youtube.com/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            ("youtube.com/shorts/abcdefghijk", "https://youtube.com/shorts/abcdefghijk"),
+            ("youtube.com/live/dQw4w9WgXcQ", "https://youtube.com/live/dQw4w9WgXcQ"),
+            ("https://www.youtube.com/playlist?list=PL1234567890", "https://www.youtube.com/playlist?list=PL1234567890"),
+            ("youtube.com/playlist?list=PL1234567890", "https://youtube.com/playlist?list=PL1234567890"),
+            ("music.youtube.com/watch?v=dQw4w9WgXcQ", "https://music.youtube.com/watch?v=dQw4w9WgXcQ"),
+        ]
+        for raw_u, expected_u in valid_pairs:
+            self.assertTrue(is_valid_youtube_url(raw_u), f"Expected valid YouTube URL: {raw_u!r}")
+            self.assertEqual(normalize_youtube_url(raw_u), expected_u)
+            self.assertEqual(parse_valid_url_input(f"  {raw_u}  "), [expected_u])
+
+        self.assertEqual(
+            parse_valid_url_input("youtu.be/G7ECpIyXC2Y?si=OGdO79tR4z1NGWyY\nm.youtube.com/watch?v=dQw4w9WgXcQ"),
+            [
+                "https://youtu.be/G7ECpIyXC2Y?si=OGdO79tR4z1NGWyY",
+                "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+            ],
+        )
+        self.assertEqual(
+            extract_urls("youtu.be/G7ECpIyXC2Y?si=OGdO79tR4z1NGWyY m.youtube.com/watch?v=dQw4w9WgXcQ"),
+            [
+                "https://youtu.be/G7ECpIyXC2Y?si=OGdO79tR4z1NGWyY",
+                "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+            ],
+        )
+
+        invalid_samples = [
+            "",
+            "just some random text",
+            "hello world",
+            "https://vimeo.com/123456789",
+            "https://google.com",
+            "https://youtube.com",
+            "youtube.com/",
+            "youtu.be/",
+            "ftp://youtube.com/watch?v=dQw4w9WgXcQ",
+            "javascript:alert(1)",
+            "https://youtu.be/dQw4w9WgXcQ some extra prose",
+            "Line 1: Traceback (most recent call last):\nLine 2: File \"app.py\"\nhttps://youtu.be/dQw4w9WgXcQ",
+        ]
+        for sample in invalid_samples:
+            self.assertFalse(is_valid_youtube_url(sample), f"Expected invalid YouTube URL: {sample!r}")
+            self.assertIsNone(normalize_youtube_url(sample))
+            self.assertEqual(parse_valid_url_input(sample), [], f"Expected empty parse for: {sample!r}")
+
+        # 2. UI-level validation & schemeless normalization inside UrlBar
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.set_language("en")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                with patch.object(app.url_bar, "on_fetch") as mock_fetch, patch.object(
+                    app.url_bar, "on_add_batch"
+                ) as mock_batch:
+                    # Multi-line log paste is blocked cleanly without inserting into entry
+                    multiline_log = "2026-12-17 ERROR failed\nTraceback line 2\nDetails here"
+                    with patch("yt_sniper.ui.url_bar.get_clipboard_text", return_value=multiline_log):
+                        res = app.url_bar._paste_into_entry()
+                    app.update()
+                    self.assertEqual(res, "break")
+                    self.assertEqual(app.url_bar.entry.get(), "")
+                    self.assertTrue(app.url_bar.entry._placeholder_text_active)
+                    self.assertEqual(app.url_bar.validation_lbl.cget("text"), t("url.invalid_input"))
+                    mock_fetch.assert_not_called()
+                    mock_batch.assert_not_called()
+
+                    # Live language switch updates displayed validation error
+                    app._on_language_changed("uk")
+                    app.update()
+                    self.assertEqual(app.url_bar.validation_lbl.cget("text"), "Введіть коректний http(s) URL")
+                    app._on_language_changed("en")
+                    app.update()
+                    self.assertEqual(app.url_bar.validation_lbl.cget("text"), "Enter a valid http(s) URL")
+
+                    # Non-YouTube URL & prose are blocked without changing entry or fetching
+                    for bad_clip in ("https://vimeo.com/123456789", "hello world not a link"):
+                        with patch("yt_sniper.ui.url_bar.get_clipboard_text", return_value=bad_clip):
+                            app.url_bar.paste_and_fetch()
+                        app.update()
+                        self.assertEqual(app.url_bar.entry.get(), "")
+                        self.assertEqual(app.url_bar.validation_lbl.cget("text"), t("url.invalid_input"))
+                        mock_fetch.assert_not_called()
+                        mock_batch.assert_not_called()
+
+                    # Submitting manually typed non-URL text clears entry & blocks fetch
+                    app.url_bar._set_text("not a valid url")
+                    app.url_bar.fetch()
+                    app.update()
+                    self.assertEqual(app.url_bar.entry.get(), "")
+                    self.assertTrue(app.url_bar.entry._placeholder_text_active)
+                    self.assertEqual(app.url_bar.validation_lbl.cget("text"), t("url.invalid_input"))
+                    mock_fetch.assert_not_called()
+                    mock_batch.assert_not_called()
+
+                    # Schemeless youtu.be paste normalizes to https:// and fetches cleanly
+                    with patch(
+                        "yt_sniper.ui.url_bar.get_clipboard_text",
+                        return_value="youtu.be/G7ECpIyXC2Y?si=OGdO79tR4z1NGWyY",
+                    ):
+                        app.url_bar._paste_into_entry()
+                    app.update()
+                    self.assertEqual(
+                        app.url_bar.entry.get(),
+                        "https://youtu.be/G7ECpIyXC2Y?si=OGdO79tR4z1NGWyY",
+                    )
+                    self.assertEqual(app.url_bar.validation_lbl.cget("text"), "")
+                    app.url_bar.fetch()
+                    mock_fetch.assert_called_once_with("https://youtu.be/G7ECpIyXC2Y?si=OGdO79tR4z1NGWyY")
+
+                    # Typing schemeless m.youtube.com & calling fetch() normalizes entry + triggers fetch
+                    mock_fetch.reset_mock()
+                    app.url_bar._set_text("m.youtube.com/watch?v=G7ECpIyXC2Y")
+                    app.url_bar.fetch()
+                    app.update()
+                    self.assertEqual(app.url_bar.entry.get(), "https://m.youtube.com/watch?v=G7ECpIyXC2Y")
+                    mock_fetch.assert_called_once_with("https://m.youtube.com/watch?v=G7ECpIyXC2Y")
+
+                    # Standard https://m.youtube.com and batch paste work
+                    mock_fetch.reset_mock()
+                    app.url_bar._set_text("https://m.youtube.com/watch?v=dQw4w9WgXcQ")
+                    app.url_bar.fetch()
+                    mock_fetch.assert_called_once_with("https://m.youtube.com/watch?v=dQw4w9WgXcQ")
+
+                    batch_clip = "youtu.be/G7ECpIyXC2Y?si=OGdO79tR4z1NGWyY\nhttps://m.youtube.com/watch?v=aqz-KE-bpKQ"
+                    with patch("yt_sniper.ui.url_bar.get_clipboard_text", return_value=batch_clip):
+                        app.url_bar.paste_and_fetch()
+                    mock_batch.assert_called_once_with([
+                        "https://youtu.be/G7ECpIyXC2Y?si=OGdO79tR4z1NGWyY",
+                        "https://m.youtube.com/watch?v=aqz-KE-bpKQ",
+                    ])
+            finally:
+                set_language(prev_lang)
+                app.on_close()
 
 
 if __name__ == "__main__":

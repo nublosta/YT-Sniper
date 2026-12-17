@@ -240,5 +240,6 @@
   "lang.uk": "Ukraina",
   "lang.ur": "Urdu",
   "lang.vi": "Vietnam",
-  "lang.zh": "Mandarin"
+  "lang.zh": "Mandarin",
+  "url.invalid_input": "Masukkan URL http(s) yang valid"
 }

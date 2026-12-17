@@ -246,5 +246,10 @@
   "url.invalid_input": "Gültige http(s)-URL eingeben",
   "queue.btn.cancel_all": "Alle abbrechen",
   "top.btn.console": "Protokoll",
-  "console.window.title": "YT-Sniper — Protokoll"
+  "console.window.title": "YT-Sniper — Protokoll",
+  "dialog.exit.title": "YT-Sniper beenden?",
+  "dialog.exit.header": "Downloads laufen",
+  "dialog.exit.message": "Ein oder mehrere Downloads sind derzeit aktiv. Wenn du YT-Sniper jetzt schließt, werden sie abgebrochen und unvollständige Dateien entfernt. Möchtest du wirklich beenden?",
+  "dialog.exit.btn_confirm": "Beenden & abbrechen",
+  "dialog.exit.btn_stay": "Weiter herunterladen"
 }

@@ -246,5 +246,10 @@
   "url.invalid_input": "Введіть коректний http(s) URL",
   "queue.btn.cancel_all": "Скасувати всі",
   "top.btn.console": "Журнал",
-  "console.window.title": "YT-Sniper — Журнал"
+  "console.window.title": "YT-Sniper — Журнал",
+  "dialog.exit.title": "Закрити YT-Sniper?",
+  "dialog.exit.header": "Тривають завантаження",
+  "dialog.exit.message": "Зараз виконується одне або кілька завантажень. Закриття YT-Sniper скасує їх і видалить незавершені файли. Ви впевнені, що хочете вийти?",
+  "dialog.exit.btn_confirm": "Вийти й скасувати",
+  "dialog.exit.btn_stay": "Продовжити завантаження"
 }

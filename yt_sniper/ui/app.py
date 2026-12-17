@@ -32,7 +32,7 @@ from ..models import (
 )
 from ..queue_manager import DownloadQueueManager
 from .console_window import ConsoleLogWindow
-from .dialogs import AuthRequiredDialog, DependencyGuideDialog, ErrorDialog, ToolsAndCookiesDialog
+from .dialogs import AuthRequiredDialog, ConfirmExitDialog, DependencyGuideDialog, ErrorDialog, ToolsAndCookiesDialog
 from .media_card import MediaCard
 from .queue_panel import QueuePanel
 from .top_bar import TopBar
@@ -801,7 +801,20 @@ class YTSniperApp(ctk.CTk):
             )
             ErrorDialog(self, translated).show()
 
-    def on_close(self) -> None:
+    def _confirm_exit_with_active_downloads(self) -> bool:
+        return ConfirmExitDialog(self).show() == "exit"
+
+    def on_close(self, force: bool = False) -> None:
+        if self._closing or getattr(self, "_confirming_exit", False):
+            return
+        if not force and self.queue.has_active_or_pending():
+            self._confirming_exit = True
+            try:
+                should_exit = self._confirm_exit_with_active_downloads()
+            finally:
+                self._confirming_exit = False
+            if not should_exit:
+                return
         self._closing = True
         if self._reveal_after_id is not None:
             try:

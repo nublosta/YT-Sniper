@@ -301,9 +301,18 @@ class QueuePanel(ctk.CTkFrame):
         self.bar.grid(row=2, column=0, padx=12, pady=(6, 4), sticky="ew")
         self.stats = ctk.CTkLabel(self._active_frame, text="", anchor="w", text_color=THEME["text_muted"])
         self.stats.grid(row=3, column=0, padx=12, pady=(0, 8), sticky="ew")
-        self.cancel_btn = ctk.CTkButton(self._active_frame, text=t("queue.btn.cancel"), width=96, height=32,
-                                        state="disabled", fg_color=THEME["error"], hover_color="#B91C1C",
-                                        command=self._cancel_active)
+        self.cancel_btn = ctk.CTkButton(
+            self._active_frame,
+            text=t("queue.btn.cancel"),
+            width=96,
+            height=32,
+            state="disabled",
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary"],
+            text_color="#FFFFFF",
+            text_color_disabled=THEME["text_muted"],
+            command=self._cancel_active,
+        )
         self.cancel_btn.grid(row=0, column=1, rowspan=4, padx=12)
 
         self.list = ctk.CTkScrollableFrame(self, fg_color="transparent", height=QUEUE_LIST_HEIGHT)
@@ -360,6 +369,24 @@ class QueuePanel(ctk.CTkFrame):
             )
         else:
             self.cancel_all_btn.configure(
+                state="disabled",
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary"],
+                text_color="#FFFFFF",
+                text_color_disabled=THEME["text_muted"],
+            )
+
+    def _set_cancel_active_enabled(self, enabled: bool) -> None:
+        if enabled:
+            self.cancel_btn.configure(
+                state="normal",
+                fg_color=THEME["error"],
+                hover_color="#B91C1C",
+                text_color="#FFFFFF",
+                text_color_disabled=THEME["text_muted"],
+            )
+        else:
+            self.cancel_btn.configure(
                 state="disabled",
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary"],
@@ -674,7 +701,7 @@ class QueuePanel(ctk.CTkFrame):
             self.active_sub.configure(text="")
             self.stats.configure(text="")
             self.bar.set(0)
-            self.cancel_btn.configure(state="disabled")
+            self._set_cancel_active_enabled(False)
         self._layout_queue_rows()
         return cleared
 
@@ -738,10 +765,10 @@ class QueuePanel(ctk.CTkFrame):
                     parts.append(f"• {t('queue.starting_stream')}")
                 text = " ".join(parts)
             self.stats.configure(text=text)
-            self.cancel_btn.configure(state="normal")
+            self._set_cancel_active_enabled(True)
         elif self._active_id is None:
             self._active_frame.configure(border_color=THEME["border"])
-            self.cancel_btn.configure(state="disabled")
+            self._set_cancel_active_enabled(False)
             self.bar.set(1.0 if job.status == JobStatus.COMPLETED else 0)
             self.active_title.configure(text=f"{_status_label(job.status)}: {job.title}")
             self.active_sub.configure(text=_resolve_job_detail(job))

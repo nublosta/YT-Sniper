@@ -246,5 +246,10 @@
   "url.invalid_input": "Enter a valid http(s) URL",
   "queue.btn.cancel_all": "Cancel All",
   "top.btn.console": "Log",
-  "console.window.title": "YT-Sniper — Log"
+  "console.window.title": "YT-Sniper — Log",
+  "dialog.exit.title": "Exit YT-Sniper?",
+  "dialog.exit.header": "Downloads in Progress",
+  "dialog.exit.message": "One or more downloads are currently active. Closing YT-Sniper now will cancel them and remove incomplete files. Are you sure you want to exit?",
+  "dialog.exit.btn_confirm": "Exit & Cancel Downloads",
+  "dialog.exit.btn_stay": "Keep Downloading"
 }

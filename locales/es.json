@@ -246,5 +246,10 @@
   "url.invalid_input": "Introduce una URL http(s) válida",
   "queue.btn.cancel_all": "Cancelar todo",
   "top.btn.console": "Registro",
-  "console.window.title": "YT-Sniper — Registro"
+  "console.window.title": "YT-Sniper — Registro",
+  "dialog.exit.title": "¿Salir de YT-Sniper?",
+  "dialog.exit.header": "Descargas en curso",
+  "dialog.exit.message": "Hay una o más descargas activas en este momento. Si cierras YT-Sniper ahora, se cancelarán y se eliminarán los archivos incompletos. ¿Seguro que quieres salir?",
+  "dialog.exit.btn_confirm": "Salir y cancelar",
+  "dialog.exit.btn_stay": "Seguir descargando"
 }

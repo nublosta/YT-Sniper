@@ -93,7 +93,7 @@ class DownloadQueueManager:
         with self._lock:
             if self._active_id is not None:
                 return True
-            return any(j.status == JobStatus.QUEUED for j in self._jobs.values())
+            return any(j.status in ACTIVE_OR_QUEUED_STATUSES for j in self._jobs.values())
 
     def has_matching_active_or_queued(self, job: DownloadJob) -> bool:
         """Return True if an active or queued job has the exact same configuration."""
@@ -251,7 +251,16 @@ class DownloadQueueManager:
     def shutdown(self) -> None:
         self._stopping = True
         self.engine.cancel_active_download()
+        with self._lock:
+            for job in self._jobs.values():
+                if job.status in ACTIVE_OR_QUEUED_STATUSES:
+                    job.status = JobStatus.CANCELLED
+                    job.error_key = "err.cancelled_by_user"
+                    job.error_kwargs = {}
+            self._active_id = None
         self._queue.put(None)
+        if self._worker.is_alive() and threading.current_thread() is not self._worker:
+            self._worker.join(timeout=2.0)
 
     def _run(self) -> None:
         while True:

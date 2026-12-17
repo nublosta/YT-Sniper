@@ -44,10 +44,12 @@ class UrlBar(ctk.CTkFrame):
 
         self.fetch_btn = ctk.CTkButton(self, text=t("url.btn.fetch"), width=122, height=38,
                                        fg_color=THEME["secondary"], hover_color=THEME["secondary_hover"],
+                                       text_color="#FFFFFF", text_color_disabled=THEME["text_muted"],
                                        command=self.fetch)
         self.fetch_btn.grid(row=0, column=1, padx=4, pady=(14, 6))
         self.paste_btn = ctk.CTkButton(self, text=t("url.btn.paste_fetch"), width=192, height=38,
                                        fg_color=THEME["accent"], hover_color=THEME["accent_hover"],
+                                       text_color="#FFFFFF", text_color_disabled=THEME["text_muted"],
                                        font=ctk.CTkFont(weight="bold"), command=self.paste_and_fetch)
         self.paste_btn.grid(row=0, column=2, padx=(4, 16), pady=(14, 6))
 
@@ -277,9 +279,32 @@ class UrlBar(ctk.CTkFrame):
 
     def set_busy(self, busy: bool) -> None:
         self._is_fetching = bool(busy)
-        state = "disabled" if self._is_fetching else "normal"
-        self.fetch_btn.configure(state=state)
-        self.paste_btn.configure(state=state)
+        if self._is_fetching:
+            self.fetch_btn.configure(
+                state="disabled",
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary"],
+                text_color_disabled=THEME["text_muted"],
+            )
+            self.paste_btn.configure(
+                state="disabled",
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary"],
+                text_color_disabled=THEME["text_muted"],
+            )
+        else:
+            self.fetch_btn.configure(
+                state="normal",
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color="#FFFFFF",
+            )
+            self.paste_btn.configure(
+                state="normal",
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                text_color="#FFFFFF",
+            )
 
     def mark_urls_seen(self, urls: list[str] | None = None) -> None:
         self.watcher.mark_seen(urls)

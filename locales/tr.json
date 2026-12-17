@@ -246,5 +246,10 @@
   "url.invalid_input": "Geçerli bir http(s) URL girin",
   "queue.btn.cancel_all": "Tümünü İptal Et",
   "top.btn.console": "Günlük",
-  "console.window.title": "YT-Sniper — Günlük"
+  "console.window.title": "YT-Sniper — Günlük",
+  "dialog.exit.title": "YT-Sniper'dan Çıkılsın mı?",
+  "dialog.exit.header": "İndirmeler Devam Ediyor",
+  "dialog.exit.message": "Şu anda bir veya daha fazla indirme etkin. YT-Sniper'ı şimdi kapatmak bu indirmeleri iptal eder ve tamamlanmamış dosyaları siler. Çıkmak istediğinize emin misiniz?",
+  "dialog.exit.btn_confirm": "Çık ve İptal Et",
+  "dialog.exit.btn_stay": "İndirmeye Devam Et"
 }

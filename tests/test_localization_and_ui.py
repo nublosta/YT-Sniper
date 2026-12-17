@@ -53,6 +53,7 @@ from yt_sniper.models import (
 from yt_sniper.ui.app import MIN_WIDTH, YTSniperApp
 from yt_sniper.ui.dialogs import (
     AuthRequiredDialog,
+    ConfirmExitDialog,
     DependencyGuideDialog,
     ErrorDialog,
     ToolsAndCookiesDialog,
@@ -680,6 +681,8 @@ class LocalizationAndUITests(unittest.TestCase):
                     self.assertTrue(app.url_bar.is_fetching)
                     self.assertEqual(app.url_bar.fetch_btn.cget("state"), "disabled")
                     self.assertEqual(app.url_bar.paste_btn.cget("state"), "disabled")
+                    self.assertEqual(app.url_bar.paste_btn.cget("fg_color"), THEME["secondary"])
+                    self.assertEqual(app.url_bar.paste_btn.cget("hover_color"), THEME["secondary"])
                     app.url_bar._set_text("https://youtu.be/dQw4w9WgXcQ")
                     app.url_bar.fetch()
                     app.url_bar._on_clipboard_url("https://youtu.be/aqz-KE-bpKQ")
@@ -692,6 +695,8 @@ class LocalizationAndUITests(unittest.TestCase):
                     app.url_bar.clear()
                     self.assertEqual(app.url_bar.fetch_btn.cget("state"), "normal")
                     self.assertEqual(app.url_bar.paste_btn.cget("state"), "normal")
+                    self.assertEqual(app.url_bar.paste_btn.cget("fg_color"), THEME["accent"])
+                    self.assertEqual(app.url_bar.paste_btn.cget("hover_color"), THEME["accent_hover"])
 
                 # Verify contextual Fetch -> Schedule switching and single-URL fetch preservation
                 app._on_language_changed("en")
@@ -2250,7 +2255,7 @@ class LocalizationAndUITests(unittest.TestCase):
                     ])
             finally:
                 set_language(prev_lang)
-                app.on_close()
+                app.on_close(force=True)
 
     def test_single_language_audio_shows_localized_name_and_fallback(self) -> None:
         single_en_info = {
@@ -2597,7 +2602,7 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertTrue(all(j.remove_sponsors for j in queued_jobs))
             finally:
                 set_language(prev_lang)
-                app.on_close()
+                app.on_close(force=True)
 
     def test_sponsorblock_progress_does_not_jump_to_99_early(self) -> None:
         class _FakeStdout:
@@ -2959,7 +2964,7 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertEqual(j_q.status, JobStatus.CANCELLED)
             finally:
                 set_language(prev_lang)
-                app.on_close()
+                app.on_close(force=True)
 
     def test_trimmed_bottom_spacing_below_console_log(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -3172,7 +3177,7 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertEqual(btn.cget("fg_color"), THEME["accent"])
             finally:
                 set_language(prev_lang)
-                app.on_close()
+                app.on_close(force=True)
 
     def test_cancel_all_button_placement_styling_localization_and_behavior(self) -> None:
         locales_dir = get_locales_dir()
@@ -3206,7 +3211,15 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertEqual(qp.cancel_all_btn.cget("state"), "disabled")
                 self.assertEqual(qp.cancel_all_btn.cget("fg_color"), THEME["secondary"])
                 self.assertEqual(qp.cancel_all_btn.cget("text"), "Cancel All")
+                self.assertEqual(qp.cancel_btn.cget("state"), "disabled")
+                self.assertEqual(qp.cancel_btn.cget("fg_color"), THEME["secondary"])
+                self.assertEqual(qp.cancel_btn.cget("hover_color"), THEME["secondary"])
+                self.assertEqual(qp.cancel_btn.cget("text_color_disabled"), THEME["text_muted"])
 
+                for code, _ in SUPPORTED_LANGUAGES:
+                    app._on_language_changed(code)
+                    app.update()
+                    self.assertLessEqual(qp.cancel_btn.winfo_reqwidth(), qp.cancel_btn.winfo_width())
                 app._on_language_changed("uk")
                 app.update()
                 self.assertEqual(qp.cancel_all_btn.cget("text"), "Скасувати всі")
@@ -3226,6 +3239,10 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertEqual(qp.cancel_all_btn.cget("state"), "normal")
                 self.assertEqual(qp.cancel_all_btn.cget("fg_color"), THEME["accent"])
                 self.assertEqual(qp.cancel_all_btn.cget("hover_color"), THEME["accent_hover"])
+                self.assertEqual(qp.cancel_btn.cget("state"), "normal")
+                self.assertEqual(qp.cancel_btn.cget("fg_color"), THEME["error"])
+                self.assertEqual(qp.cancel_btn.cget("hover_color"), "#B91C1C")
+                self.assertEqual(qp.cancel_btn.cget("text_color"), "#FFFFFF")
 
                 # Clicking Cancel All stops active & cancels all queued items cleanly
                 with patch.object(app.engine, "cancel_active_download", return_value=False) as mock_kill:
@@ -3239,9 +3256,12 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertFalse(app.queue.has_active_or_pending())
                 self.assertEqual(qp.cancel_all_btn.cget("state"), "disabled")
                 self.assertEqual(qp.cancel_all_btn.cget("fg_color"), THEME["secondary"])
+                self.assertEqual(qp.cancel_btn.cget("state"), "disabled")
+                self.assertEqual(qp.cancel_btn.cget("fg_color"), THEME["secondary"])
+                self.assertEqual(qp.cancel_btn.cget("hover_color"), THEME["secondary"])
             finally:
                 set_language(prev_lang)
-                app.on_close()
+                app.on_close(force=True)
 
     def test_standalone_console_window_header_button_streaming_reuse_and_cleanup(self) -> None:
         import time as _t
@@ -3381,6 +3401,211 @@ class LocalizationAndUITests(unittest.TestCase):
                 try:
                     if not app._closing:
                         app.on_close()
+                except Exception:
+                    pass
+
+    def test_close_confirmation_prompt_active_downloads_stay_and_confirm_exit(self) -> None:
+        locales_dir = get_locales_dir()
+        exit_keys = (
+            "dialog.exit.title",
+            "dialog.exit.header",
+            "dialog.exit.message",
+            "dialog.exit.btn_confirm",
+            "dialog.exit.btn_stay",
+        )
+        for code, _ in SUPPORTED_LANGUAGES:
+            data = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+            for key in exit_keys:
+                self.assertIn(key, data, f"Missing {key} in {code}.json")
+                self.assertTrue(str(data[key]).strip(), f"Empty {key} in {code}.json")
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+
+            # 1) Closing with no active downloads (idle or finished only) skips prompt and closes cleanly
+            cfg_idle = AppConfig(settings_path=tmp_path / "settings_idle.json")
+            cfg_idle.set_language("en")
+            app_idle = YTSniperApp(cfg_idle, start_hidden=True)
+            try:
+                app_idle.update()
+                done_job = DownloadJob(
+                    "idle-done",
+                    "https://youtu.be/00000000021",
+                    "Done",
+                    VideoFormatOption("1080p", 1080, 30, "137", "137"),
+                    status=JobStatus.COMPLETED,
+                )
+                with app_idle.queue._lock:
+                    app_idle.queue._jobs[done_job.job_id] = done_job
+                self.assertFalse(app_idle.queue.has_active_or_pending())
+
+                with patch("yt_sniper.ui.app.ConfirmExitDialog") as mock_dlg_cls:
+                    app_idle.on_close()
+                    mock_dlg_cls.assert_not_called()
+                self.assertTrue(app_idle._closing)
+                with self.assertRaises(tk.TclError):
+                    app_idle.winfo_exists()
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app_idle._closing:
+                        app_idle.on_close(force=True)
+                except Exception:
+                    pass
+
+            # 2) Dialog UI + active downloads: Stay leaves downloads untouched; Confirm cancels & closes cleanly
+            cfg = AppConfig(settings_path=tmp_path / "settings_active.json")
+            cfg.set_language("en")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+
+                # Verify dialog starts hidden (withdrawn + alpha=0.0), localization and button fit in EN and UK, plus stay/confirm actions
+                for code in ("en", "uk"):
+                    app._on_language_changed(code)
+                    dlg = ConfirmExitDialog(app)
+                    self.assertEqual(dlg.state(), "withdrawn")
+                    self.assertAlmostEqual(float(dlg.attributes("-alpha")), 0.0, places=2)
+                    dlg.update_idletasks()
+                    self.assertEqual(dlg.title(), t("dialog.exit.title"))
+                    self.assertEqual(dlg.header_lbl.cget("text"), t("dialog.exit.header"))
+                    self.assertEqual(dlg.message_lbl.cget("text"), t("dialog.exit.message"))
+                    self.assertEqual(dlg.exit_btn.cget("text"), t("dialog.exit.btn_confirm"))
+                    self.assertEqual(dlg.stay_btn.cget("text"), t("dialog.exit.btn_stay"))
+                    self.assertLessEqual(
+                        dlg.exit_btn.winfo_reqwidth() + dlg.stay_btn.winfo_reqwidth() + 8,
+                        dlg._modal_w - 64,
+                    )
+                    if code == "en":
+                        dlg.stay_btn.invoke()
+                        self.assertEqual(dlg.result, "cancel")
+                    else:
+                        dlg.exit_btn.invoke()
+                        self.assertEqual(dlg.result, "exit")
+                    self.assertFalse(bool(dlg.winfo_exists()))
+
+                # Build-then-reveal anti-white-flash lifecycle & rapid close timer cleanup
+                import time as _t
+
+                def _offscreen_exit_modal(modal) -> None:
+                    modal.geometry(f"{modal._modal_w}x{modal._modal_h}+-32000+-32000")
+
+                app._start_hidden = False
+                try:
+                    with patch.object(
+                        ConfirmExitDialog,
+                        "_center_over_master",
+                        autospec=True,
+                        side_effect=_offscreen_exit_modal,
+                    ):
+                        dlg_rev = ConfirmExitDialog(app)
+                        pre_reveal = {}
+
+                        def _drive_modal_wait(_w) -> None:
+                            pre_reveal["state"] = dlg_rev.state()
+                            pre_reveal["alpha"] = float(dlg_rev.attributes("-alpha"))
+                            pre_reveal["timer"] = dlg_rev._reveal_after_id
+                            deadline = _t.monotonic() + 0.5
+                            while _t.monotonic() < deadline and dlg_rev._reveal_after_id is not None:
+                                dlg_rev.update()
+                                _t.sleep(0.01)
+                            pre_reveal["post_alpha"] = float(dlg_rev.attributes("-alpha"))
+                            pre_reveal["post_timer"] = dlg_rev._reveal_after_id
+                            pre_reveal["post_failsafe"] = dlg_rev._failsafe_reveal_after_id
+                            dlg_rev.stay_btn.invoke()
+
+                        with patch.object(dlg_rev, "wait_window", side_effect=_drive_modal_wait):
+                            res = dlg_rev.show()
+                        self.assertEqual(res, "cancel")
+                        self.assertEqual(pre_reveal.get("state"), "normal")
+                        self.assertAlmostEqual(pre_reveal.get("alpha", -1.0), 0.0, places=2)
+                        self.assertIsNotNone(pre_reveal.get("timer"))
+                        self.assertAlmostEqual(pre_reveal.get("post_alpha", -1.0), 1.0, places=2)
+                        self.assertIsNone(pre_reveal.get("post_timer"))
+                        self.assertIsNone(pre_reveal.get("post_failsafe"))
+
+                        # Rapid close before 60ms clears both reveal timers cleanly
+                        dlg_rapid = ConfirmExitDialog(app)
+
+                        def _drive_rapid_wait(_w) -> None:
+                            pre_reveal["rapid_timer"] = dlg_rapid._reveal_after_id
+                            pre_reveal["rapid_failsafe"] = dlg_rapid._failsafe_reveal_after_id
+                            dlg_rapid._finish("cancel")
+
+                        with patch.object(dlg_rapid, "wait_window", side_effect=_drive_rapid_wait):
+                            self.assertEqual(dlg_rapid.show(), "cancel")
+                        self.assertIsNotNone(pre_reveal.get("rapid_timer"))
+                        self.assertIsNotNone(pre_reveal.get("rapid_failsafe"))
+                        self.assertIsNone(dlg_rapid._reveal_after_id)
+                        self.assertIsNone(dlg_rapid._failsafe_reveal_after_id)
+                        end_pump = _t.monotonic() + 0.08
+                        while _t.monotonic() < end_pump:
+                            app.update()
+                            _t.sleep(0.01)
+                finally:
+                    app._start_hidden = True
+
+                dlg_close = ConfirmExitDialog(app)
+                dlg_close.update_idletasks()
+                dlg_close._finish("cancel")
+                self.assertEqual(dlg_close.result, "cancel")
+                app.update()
+
+                app._on_language_changed("en")
+                j_act = DownloadJob(
+                    "exit-act",
+                    "https://youtu.be/00000000031",
+                    "Active Download",
+                    VideoFormatOption("1080p", 1080, 30, "137", "137"),
+                    status=JobStatus.DOWNLOADING,
+                )
+                j_q = DownloadJob(
+                    "exit-q",
+                    "https://youtu.be/00000000032",
+                    "Queued Download",
+                    VideoFormatOption("1080p", 1080, 30, "137", "137"),
+                    status=JobStatus.QUEUED,
+                )
+                with app.queue._lock:
+                    app.queue._jobs = {j.job_id: j for j in (j_act, j_q)}
+                    app.queue._active_id = "exit-act"
+                self.assertTrue(app.queue.has_active_or_pending())
+
+                # User clicks Keep Downloading / closes warning dialog -> stays open, downloads untouched
+                with patch("yt_sniper.ui.app.ConfirmExitDialog") as mock_dlg_cls:
+                    mock_dlg_cls.return_value.show.return_value = "cancel"
+                    with patch.object(app.engine, "cancel_active_download", return_value=True) as mock_cancel:
+                        app.on_close()
+                        mock_dlg_cls.assert_called_once_with(app)
+                        mock_dlg_cls.return_value.show.assert_called_once()
+                        mock_cancel.assert_not_called()
+                app.update()
+                self.assertFalse(app._closing)
+                self.assertTrue(bool(app.winfo_exists()))
+                self.assertEqual(j_act.status, JobStatus.DOWNLOADING)
+                self.assertEqual(j_q.status, JobStatus.QUEUED)
+                self.assertTrue(app.queue.has_active_or_pending())
+
+                # User confirms Exit & Cancel Downloads -> active downloads stopped/cancelled & window destroyed
+                with patch("yt_sniper.ui.app.ConfirmExitDialog") as mock_dlg_cls:
+                    mock_dlg_cls.return_value.show.return_value = "exit"
+                    with patch.object(app.engine, "cancel_active_download", return_value=True) as mock_cancel:
+                        app.on_close()
+                        mock_dlg_cls.assert_called_once_with(app)
+                        mock_dlg_cls.return_value.show.assert_called_once()
+                        mock_cancel.assert_called_once()
+                self.assertEqual(j_act.status, JobStatus.CANCELLED)
+                self.assertEqual(j_q.status, JobStatus.CANCELLED)
+                self.assertFalse(app.queue.has_active_or_pending())
+                self.assertTrue(app._closing)
+                with self.assertRaises(tk.TclError):
+                    app.winfo_exists()
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
                 except Exception:
                     pass
 

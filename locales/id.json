@@ -246,5 +246,10 @@
   "url.invalid_input": "Masukkan URL http(s) yang valid",
   "queue.btn.cancel_all": "Batalkan Semua",
   "top.btn.console": "Log",
-  "console.window.title": "YT-Sniper — Log"
+  "console.window.title": "YT-Sniper — Log",
+  "dialog.exit.title": "Keluar dari YT-Sniper?",
+  "dialog.exit.header": "Unduhan Sedang Berlangsung",
+  "dialog.exit.message": "Satu atau beberapa unduhan sedang aktif. Menutup YT-Sniper sekarang akan membatalkannya dan menghapus file yang belum selesai. Yakin ingin keluar?",
+  "dialog.exit.btn_confirm": "Keluar & Batalkan",
+  "dialog.exit.btn_stay": "Lanjutkan Mengunduh"
 }

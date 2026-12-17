@@ -246,5 +246,10 @@
   "url.invalid_input": "Wpisz prawidłowy adres http(s) URL",
   "queue.btn.cancel_all": "Anuluj wszystko",
   "top.btn.console": "Dziennik",
-  "console.window.title": "YT-Sniper — Dziennik"
+  "console.window.title": "YT-Sniper — Dziennik",
+  "dialog.exit.title": "Zamknąć YT-Sniper?",
+  "dialog.exit.header": "Trwa pobieranie",
+  "dialog.exit.message": "Co najmniej jedno pobieranie jest obecnie aktywne. Zamknięcie YT-Sniper teraz anuluje je i usunie nieukończone pliki. Czy na pewno chcesz wyjść?",
+  "dialog.exit.btn_confirm": "Wyjdź i anuluj",
+  "dialog.exit.btn_stay": "Kontynuuj pobieranie"
 }

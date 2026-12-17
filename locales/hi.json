@@ -246,5 +246,10 @@
   "url.invalid_input": "मान्य http(s) URL दर्ज करें",
   "queue.btn.cancel_all": "सभी रद्द करें",
   "top.btn.console": "लॉग",
-  "console.window.title": "YT-Sniper — लॉग"
+  "console.window.title": "YT-Sniper — लॉग",
+  "dialog.exit.title": "YT-Sniper बंद करें?",
+  "dialog.exit.header": "डाउनलोड जारी हैं",
+  "dialog.exit.message": "एक या अधिक डाउनलोड अभी चल रहे हैं। YT-Sniper को अभी बंद करने से वे रद्द हो जाएंगे और अधूरी फ़ाइलें हट जाएंगी। क्या आप वाकई बाहर निकलना चाहते हैं?",
+  "dialog.exit.btn_confirm": "बंद करें और रद्द करें",
+  "dialog.exit.btn_stay": "डाउनलोड जारी रखें"
 }

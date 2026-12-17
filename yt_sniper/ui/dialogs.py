@@ -333,6 +333,180 @@ class AuthRequiredDialog(DarkModal):
         self.cancel_btn.pack(side="right", padx=(0, 8))
 
 
+class ConfirmExitDialog(DarkModal):
+    """Modal confirmation prompt when closing while downloads are active or queued."""
+
+    def __init__(self, master) -> None:
+        super().__init__(master, title=t("dialog.exit.title"), width=520, height=225)
+        self._deactivate_windows_window_header_manipulation = True
+        try:
+            self.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        self.withdraw()
+        self._destroyed = False
+        self._reveal_gen = 0
+        self._reveal_after_id: str | None = None
+        self._failsafe_reveal_after_id: str | None = None
+
+        self.header_lbl = ctk.CTkLabel(
+            self.card,
+            text=t("dialog.exit.header"),
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=THEME["warning"],
+            anchor="w",
+        )
+        self.header_lbl.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 6))
+
+        self.message_lbl = ctk.CTkLabel(
+            self.card,
+            text=t("dialog.exit.message"),
+            font=ctk.CTkFont(size=13),
+            text_color=THEME["text"],
+            anchor="w",
+            justify="left",
+            wraplength=470,
+        )
+        self.message_lbl.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 14))
+
+        self.card.rowconfigure(2, weight=1)
+        btns = ctk.CTkFrame(self.card, fg_color="transparent")
+        btns.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 16))
+        self.exit_btn = ctk.CTkButton(
+            btns,
+            text=t("dialog.exit.btn_confirm"),
+            height=34,
+            fg_color=THEME["accent"],
+            hover_color=THEME["accent_hover"],
+            font=ctk.CTkFont(weight="bold"),
+            command=lambda: self._finish("exit"),
+        )
+        self.exit_btn.pack(side="right")
+        self.stay_btn = ctk.CTkButton(
+            btns,
+            text=t("dialog.exit.btn_stay"),
+            height=34,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            command=lambda: self._finish("cancel"),
+        )
+        self.stay_btn.pack(side="right", padx=(0, 8))
+
+    def _windows_set_titlebar_color(self, color_mode: str) -> None:
+        if str(color_mode).lower() == "dark":
+            self._apply_dark_titlebar()
+
+    def _apply_dark_titlebar(self) -> None:
+        try:
+            if hasattr(ctypes, "windll"):
+                hwnd = ctypes.windll.user32.GetParent(self.winfo_id()) or self.winfo_id()
+                val = ctypes.c_int(1)
+                for attr in (20, 19):
+                    if ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                        hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)
+                    ) == 0:
+                        break
+        except Exception:
+            pass
+
+    def _cancel_reveal_timers(self) -> None:
+        for attr in ("_reveal_after_id", "_failsafe_reveal_after_id"):
+            aid = getattr(self, attr, None)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+    def _reveal_opaque(self, gen: int) -> None:
+        self._reveal_after_id = None
+        if (
+            self._destroyed
+            or gen != self._reveal_gen
+            or not self.winfo_exists()
+            or getattr(self.master, "_start_hidden", False)
+        ):
+            return
+        try:
+            self.update_idletasks()
+            self.attributes("-alpha", 1.0)
+            self.lift()
+            self.focus_force()
+        except Exception:
+            pass
+        if self._failsafe_reveal_after_id is not None:
+            try:
+                self.after_cancel(self._failsafe_reveal_after_id)
+            except Exception:
+                pass
+            self._failsafe_reveal_after_id = None
+
+    def _ensure_visible(self, gen: int) -> None:
+        self._failsafe_reveal_after_id = None
+        if (
+            self._destroyed
+            or gen != self._reveal_gen
+            or not self.winfo_exists()
+            or getattr(self.master, "_start_hidden", False)
+        ):
+            return
+        try:
+            self.attributes("-alpha", 1.0)
+            self.lift()
+        except Exception:
+            pass
+
+    def show(self) -> str:
+        if self._destroyed:
+            return "cancel"
+        self._reveal_gen += 1
+        gen = self._reveal_gen
+        self._cancel_reveal_timers()
+        try:
+            self.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+
+        self.update_idletasks()
+        self._center_over_master()
+        self.update_idletasks()
+
+        # Prevent CTkToplevel's deferred titlebar timers from re-withdrawing the revealed modal
+        self._windows_set_titlebar_color_called = False
+        self._withdraw_called_after_windows_set_titlebar_color = False
+        self._apply_dark_titlebar()
+
+        try:
+            tk.Toplevel.deiconify(self)
+        except Exception:
+            pass
+        try:
+            self.update()
+        except Exception:
+            pass
+        if self._destroyed or gen != self._reveal_gen or not self.winfo_exists():
+            return self.result
+
+        if not getattr(self.master, "_start_hidden", False):
+            self._reveal_after_id = self.after(60, lambda g=gen: self._reveal_opaque(g))
+            self._failsafe_reveal_after_id = self.after(220, lambda g=gen: self._ensure_visible(g))
+
+        try:
+            self.grab_set()
+            self.focus_set()
+        except Exception:
+            pass
+        self.wait_window(self)
+        return self.result
+
+    def destroy(self) -> None:
+        self._destroyed = True
+        self._reveal_gen += 1
+        self._cancel_reveal_timers()
+        super().destroy()
+
+
 class ErrorDialog(DarkModal):
     def __init__(self, master, translated: TranslatedError) -> None:
         super().__init__(master, title=t("dialog.err.title"), width=540, height=240)

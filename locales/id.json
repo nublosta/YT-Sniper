@@ -52,7 +52,7 @@
   "media.multiselect.reset": "Reset",
   "media.multiselect.clear": "Hapus",
   "media.multiselect.filter": "Cari bahasa…",
-  "media.keep_mkv": "Pertahankan codec asli / MKV",
+  "media.compat_mode": "Buat kompatibel dengan perangkat non-PC",
   "media.btn.download": "Unduh",
   "media.fetching": "Mengambil metadata…",
   "media.load_error": "Gagal memuat video",
@@ -198,5 +198,6 @@
   "queue.clear_menu.cancelled_failed": "Dibatalkan & Gagal",
   "queue.tooltip.retry": "Coba unduh ulang",
   "unavailable": "Tidak tersedia",
-  "dialog.tools.status_checking": "Memeriksa..."
+  "dialog.tools.status_checking": "Memeriksa...",
+  "lang.ia": "Interlingua"
 }

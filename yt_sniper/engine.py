@@ -37,6 +37,7 @@ LANGUAGE_NAMES = {
     "ja": "Japanese", "ko": "Korean", "zh": "Chinese", "hi": "Hindi", "ar": "Arabic",
     "ru": "Russian", "it": "Italian", "tr": "Turkish", "uk": "Ukrainian", "pl": "Polish",
     "nl": "Dutch", "id": "Indonesian", "vi": "Vietnamese", "th": "Thai", "sv": "Swedish",
+    "ia": "Interlingua",
 }
 _NAME_TO_CODE = {name.lower(): code for code, name in LANGUAGE_NAMES.items()}
 
@@ -431,9 +432,85 @@ def _is_mp4_friendly(f: dict) -> bool:
     return vc.startswith(("avc1", "h264")) or f.get("ext") == "mp4"
 
 
+_AUDIO_TECH_TAGS = frozenset({
+    "medium", "low", "high", "ultralow", "drc", "default",
+    "original", "dubbed", "auto-dubbed", "descriptive", "audio description",
+    "audio", "unknown",
+})
+_BITRATE_TOKEN_RE = re.compile(r"^\d+(?:\.\d+)?\s*(?:kbps|k)$", re.IGNORECASE)
+_BRACKET_LANG_PREFIX_RE = re.compile(r"^\s*\[[^\]]+\]\s*")
+_PAREN_GROUP_RE = re.compile(r"\(([^()]*)\)")
+_NOTE_SPLIT_RE = re.compile(r"\s*(?:,|;|\||—|–|\s+-\s+)\s*")
+
+
+def _is_tech_tag_token(token: str) -> bool:
+    low = re.sub(r"\s+", " ", (token or "").strip().lower())
+    return not low or low in _AUDIO_TECH_TAGS or bool(_BITRATE_TOKEN_RE.match(low))
+
+
+def _clean_audio_note(raw_note: str | None) -> str:
+    """Strip yt-dlp technical audio tags (medium, low, DRC, etc.) from format_note."""
+    text = _BRACKET_LANG_PREFIX_RE.sub("", str(raw_note or "").strip())
+    if not text:
+        return ""
+    text = _PAREN_GROUP_RE.sub(lambda m: "" if _is_tech_tag_token(m.group(1)) else m.group(0), text)
+    cleaned_parts: list[str] = []
+    seen_lower: set[str] = set()
+    for part in _NOTE_SPLIT_RE.split(text):
+        part = re.sub(r"\s+", " ", part).strip(" -:\t")
+        words = part.split()
+        while words and _is_tech_tag_token(words[-1]):
+            words.pop()
+        while words and _is_tech_tag_token(words[0]):
+            words.pop(0)
+        part = " ".join(words).strip()
+        if not part or _is_tech_tag_token(part):
+            continue
+        low = part.lower()
+        if low not in seen_lower:
+            seen_lower.add(low)
+            cleaned_parts.append(part)
+    return ", ".join(cleaned_parts)
+
+
+def _known_language_name(code: str) -> str:
+    primary = _primary_lang(code)
+    if not primary:
+        return ""
+    loc_key = f"lang.{primary}"
+    localized = t(loc_key)
+    if localized != loc_key:
+        return localized
+    return LANGUAGE_NAMES.get(primary, "")
+
+
 def _language_name(code: str) -> str:
-    primary = code.split("-")[0].lower()
-    return LANGUAGE_NAMES.get(primary, code.upper())
+    known = _known_language_name(code)
+    if known:
+        return known
+    return code.upper()
+
+
+def format_audio_track_label(option: AudioTrackOption) -> str:
+    """Format a user-facing audio track label dynamically using current locale."""
+    if (
+        option.best_format_id == "bestaudio"
+        and not option.language
+        and not option.role
+        and not option.note_label
+    ):
+        return t("media.audio_auto")
+
+    base = _known_language_name(option.language)
+    if not base:
+        base = _clean_audio_note(option.note_label)
+    if not base:
+        base = option.language.upper() if option.language else "Unknown"
+
+    label = base + (f" ({option.role})" if option.role else "")
+    if option.bitrate_kbps:
+        label += f" — {option.bitrate_kbps} kbps"
+    return label
 
 
 def _format_size_bytes(fmt: dict | None, duration_seconds: float | None = None) -> int | None:
@@ -509,12 +586,20 @@ def _parse_audio_options(
             role = "Original"
         else:
             role = ""
-        g = groups.setdefault((lang.lower(), role), {"lang": lang, "role": role, "best": None, "m4a": None})
+        g = groups.setdefault(
+            (lang.lower(), role),
+            {"lang": lang, "role": role, "best": None, "m4a": None, "note_label": ""},
+        )
+        cleaned_note = _clean_audio_note(f.get("format_note"))
         is_drc = "drc" in note or "drc" in str(f.get("format_id") or "").lower()
         rate = _num(f.get("abr")) or _num(f.get("tbr"))
         rank = (1 if _is_direct_https(f) else 0, 0 if is_drc else 1, rate)
         if g["best"] is None or rank > g["best_rank"]:
             g["best"], g["best_rank"] = f, rank
+            if cleaned_note:
+                g["note_label"] = cleaned_note
+        elif cleaned_note and not g["note_label"]:
+            g["note_label"] = cleaned_note
         is_m4a = f.get("ext") == "m4a" or str(f.get("acodec") or "").startswith("mp4a")
         if is_m4a and (g["m4a"] is None or rank > g["m4a_rank"]):
             g["m4a"], g["m4a_rank"] = f, rank
@@ -524,22 +609,19 @@ def _parse_audio_options(
 
     options: list[AudioTrackOption] = []
     for g in groups.values():
-        name = _language_name(g["lang"]) if g["lang"] else "Unknown"
-        label = name + (f" ({g['role']})" if g["role"] else "")
         rate = int(_num(g["best"].get("abr")) or _num(g["best"].get("tbr")))
-        if rate:
-            label += f" — {rate} kbps"
-        options.append(
-            AudioTrackOption(
-                label=label,
-                language=g["lang"],
-                role=g["role"],
-                best_format_id=str(g["best"]["format_id"]),
-                m4a_format_id=str(g["m4a"]["format_id"]) if g["m4a"] else None,
-                bitrate_kbps=rate or None,
-                filesize_bytes=_format_size_bytes(g["best"], duration_seconds),
-            )
+        opt = AudioTrackOption(
+            label="",
+            language=g["lang"],
+            role=g["role"],
+            best_format_id=str(g["best"]["format_id"]),
+            m4a_format_id=str(g["m4a"]["format_id"]) if g["m4a"] else None,
+            bitrate_kbps=rate or None,
+            filesize_bytes=_format_size_bytes(g["best"], duration_seconds),
+            note_label=g["note_label"],
         )
+        opt.label = format_audio_track_label(opt)
+        options.append(opt)
 
     sys_lang = _primary_lang(get_system_language() if system_lang is None else system_lang)
 

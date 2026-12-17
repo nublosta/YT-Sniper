@@ -52,7 +52,7 @@
   "media.multiselect.reset": "Redef.",
   "media.multiselect.clear": "Limpar",
   "media.multiselect.filter": "Filtrar idiomas…",
-  "media.keep_mkv": "Manter codecs originais / MKV",
+  "media.compat_mode": "Tornar compatível com dispositivos não-PC",
   "media.btn.download": "Baixar",
   "media.fetching": "Buscando metadados…",
   "media.load_error": "Não foi possível carregar o vídeo",
@@ -198,5 +198,6 @@
   "queue.clear_menu.cancelled_failed": "Cancelados e com falha",
   "queue.tooltip.retry": "Tentar baixar novamente",
   "unavailable": "Indisponível",
-  "dialog.tools.status_checking": "Verificando..."
+  "dialog.tools.status_checking": "Verificando...",
+  "lang.ia": "Interlingua"
 }

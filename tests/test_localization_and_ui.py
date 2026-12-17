@@ -14,6 +14,7 @@ from yt_sniper.engine import (
     YTDLPEngine,
     check_disk_space,
     estimate_job_size_bytes,
+    parse_metadata,
     translate_error,
 )
 from yt_sniper.i18n import (
@@ -22,6 +23,7 @@ from yt_sniper.i18n import (
     detect_system_locale,
     get_language,
     normalize_locale_code,
+    set_language,
     t,
 )
 from yt_sniper.models import (
@@ -991,6 +993,213 @@ class LocalizationAndUITests(unittest.TestCase):
             finally:
                 app._start_hidden = True
                 app.on_close()
+
+    def test_audio_ia_labeling_tag_filtering_and_inverted_compat_toggle(self) -> None:
+        locales_dir = get_locales_dir()
+        uk_data = json.loads((locales_dir / "uk.json").read_text(encoding="utf-8"))
+        en_data = json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))
+        self.assertEqual(uk_data["lang.ia"], "Інтерлінгва")
+        self.assertEqual(en_data["lang.ia"], "Interlingua")
+        self.assertEqual(en_data["media.compat_mode"], "Make compatible with non-PC devices")
+        self.assertEqual(uk_data["media.compat_mode"], "Зробити сумісним із не-ПК пристроями")
+
+        raw_info = {
+            "id": "ia-test",
+            "title": "Sample Video",
+            "uploader": "Sample Channel",
+            "duration": 90,
+            "language": "en",
+            "formats": [
+                {
+                    "format_id": "137",
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "height": 1080,
+                    "fps": 30,
+                    "filesize": 20_000_000,
+                },
+                {
+                    "format_id": "248",
+                    "vcodec": "vp9",
+                    "acodec": "none",
+                    "ext": "webm",
+                    "height": 1080,
+                    "fps": 30,
+                    "filesize": 18_000_000,
+                },
+                {
+                    "format_id": "251",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "en",
+                    "format_note": "Original, medium",
+                    "abr": 128,
+                    "filesize": 1_500_000,
+                },
+                {
+                    "format_id": "140",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "language": "en",
+                    "format_note": "Original, medium",
+                    "abr": 128,
+                    "filesize": 1_400_000,
+                },
+                {
+                    "format_id": "250-ia",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "ia",
+                    "format_note": "Interlingua, low, DRC",
+                    "abr": 64,
+                    "filesize": 700_000,
+                },
+                {
+                    "format_id": "139-ia",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.5",
+                    "ext": "m4a",
+                    "language": "ia",
+                    "format_note": "medium, DRC",
+                    "abr": 48,
+                    "filesize": 550_000,
+                },
+                {
+                    "format_id": "249-ca",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "ca",
+                    "format_note": "Catalan, medium, DRC",
+                    "abr": 128,
+                    "filesize": 1_200_000,
+                },
+                {
+                    "format_id": "249-zz",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "zz",
+                    "format_note": "low, DRC",
+                    "abr": 96,
+                    "filesize": 900_000,
+                },
+            ],
+            "subtitles": {
+                "en": [{"name": "English", "ext": "vtt"}],
+                "uk": [{"name": "Ukrainian", "ext": "vtt"}],
+            },
+        }
+
+        prev_lang = get_language()
+        try:
+            set_language("en")
+            meta_en = parse_metadata("https://youtu.be/ia-test", raw_info)
+            ia_en = next(a for a in meta_en.audio_options if a.language == "ia")
+            ca_en = next(a for a in meta_en.audio_options if a.language == "ca")
+            zz_en = next(a for a in meta_en.audio_options if a.language == "zz")
+            self.assertEqual(ia_en.label, "Interlingua — 64 kbps")
+            self.assertNotIn("IA", ia_en.label)
+            self.assertEqual(ca_en.label, "Catalan — 128 kbps")
+            self.assertEqual(zz_en.label, "ZZ — 96 kbps")
+            for opt in (ia_en, ca_en, zz_en):
+                self.assertNotIn("medium", opt.label.lower())
+                self.assertNotIn("low", opt.label.lower())
+                self.assertNotIn("drc", opt.label.lower())
+
+            set_language("uk")
+            meta_uk = parse_metadata("https://youtu.be/ia-test", raw_info)
+            ia_uk = next(a for a in meta_uk.audio_options if a.language == "ia")
+            self.assertEqual(ia_uk.label, "Інтерлінгва — 64 kbps")
+
+            with tempfile.TemporaryDirectory() as td:
+                tmp_path = Path(td)
+                cfg = AppConfig(settings_path=tmp_path / "settings.json")
+                cfg.set_language("en")
+                app = YTSniperApp(cfg, start_hidden=True)
+                emitted: list[tuple[DownloadJob, bool]] = []
+                app.media_card.on_add = lambda job, sep: emitted.append((job, sep))
+                try:
+                    # Default startup switch state is OFF -> MKV / original codecs (keep_mkv=True)
+                    self.assertEqual(app.media_card.mkv_switch.get(), 0)
+                    self.assertEqual(
+                        app.media_card.mkv_switch.cget("text"),
+                        "Make compatible with non-PC devices",
+                    )
+                    self.assertTrue(app.media_card.get_batch_preset()["keep_mkv"])
+
+                    tok = app.media_card.begin_loading(meta_en.url)
+                    app.media_card.show_metadata(tok, parse_metadata(meta_en.url, raw_info))
+                    app.update()
+
+                    # Select only the Interlingua track and verify summary + popup live re-labeling
+                    ia_idx = next(i for i, a in enumerate(app.media_card.meta.audio_options) if a.language == "ia")
+                    for i, var in enumerate(app.media_card.audio_picker._vars):
+                        var.set(i == ia_idx)
+                    app.media_card.audio_picker._update_summary()
+                    self.assertIn("Interlingua", app.media_card.audio_picker.cget("text"))
+
+                    app._on_language_changed("uk")
+                    app.update()
+                    self.assertIn("Інтерлінгва", app.media_card.audio_picker.cget("text"))
+                    self.assertEqual(
+                        app.media_card.mkv_switch.cget("text"),
+                        "Зробити сумісним із не-ПК пристроями",
+                    )
+                    app.media_card.audio_picker._toggle_popup()
+                    app.update()
+                    ia_cb_text = app.media_card.audio_picker._checkboxes[ia_idx][0].cget("text")
+                    self.assertIn("Інтерлінгва", ia_cb_text)
+                    app.media_card.audio_picker.close_popup()
+
+                    app._on_language_changed("en")
+                    app.update()
+                    self.assertIn("Interlingua", app.media_card.audio_picker.cget("text"))
+                    self.assertEqual(
+                        app.media_card.mkv_switch.cget("text"),
+                        "Make compatible with non-PC devices",
+                    )
+
+                    # Select 1 subtitle so MP4 vs MKV subtitle handling is also verified
+                    app.media_card.sub_picker._vars[0].set(True)
+                    app.media_card.sub_picker._update_summary()
+
+                    # Toggle OFF (default): keep_mkv=True -> MKV output, no --sub-format srt
+                    app.media_card.mkv_switch.deselect()
+                    app.media_card._add()
+                    job_mkv, sep_mkv = emitted[-1]
+                    self.assertTrue(job_mkv.keep_mkv)
+                    engine = YTDLPEngine(cfg)
+                    fake_env = EnvironmentStatus(
+                        yt_dlp_ok=True, ffmpeg_ok=True, ffprobe_ok=True,
+                        cookies_ok=False, cookies_path=tmp_path / "cookies.txt", base_dir=tmp_path,
+                    )
+                    with patch.object(cfg, "check_environment", return_value=fake_env):
+                        cmd_mkv = engine.build_download_command(job_mkv, has_separate_audio=sep_mkv)
+                    self.assertIn("--merge-output-format", cmd_mkv)
+                    self.assertEqual(cmd_mkv[cmd_mkv.index("--merge-output-format") + 1], "mkv")
+                    self.assertNotIn("--sub-format", cmd_mkv)
+
+                    # Toggle ON (compat mode): keep_mkv=False -> MP4 output + --sub-format srt
+                    app.media_card.mkv_switch.select()
+                    self.assertFalse(app.media_card.get_batch_preset()["keep_mkv"])
+                    app.media_card._add()
+                    job_mp4, sep_mp4 = emitted[-1]
+                    self.assertFalse(job_mp4.keep_mkv)
+                    with patch.object(cfg, "check_environment", return_value=fake_env):
+                        cmd_mp4 = engine.build_download_command(job_mp4, has_separate_audio=sep_mp4)
+                    self.assertIn("--merge-output-format", cmd_mp4)
+                    self.assertEqual(cmd_mp4[cmd_mp4.index("--merge-output-format") + 1], "mp4")
+                    self.assertIn("--sub-format", cmd_mp4)
+                    self.assertEqual(cmd_mp4[cmd_mp4.index("--sub-format") + 1], "srt")
+                finally:
+                    app.on_close()
+        finally:
+            set_language(prev_lang)
 
 
 if __name__ == "__main__":

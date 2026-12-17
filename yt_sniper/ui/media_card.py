@@ -11,7 +11,7 @@ import requests
 from PIL import Image
 
 from ..config import THEME
-from ..engine import sort_subtitle_options
+from ..engine import format_audio_track_label, sort_subtitle_options
 from ..i18n import t
 from ..models import DownloadJob, VideoMetadata
 from .top_bar import _HoverTooltip
@@ -717,7 +717,8 @@ class MediaCard(ctk.CTkFrame):
         )
         self.sub_picker.grid(row=1, column=2, sticky="ew", padx=(10, 0), pady=(2, 10))
 
-        self.mkv_switch = ctk.CTkSwitch(opts, text=t("media.keep_mkv"), progress_color=THEME["accent"])
+        self.mkv_switch = ctk.CTkSwitch(opts, text=t("media.compat_mode"), progress_color=THEME["accent"])
+        self.compat_switch = self.mkv_switch
         self.mkv_switch.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
         self.add_btn = ctk.CTkButton(opts, text=t("media.btn.download"), height=36, width=160, state="disabled",
                                      fg_color=THEME["accent"], hover_color=THEME["accent_hover"],
@@ -733,7 +734,7 @@ class MediaCard(ctk.CTkFrame):
         self.video_lbl.configure(text=t("media.video_quality"))
         self.audio_lbl.configure(text=t("media.audio_tracks"))
         self.sub_lbl.configure(text=t("media.subtitles"))
-        self.mkv_switch.configure(text=t("media.keep_mkv"))
+        self.mkv_switch.configure(text=t("media.compat_mode"))
         self.add_btn.configure(text=t("media.btn.add_queue" if self._queue_mode else "media.btn.download"))
         self._reset_tooltip.set_text(t("media.tooltip.reset"))
 
@@ -761,8 +762,7 @@ class MediaCard(ctk.CTkFrame):
             self.video_menu.set_options(v_labels, target_v)
 
             for a in self.meta.audio_options:
-                if a.best_format_id == "bestaudio":
-                    a.label = t("media.audio_auto")
+                a.label = format_audio_track_label(a)
 
         self.video_menu.apply_language(empty_text=t("unavailable"))
 
@@ -958,7 +958,7 @@ class MediaCard(ctk.CTkFrame):
 
     def get_batch_preset(self) -> dict:
         """Return currently chosen quality/audio/subtitles/MKV settings as a batch preset."""
-        keep_mkv = bool(self.mkv_switch.get())
+        keep_mkv = not bool(self.mkv_switch.get())
         if self.meta is not None:
             selected_label = self.video_menu.get()
             v = next((o for o in self.meta.video_options if o.label == selected_label), self.meta.video_options[0])
@@ -1001,7 +1001,7 @@ class MediaCard(ctk.CTkFrame):
             video_option=v,
             selected_audios=selected_audios,
             selected_subtitles=selected_subtitles,
-            keep_mkv=bool(self.mkv_switch.get()),
+            keep_mkv=not bool(self.mkv_switch.get()),
         )
         self.on_add(job, self.meta.has_separate_audio)
 

@@ -59,6 +59,7 @@ class AudioTrackOption:
     m4a_format_id: str | None
     bitrate_kbps: int | None = None
     filesize_bytes: int | None = None
+    note_label: str = ""
 
 
 @dataclass

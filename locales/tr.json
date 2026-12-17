@@ -52,7 +52,7 @@
   "media.multiselect.reset": "Sıfırla",
   "media.multiselect.clear": "Temizle",
   "media.multiselect.filter": "Dilleri filtrele…",
-  "media.keep_mkv": "Orijinal kodekleri koru / MKV",
+  "media.compat_mode": "PC dışı cihazlarla uyumlu yap",
   "media.btn.download": "İndir",
   "media.fetching": "Meta veriler alınıyor…",
   "media.load_error": "Video yüklenemedi",
@@ -198,5 +198,6 @@
   "queue.clear_menu.cancelled_failed": "İptal ve Başarısızları Temizle",
   "queue.tooltip.retry": "İndirmeyi yeniden dene",
   "unavailable": "Kullanılamıyor",
-  "dialog.tools.status_checking": "Kontrol ediliyor..."
+  "dialog.tools.status_checking": "Kontrol ediliyor...",
+  "lang.ia": "Interlingua"
 }

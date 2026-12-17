@@ -52,7 +52,7 @@
   "media.multiselect.reset": "रीसेट",
   "media.multiselect.clear": "साफ़",
   "media.multiselect.filter": "भाषाएं खोजें…",
-  "media.keep_mkv": "मूल कोडेक रखें / MKV",
+  "media.compat_mode": "गैर-PC उपकरणों के साथ संगत बनाएं",
   "media.btn.download": "डाउनलोड",
   "media.fetching": "मेटाडेटा लाया जा रहा है…",
   "media.load_error": "वीडियो लोड नहीं हो सका",
@@ -198,5 +198,6 @@
   "queue.clear_menu.cancelled_failed": "रद्द और विफल हटाएं",
   "queue.tooltip.retry": "डाउनलोड पुनः प्रयास करें",
   "unavailable": "उपलब्ध नहीं",
-  "dialog.tools.status_checking": "जाँच हो रही है..."
+  "dialog.tools.status_checking": "जाँच हो रही है...",
+  "lang.ia": "Interlingua"
 }

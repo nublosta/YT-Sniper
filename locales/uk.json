@@ -197,5 +197,6 @@
   "media.tooltip.reset": "Очистити відео та URL",
   "queue.clear_menu.cancelled_failed": "Скасовані й невдалі",
   "queue.tooltip.retry": "Повторити завантаження",
-  "unavailable": "Недоступно"
+  "unavailable": "Недоступно",
+  "dialog.tools.status_checking": "Перевірка..."
 }

@@ -431,7 +431,7 @@ class LocalizationAndUITests(unittest.TestCase):
                     self.assertEqual(app.top_bar.status_level, "missing")
                     self.assertIn(t("top.status.missing_critical"), app.top_bar.status_pill.cget("text"))
 
-                # Verify translated dialogs & ToolsAndCookiesDialog
+                # Verify translated dialogs & ToolsAndCookiesDialog build-then-reveal + async checking
                 app._on_language_changed("uk")
                 translated = translate_error("ERROR: Sign in to confirm your age", used_cookies=False)
                 self.assertEqual(translated.category, ErrorCategory.AUTH_REQUIRED)
@@ -447,6 +447,13 @@ class LocalizationAndUITests(unittest.TestCase):
                     app.show_dependency_guide,
                 )
                 self.assertEqual(set(tools_dlg._tool_widgets.keys()), {"yt-dlp", "ffmpeg", "aria2c", "deno"})
+                # Starts withdrawn with alpha=0.0 and localized Checking... pills before show()
+                self.assertEqual(tools_dlg.state(), "withdrawn")
+                self.assertAlmostEqual(float(tools_dlg.attributes("-alpha")), 0.0, places=2)
+                for key, (pill, _gbtn) in tools_dlg._tool_widgets.items():
+                    self.assertEqual(pill.cget("text"), t("dialog.tools.status_checking"), f"Expected Checking badge on {key}")
+                self.assertEqual(tools_dlg.cookies_pill.cget("text"), t("dialog.tools.status_checking"))
+
                 tools_dlg._clear_cookies()
                 self.assertFalse(cfg.check_environment().cookies_ok)
                 tools_dlg._refresh_clicked()
@@ -507,18 +514,29 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertIn("Info before collapse", log_text)
                 self.assertIn("Fetch failed: simulated error", log_text)
 
-                # Verify ToolsAndCookiesDialog stays open during settle/inside/trigger clicks & closes on outside click
+                # Verify ToolsAndCookiesDialog reveals after show(), handles slow close cleanly, & avoids duplicates
+                import threading
+                import time as _t
+                app._on_language_changed("en")
                 app.open_tools_dialog()
                 app.update()
                 dlg = app._tools_dialog
                 self.assertIsNotNone(dlg)
                 self.assertTrue(dlg.winfo_exists())
+                self.assertEqual(dlg.state(), "normal")
 
                 # Simulated outside click during initial 350ms settle window must NOT close it
                 evt_outside = type("Evt", (), {"widget": app.url_bar.entry})()
                 ToolsAndCookiesDialog._on_root_click(evt_outside)
                 self.assertIsNotNone(app._tools_dialog)
                 self.assertTrue(dlg.winfo_exists())
+
+                # Wait briefly for async check thread & pump UI poll so Checking... updates to final result
+                deadline = _t.monotonic() + 2.0
+                while _t.monotonic() < deadline and dlg.cookies_pill.cget("text") == t("dialog.tools.status_checking"):
+                    app.update()
+                    _t.sleep(0.01)
+                self.assertNotEqual(dlg.cookies_pill.cget("text"), t("dialog.tools.status_checking"))
 
                 # Even after armed, clicking inside dialog or on trigger widgets keeps it open
                 dlg._dismiss_armed = True
@@ -537,6 +555,43 @@ class LocalizationAndUITests(unittest.TestCase):
                 ToolsAndCookiesDialog._on_root_click(evt_outside)
                 app.update()
                 self.assertIsNone(app._tools_dialog)
+
+                # Closing while a slow background check is running leaves no stuck/duplicate dialogs
+                entered = threading.Event()
+                release = threading.Event()
+                real_env = cfg.check_environment()
+
+                def slow_check():
+                    entered.set()
+                    release.wait(timeout=2.0)
+                    return real_env
+
+                with patch.object(cfg, "check_environment", side_effect=slow_check):
+                    app.open_tools_dialog()
+                    dlg_slow = app._tools_dialog
+                    self.assertTrue(entered.wait(timeout=1.0))
+                    dlg_slow._finish("close")
+                    release.set()
+                    app.update()
+                self.assertIsNone(app._tools_dialog)
+                self.assertIsNone(ToolsAndCookiesDialog._active_instance)
+
+                # Duplicate dialog guard: showing a new instance replaces any live prior instance
+                dlg1 = ToolsAndCookiesDialog(
+                    app, cfg, YTDLPEngine(cfg), app.ui_call, app.log,
+                    app._reload_environment, app.top_bar.select_cookies, app.show_dependency_guide,
+                )
+                dlg2 = ToolsAndCookiesDialog(
+                    app, cfg, YTDLPEngine(cfg), app.ui_call, app.log,
+                    app._reload_environment, app.top_bar.select_cookies, app.show_dependency_guide,
+                )
+                dlg1.show()
+                dlg2.show()
+                app.update()
+                self.assertFalse(dlg1.winfo_exists())
+                self.assertIs(ToolsAndCookiesDialog._active_instance, dlg2)
+                dlg2._finish("close")
+                app.update()
 
                 # Verify unified 4-item custom Clear dropdown & toggle open/close
                 self.assertFalse(hasattr(app.queue_panel, "clear_finished_btn"))

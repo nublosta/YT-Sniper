@@ -197,5 +197,6 @@
   "media.tooltip.reset": "वीडियो और URL साफ़ करें",
   "queue.clear_menu.cancelled_failed": "रद्द और विफल हटाएं",
   "queue.tooltip.retry": "डाउनलोड पुनः प्रयास करें",
-  "unavailable": "उपलब्ध नहीं"
+  "unavailable": "उपलब्ध नहीं",
+  "dialog.tools.status_checking": "जाँच हो रही है..."
 }

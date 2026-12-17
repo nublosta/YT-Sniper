@@ -197,5 +197,6 @@
   "media.tooltip.reset": "Limpar vídeo e URL",
   "queue.clear_menu.cancelled_failed": "Cancelados e com falha",
   "queue.tooltip.retry": "Tentar baixar novamente",
-  "unavailable": "Indisponível"
+  "unavailable": "Indisponível",
+  "dialog.tools.status_checking": "Verificando..."
 }

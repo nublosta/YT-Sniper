@@ -197,5 +197,6 @@
   "media.tooltip.reset": "Videoyu ve URL'yi temizle",
   "queue.clear_menu.cancelled_failed": "İptal ve Başarısızları Temizle",
   "queue.tooltip.retry": "İndirmeyi yeniden dene",
-  "unavailable": "Kullanılamıyor"
+  "unavailable": "Kullanılamıyor",
+  "dialog.tools.status_checking": "Kontrol ediliyor..."
 }

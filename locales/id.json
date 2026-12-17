@@ -197,5 +197,6 @@
   "media.tooltip.reset": "Hapus video & URL",
   "queue.clear_menu.cancelled_failed": "Dibatalkan & Gagal",
   "queue.tooltip.retry": "Coba unduh ulang",
-  "unavailable": "Tidak tersedia"
+  "unavailable": "Tidak tersedia",
+  "dialog.tools.status_checking": "Memeriksa..."
 }

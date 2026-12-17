@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import ctypes
 import os
+import queue
 import threading
 import time
 import tkinter as tk
@@ -418,6 +420,12 @@ class ToolsAndCookiesDialog(DarkModal):
         trigger_widgets: list[tk.Misc] | None = None,
     ) -> None:
         super().__init__(master, title=t("dialog.tools.title"), width=590, height=505)
+        self._deactivate_windows_window_header_manipulation = True
+        try:
+            self.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        self.withdraw()
         self.app_config = app_config
         self.engine = engine
         self.ui_call = ui_call
@@ -428,11 +436,16 @@ class ToolsAndCookiesDialog(DarkModal):
         self.on_closed = on_closed
         self._trigger_widgets = list(trigger_widgets or [])
         self._updating = False
+        self._destroyed = False
+        self._check_gen = 0
         self._suspend_outside_close = False
         self._dismiss_armed = False
         self._opened_at: float = 0.0
         self._lift_after_id: str | None = None
         self._arm_after_id: str | None = None
+        self._reveal_after_id: str | None = None
+        self._poll_after_id: str | None = None
+        self._result_queue: queue.Queue[tuple[int, object]] = queue.Queue()
 
         ctk.CTkLabel(
             self.card,
@@ -604,14 +617,24 @@ class ToolsAndCookiesDialog(DarkModal):
         )
         self.close_btn.pack(side="right")
 
-        self.refresh_view()
+        self._set_checking_state()
+        self.update_idletasks()
 
     @staticmethod
     def _style_pill(pill: ctk.CTkLabel, text: str, bg_color: str, dark_fg: bool) -> None:
         pill.configure(text=text, fg_color=bg_color, text_color="#06120D" if dark_fg else "#FFFFFF")
 
-    def refresh_view(self) -> None:
-        env = self.on_refresh_env()
+    def _set_checking_state(self) -> None:
+        checking_txt = t("dialog.tools.status_checking")
+        for pill, guide_btn in self._tool_widgets.values():
+            self._style_pill(pill, checking_txt, THEME["secondary"], False)
+            if guide_btn is not None:
+                guide_btn.grid_remove()
+        self._style_pill(self.cookies_pill, checking_txt, THEME["secondary"], False)
+        self.cookies_path_lbl.configure(text="")
+        self.clear_cookies_btn.configure(state="disabled")
+
+    def _apply_env_status(self, env: EnvironmentStatus) -> None:
         rows = (
             ("yt-dlp", env.yt_dlp_ok, self.app_config.yt_dlp_source, True),
             ("ffmpeg", env.ffmpeg_ok and env.ffprobe_ok, self.app_config.ffmpeg_source, True),
@@ -641,6 +664,64 @@ class ToolsAndCookiesDialog(DarkModal):
             self._style_pill(self.cookies_pill, t("top.badge.cookies_missing"), THEME["warning"], True)
             self.cookies_path_lbl.configure(text=t("dialog.tools.cookies_none"))
             self.clear_cookies_btn.configure(state="disabled")
+
+    def _cancel_poll(self) -> None:
+        if self._poll_after_id is not None:
+            try:
+                self.after_cancel(self._poll_after_id)
+            except Exception:
+                pass
+            self._poll_after_id = None
+
+    def _poll_async_result(self) -> None:
+        self._poll_after_id = None
+        if self._destroyed or not self.winfo_exists():
+            return
+        latest_env = None
+        while True:
+            try:
+                gen, env = self._result_queue.get_nowait()
+            except queue.Empty:
+                break
+            if gen == self._check_gen:
+                latest_env = env
+        if latest_env is not None:
+            self._apply_env_status(latest_env)
+            return
+        self._poll_after_id = self.after(15, self._poll_async_result)
+
+    def refresh_view(self) -> None:
+        if self._destroyed:
+            return
+        self._check_gen += 1
+        self._cancel_poll()
+        env = self.on_refresh_env()
+        if not self._destroyed and self.winfo_exists():
+            self._apply_env_status(env)
+
+    def start_async_refresh(self) -> None:
+        """Run environment checks off the UI thread and update badges when complete."""
+        if self._destroyed:
+            return
+        self._check_gen += 1
+        gen = self._check_gen
+        self._cancel_poll()
+        while True:
+            try:
+                self._result_queue.get_nowait()
+            except queue.Empty:
+                break
+        self._set_checking_state()
+
+        def work() -> None:
+            try:
+                env = self.app_config.check_environment()
+            except Exception:
+                return
+            self._result_queue.put((gen, env))
+
+        threading.Thread(target=work, daemon=True).start()
+        self._poll_after_id = self.after(15, self._poll_async_result)
 
     @classmethod
     def _ensure_root_bindings(cls, root: tk.Misc) -> None:
@@ -672,12 +753,36 @@ class ToolsAndCookiesDialog(DarkModal):
         active._finish("outside_click")
 
     def show(self) -> str:
-        """Open as a non-blocking tool window that closes only on outside click, Escape, or Close."""
+        """Build-then-reveal non-blocking tool window with background environment check."""
+        prev = ToolsAndCookiesDialog._active_instance
+        if prev is not None and prev is not self:
+            try:
+                if prev.winfo_exists():
+                    prev._finish("replaced")
+            except Exception:
+                pass
+        if self._destroyed:
+            return "cancel"
+
+        self.update_idletasks()
         self._center_over_master()
+        self.update_idletasks()
+
+        # Prevent CTkToplevel's deferred titlebar timers from re-withdrawing the revealed modal
+        self._windows_set_titlebar_color_called = False
+        self._withdraw_called_after_windows_set_titlebar_color = False
+        self._apply_dark_titlebar()
         try:
-            self.deiconify()
+            tk.Toplevel.deiconify(self)
         except Exception:
             pass
+        if not getattr(self.master, "_start_hidden", False):
+            try:
+                self.attributes("-alpha", 1.0)
+            except Exception:
+                pass
+            self._reveal_after_id = self.after(150, self._ensure_visible)
+
         self._opened_at = time.monotonic()
         self._dismiss_armed = False
         ToolsAndCookiesDialog._active_instance = self
@@ -685,11 +790,35 @@ class ToolsAndCookiesDialog(DarkModal):
             self._ensure_root_bindings(self.master)
         self._lift_after_id = self.after(30, self._focus_after_map)
         self._arm_after_id = self.after(350, self._arm_outside_dismiss)
+        self.start_async_refresh()
         return "open"
+
+    def _apply_dark_titlebar(self) -> None:
+        try:
+            if hasattr(ctypes, "windll"):
+                hwnd = ctypes.windll.user32.GetParent(self.winfo_id()) or self.winfo_id()
+                val = ctypes.c_int(1)
+                for attr in (20, 19):
+                    if ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                        hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)
+                    ) == 0:
+                        break
+        except Exception:
+            pass
+
+    def _ensure_visible(self) -> None:
+        self._reveal_after_id = None
+        if self._destroyed or not self.winfo_exists():
+            return
+        if not getattr(self.master, "_start_hidden", False):
+            try:
+                self.attributes("-alpha", 1.0)
+            except Exception:
+                pass
 
     def _focus_after_map(self) -> None:
         self._lift_after_id = None
-        if not self.winfo_exists():
+        if self._destroyed or not self.winfo_exists():
             return
         try:
             self.lift()
@@ -699,11 +828,13 @@ class ToolsAndCookiesDialog(DarkModal):
 
     def _arm_outside_dismiss(self) -> None:
         self._arm_after_id = None
-        if self.winfo_exists():
+        if not self._destroyed and self.winfo_exists():
             self._dismiss_armed = True
 
     def destroy(self) -> None:
-        for attr in ("_lift_after_id", "_arm_after_id"):
+        self._destroyed = True
+        self._check_gen += 1
+        for attr in ("_lift_after_id", "_arm_after_id", "_reveal_after_id", "_poll_after_id"):
             aid = getattr(self, attr, None)
             if aid is not None:
                 try:

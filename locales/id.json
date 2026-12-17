@@ -86,8 +86,8 @@
   "queue.status.completed": "Selesai",
   "queue.status.cancelled": "Dibatalkan",
   "queue.status.failed": "Gagal",
-  "queue.log.toggle_expanded": "▼ Log Konsol",
-  "queue.log.toggle_collapsed": "▶ Log Konsol",
+  "queue.log.toggle_expanded": "▼ Log",
+  "queue.log.toggle_collapsed": "▶ Log",
   "queue.log.error_badge": "Ada error",
   "queue.log.copy_selected": "Salin Pilihan",
   "queue.log.copy_all": "Salin Semua Log",
@@ -187,7 +187,7 @@
   "queue.clear_menu.all": "Semua",
   "queue.clear_menu.finished": "Bersihkan Selesai",
   "queue.clear_menu.pending": "Bersihkan Tertunda",
-  "queue.clear_menu.logs": "Bersihkan Log Konsol",
+  "queue.clear_menu.logs": "Bersihkan Log",
   "url.btn.add_queue": "Antrekan",
   "url.menu.add_queue": "Tambah ke Antrean",
   "media.quality_best": "Terbaik Tersedia",
@@ -243,5 +243,8 @@
   "lang.ur": "Urdu",
   "lang.vi": "Vietnam",
   "lang.zh": "Mandarin",
-  "url.invalid_input": "Masukkan URL http(s) yang valid"
+  "url.invalid_input": "Masukkan URL http(s) yang valid",
+  "queue.btn.cancel_all": "Batalkan Semua",
+  "top.btn.console": "Log",
+  "console.window.title": "YT-Sniper — Log"
 }

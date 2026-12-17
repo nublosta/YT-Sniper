@@ -86,8 +86,8 @@
   "queue.status.completed": "Abgeschlossen",
   "queue.status.cancelled": "Abgebrochen",
   "queue.status.failed": "Fehlgeschlagen",
-  "queue.log.toggle_expanded": "▼ Konsolen-Log",
-  "queue.log.toggle_collapsed": "▶ Konsolen-Log",
+  "queue.log.toggle_expanded": "▼ Protokoll",
+  "queue.log.toggle_collapsed": "▶ Protokoll",
   "queue.log.error_badge": "Fehler protokolliert",
   "queue.log.copy_selected": "Auswahl kopieren",
   "queue.log.copy_all": "Alle Logs kopieren",
@@ -187,7 +187,7 @@
   "queue.clear_menu.all": "Alle",
   "queue.clear_menu.finished": "Abgeschlossene",
   "queue.clear_menu.pending": "Ausstehende",
-  "queue.clear_menu.logs": "Konsolenprotokoll",
+  "queue.clear_menu.logs": "Protokoll",
   "url.btn.add_queue": "Zur Warteschlange",
   "url.menu.add_queue": "Zur Warteschlange hinzufügen",
   "media.quality_best": "Beste verfügbar",
@@ -243,5 +243,8 @@
   "lang.ur": "Urdu",
   "lang.vi": "Vietnamesisch",
   "lang.zh": "Chinesisch",
-  "url.invalid_input": "Gültige http(s)-URL eingeben"
+  "url.invalid_input": "Gültige http(s)-URL eingeben",
+  "queue.btn.cancel_all": "Alle abbrechen",
+  "top.btn.console": "Protokoll",
+  "console.window.title": "YT-Sniper — Protokoll"
 }

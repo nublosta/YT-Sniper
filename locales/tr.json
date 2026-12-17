@@ -86,8 +86,8 @@
   "queue.status.completed": "Tamamlandı",
   "queue.status.cancelled": "İptal Edildi",
   "queue.status.failed": "Başarısız",
-  "queue.log.toggle_expanded": "▼ Konsol Günlüğü",
-  "queue.log.toggle_collapsed": "▶ Konsol Günlüğü",
+  "queue.log.toggle_expanded": "▼ Günlük",
+  "queue.log.toggle_collapsed": "▶ Günlük",
   "queue.log.error_badge": "Hata kaydedildi",
   "queue.log.copy_selected": "Seçileni Kopyala",
   "queue.log.copy_all": "Tüm Logları Kopyala",
@@ -187,7 +187,7 @@
   "queue.clear_menu.all": "Tümü",
   "queue.clear_menu.finished": "Bitenleri Temizle",
   "queue.clear_menu.pending": "Bekleyenleri Temizle",
-  "queue.clear_menu.logs": "Konsol Günlüğünü Temizle",
+  "queue.clear_menu.logs": "Günlüğü Temizle",
   "url.btn.add_queue": "Kuyruğa Ekle",
   "url.menu.add_queue": "Kuyruğa Ekle",
   "media.quality_best": "Mevcut En İyi",
@@ -243,5 +243,8 @@
   "lang.ur": "Urduca",
   "lang.vi": "Vietnamca",
   "lang.zh": "Çince",
-  "url.invalid_input": "Geçerli bir http(s) URL girin"
+  "url.invalid_input": "Geçerli bir http(s) URL girin",
+  "queue.btn.cancel_all": "Tümünü İptal Et",
+  "top.btn.console": "Günlük",
+  "console.window.title": "YT-Sniper — Günlük"
 }

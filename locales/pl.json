@@ -86,8 +86,8 @@
   "queue.status.completed": "Ukończono",
   "queue.status.cancelled": "Anulowano",
   "queue.status.failed": "Błąd",
-  "queue.log.toggle_expanded": "▼ Dziennik konsoli",
-  "queue.log.toggle_collapsed": "▶ Dziennik konsoli",
+  "queue.log.toggle_expanded": "▼ Dziennik",
+  "queue.log.toggle_collapsed": "▶ Dziennik",
   "queue.log.error_badge": "Zapisano błąd",
   "queue.log.copy_selected": "Kopiuj zaznaczone",
   "queue.log.copy_all": "Kopiuj wszystkie logi",
@@ -187,7 +187,7 @@
   "queue.clear_menu.all": "Wszystko",
   "queue.clear_menu.finished": "Ukończone",
   "queue.clear_menu.pending": "Oczekujące",
-  "queue.clear_menu.logs": "Dziennik konsoli",
+  "queue.clear_menu.logs": "Dziennik",
   "url.btn.add_queue": "Do kolejki",
   "url.menu.add_queue": "Dodaj do kolejki",
   "media.quality_best": "Najlepsza dostępna",
@@ -243,5 +243,8 @@
   "lang.ur": "Urdu",
   "lang.vi": "Wietnamski",
   "lang.zh": "Chiński",
-  "url.invalid_input": "Wpisz prawidłowy adres http(s) URL"
+  "url.invalid_input": "Wpisz prawidłowy adres http(s) URL",
+  "queue.btn.cancel_all": "Anuluj wszystko",
+  "top.btn.console": "Dziennik",
+  "console.window.title": "YT-Sniper — Dziennik"
 }

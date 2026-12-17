@@ -86,8 +86,8 @@
   "queue.status.completed": "Completado",
   "queue.status.cancelled": "Cancelado",
   "queue.status.failed": "Fallido",
-  "queue.log.toggle_expanded": "▼ Registro de consola",
-  "queue.log.toggle_collapsed": "▶ Registro de consola",
+  "queue.log.toggle_expanded": "▼ Registro",
+  "queue.log.toggle_collapsed": "▶ Registro",
   "queue.log.error_badge": "Error registrado",
   "queue.log.copy_selected": "Copiar selección",
   "queue.log.copy_all": "Copiar todos los logs",
@@ -187,7 +187,7 @@
   "queue.clear_menu.all": "Todo",
   "queue.clear_menu.finished": "Completadas",
   "queue.clear_menu.pending": "Pendientes",
-  "queue.clear_menu.logs": "Registro de consola",
+  "queue.clear_menu.logs": "Registro",
   "url.btn.add_queue": "A la cola",
   "url.menu.add_queue": "Añadir a la cola",
   "media.quality_best": "Mejor disponible",
@@ -243,5 +243,8 @@
   "lang.ur": "Urdu",
   "lang.vi": "Vietnamita",
   "lang.zh": "Chino",
-  "url.invalid_input": "Introduce una URL http(s) válida"
+  "url.invalid_input": "Introduce una URL http(s) válida",
+  "queue.btn.cancel_all": "Cancelar todo",
+  "top.btn.console": "Registro",
+  "console.window.title": "YT-Sniper — Registro"
 }

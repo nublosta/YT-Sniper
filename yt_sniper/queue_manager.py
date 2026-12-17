@@ -204,6 +204,50 @@ class DownloadQueueManager:
                     )
         return ids
 
+    def cancel_all(self) -> list[str]:
+        """Cancel all active (downloading/merging) and queued jobs."""
+        cancelled_jobs: list[DownloadJob] = []
+        active_job: DownloadJob | None = None
+        with self._lock:
+            active_id = self._active_id
+            for jid, job in self._jobs.items():
+                if jid == active_id or job.status in (JobStatus.DOWNLOADING, JobStatus.MERGING):
+                    active_job = job
+                elif job.status == JobStatus.QUEUED:
+                    job.status = JobStatus.CANCELLED
+                    job.error_key = "err.cancelled_by_user"
+                    job.error_kwargs = {}
+                    job.progress = DownloadProgress(
+                        percent=job.progress.percent,
+                        stage="Cancelled",
+                        detail=t("err.cancelled_by_user"),
+                        detail_key="err.cancelled_by_user",
+                    )
+                    cancelled_jobs.append(job)
+
+        cancelled_ids = [j.job_id for j in cancelled_jobs]
+        if active_job is not None:
+            killed = self.engine.cancel_active_download()
+            cancelled_ids.insert(0, active_job.job_id)
+            if not killed:
+                active_job.status = JobStatus.CANCELLED
+                active_job.error_key = "err.cancelled_by_user"
+                active_job.error_kwargs = {}
+                active_job.progress = DownloadProgress(
+                    percent=active_job.progress.percent,
+                    stage="Cancelled",
+                    detail=t("err.cancelled_by_user"),
+                    detail_key="err.cancelled_by_user",
+                )
+                with self._lock:
+                    if self._active_id == active_job.job_id:
+                        self._active_id = None
+                self.on_job_updated(active_job)
+
+        for job in cancelled_jobs:
+            self.on_job_updated(job)
+        return cancelled_ids
+
     def shutdown(self) -> None:
         self._stopping = True
         self.engine.cancel_active_download()

@@ -86,8 +86,8 @@
   "queue.status.completed": "Completed",
   "queue.status.cancelled": "Cancelled",
   "queue.status.failed": "Failed",
-  "queue.log.toggle_expanded": "▼ Console Log",
-  "queue.log.toggle_collapsed": "▶ Console Log",
+  "queue.log.toggle_expanded": "▼ Log",
+  "queue.log.toggle_collapsed": "▶ Log",
   "queue.log.error_badge": "Error logged",
   "queue.log.copy_selected": "Copy Selected",
   "queue.log.copy_all": "Copy All Logs",
@@ -187,7 +187,7 @@
   "queue.clear_menu.all": "All",
   "queue.clear_menu.finished": "Clear Finished",
   "queue.clear_menu.pending": "Clear Pending",
-  "queue.clear_menu.logs": "Clear Console Log",
+  "queue.clear_menu.logs": "Clear Log",
   "url.btn.add_queue": "Add to Queue",
   "url.menu.add_queue": "Add to Queue",
   "media.quality_best": "Best Available",
@@ -243,5 +243,8 @@
   "lang.ur": "Urdu",
   "lang.vi": "Vietnamese",
   "lang.zh": "Chinese",
-  "url.invalid_input": "Enter a valid http(s) URL"
+  "url.invalid_input": "Enter a valid http(s) URL",
+  "queue.btn.cancel_all": "Cancel All",
+  "top.btn.console": "Log",
+  "console.window.title": "YT-Sniper — Log"
 }

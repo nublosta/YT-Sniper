@@ -86,8 +86,8 @@
   "queue.status.completed": "Завершено",
   "queue.status.cancelled": "Скасовано",
   "queue.status.failed": "Помилка",
-  "queue.log.toggle_expanded": "▼ Журнал консолі",
-  "queue.log.toggle_collapsed": "▶ Журнал консолі",
+  "queue.log.toggle_expanded": "▼ Журнал",
+  "queue.log.toggle_collapsed": "▶ Журнал",
   "queue.log.error_badge": "Є помилка",
   "queue.log.copy_selected": "Копіювати вибране",
   "queue.log.copy_all": "Копіювати всі логи",
@@ -187,7 +187,7 @@
   "queue.clear_menu.all": "Усе",
   "queue.clear_menu.finished": "Завершені",
   "queue.clear_menu.pending": "Непочаті",
-  "queue.clear_menu.logs": "Журнал консолі",
+  "queue.clear_menu.logs": "Журнал",
   "url.btn.add_queue": "У чергу",
   "url.menu.add_queue": "Додати в чергу",
   "media.quality_best": "Найкраща якість",
@@ -243,5 +243,8 @@
   "lang.ur": "Урду",
   "lang.vi": "В'єтнамська",
   "lang.zh": "Китайська",
-  "url.invalid_input": "Введіть коректний http(s) URL"
+  "url.invalid_input": "Введіть коректний http(s) URL",
+  "queue.btn.cancel_all": "Скасувати всі",
+  "top.btn.console": "Журнал",
+  "console.window.title": "YT-Sniper — Журнал"
 }

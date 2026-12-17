@@ -86,8 +86,8 @@
   "queue.status.completed": "पूर्ण",
   "queue.status.cancelled": "रद्द",
   "queue.status.failed": "विफल",
-  "queue.log.toggle_expanded": "▼ कंसोल लॉग",
-  "queue.log.toggle_collapsed": "▶ कंसोल लॉग",
+  "queue.log.toggle_expanded": "▼ लॉग",
+  "queue.log.toggle_collapsed": "▶ लॉग",
   "queue.log.error_badge": "त्रुटि दर्ज",
   "queue.log.copy_selected": "चयनित कॉपी करें",
   "queue.log.copy_all": "सभी लॉग कॉपी करें",
@@ -187,7 +187,7 @@
   "queue.clear_menu.all": "सभी",
   "queue.clear_menu.finished": "पूर्ण हटाएं",
   "queue.clear_menu.pending": "लंबित हटाएं",
-  "queue.clear_menu.logs": "कंसोल लॉग साफ़ करें",
+  "queue.clear_menu.logs": "लॉग साफ़ करें",
   "url.btn.add_queue": "कतार में जोड़ें",
   "url.menu.add_queue": "कतार में जोड़ें",
   "media.quality_best": "सर्वोत्तम उपलब्ध",
@@ -243,5 +243,8 @@
   "lang.ur": "उर्दू",
   "lang.vi": "वियतनामी",
   "lang.zh": "चीनी",
-  "url.invalid_input": "मान्य http(s) URL दर्ज करें"
+  "url.invalid_input": "मान्य http(s) URL दर्ज करें",
+  "queue.btn.cancel_all": "सभी रद्द करें",
+  "top.btn.console": "लॉग",
+  "console.window.title": "YT-Sniper — लॉग"
 }

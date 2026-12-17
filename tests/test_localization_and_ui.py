@@ -280,7 +280,9 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertIsNone(app._reveal_after_id)
                 self.assertAlmostEqual(float(app.attributes("-alpha")), 0.0, places=2)
                 self.assertEqual(get_language(), "en")
-                self.assertEqual(app.queue_panel.log.winfo_manager(), "grid")
+                self.assertFalse(hasattr(app.queue_panel, "log"))
+                self.assertFalse(hasattr(app.queue_panel, "log_toggle_btn"))
+                self.assertTrue(hasattr(app.top_bar, "console_btn"))
                 self.assertFalse(hasattr(app.media_card, "speed_hint_lbl"))
                 # Empty queue list and its scrollbar must stay hidden on startup
                 list_outer = getattr(app.queue_panel.list, "_parent_frame", app.queue_panel.list)
@@ -493,43 +495,22 @@ class LocalizationAndUITests(unittest.TestCase):
                 app._on_language_changed("de")
                 self.assertEqual(app.url_bar.entry.get(), "https://youtu.be/dQw4w9WgXcQ")
 
-                # Verify collapsible Console Log keeps toggle bar 100% visible with zero vertical jump
-                app.log("Info before collapse")
-                btn = app.queue_panel.log_toggle_btn
-                exp_w, exp_h = app.winfo_width(), app.winfo_height()
-                exp_min = tk.Tk.minsize(app)
-                exp_toggle_y = btn.winfo_rooty() - app.winfo_rooty()
-                exp_toggle_bottom = btn.winfo_rooty() + btn.winfo_height() - app.winfo_rooty()
-                self.assertLessEqual(exp_toggle_bottom, exp_h)
-
-                app.queue_panel.toggle_log()
-                app.update()
-                col_h = app.winfo_height()
-                col_min = tk.Tk.minsize(app)
-                col_toggle_y = btn.winfo_rooty() - app.winfo_rooty()
-                col_toggle_bottom = btn.winfo_rooty() + btn.winfo_height() - app.winfo_rooty()
-                self.assertTrue(app.queue_panel.is_log_collapsed)
-                self.assertTrue(cfg.log_collapsed)
-                self.assertEqual(app.queue_panel.log.winfo_manager(), "")
-                self.assertLess(col_h, exp_h)
-                self.assertLess(col_min[1], exp_min[1])
-                self.assertLessEqual(col_toggle_bottom, col_h)
-                self.assertLessEqual(abs(col_toggle_y - exp_toggle_y), 4)
-
+                # Verify standalone Console Log buffering & error indicator when closed
+                app.log("Info before open")
+                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 0)
                 app.log("Fetch failed: simulated error", is_error=True)
                 app.update()
-                self.assertEqual(app.queue_panel.log_error_badge.winfo_manager(), "grid")
+                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 1)
 
-                app.queue_panel.toggle_log()
+                cwin = app.open_console_window()
                 app.update()
-                self.assertFalse(app.queue_panel.is_log_collapsed)
-                self.assertFalse(cfg.log_collapsed)
-                self.assertEqual(app.queue_panel.log.winfo_manager(), "grid")
-                self.assertEqual(app.queue_panel.log_error_badge.winfo_manager(), "")
-                self.assertEqual(app.winfo_width(), exp_w)
-                log_text = app.queue_panel.log.get("1.0", "end-1c")
-                self.assertIn("Info before collapse", log_text)
+                self.assertIsNotNone(cwin)
+                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 0)
+                log_text = cwin.textbox.get("1.0", "end-1c")
+                self.assertIn("Info before open", log_text)
                 self.assertIn("Fetch failed: simulated error", log_text)
+                cwin.close()
+                app.update()
 
                 # Verify ToolsAndCookiesDialog reveals after show(), handles slow close cleanly, & avoids duplicates
                 import threading
@@ -664,13 +645,6 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertEqual(app.url_bar.paste_btn.cget("text"), t("url.btn.paste_fetch"))
                 self.assertEqual(app.media_card.add_btn.cget("text"), t("media.btn.download"))
 
-                # Verify collapsed Console Log stays collapsed when jobs are queued/updated
-                app.queue_panel.set_log_collapsed(True)
-                app.update()
-                self.assertTrue(app.queue_panel.is_log_collapsed)
-                self.assertFalse(app.queue_panel.is_log_expanded)
-                self.assertEqual(app.queue_panel.log.winfo_manager(), "")
-
                 # Verify split Clear Finished vs Clear Cancelled & Failed, Retry (↻), and URL auto-clear
                 with patch.object(app.queue, "enqueue") as mock_enq:
                     app.queue_panel._clear_pending()
@@ -710,8 +684,6 @@ class LocalizationAndUITests(unittest.TestCase):
                     for job_item in (q_a, q_wait1, q_wait2, q_done, q_fail, q_canc):
                         app.queue_panel.update_job(job_item)
                     app.update()
-                    self.assertTrue(app.queue_panel.is_log_collapsed)
-                    self.assertEqual(app.queue_panel.log.winfo_manager(), "")
                     self.assertEqual(app.queue_panel._active_id, "q-active")
                     self.assertEqual(app.queue_panel.rows["q-active"].winfo_manager(), "")
                     self.assertEqual(app.queue_panel.rows["q-wait1"].winfo_manager(), "grid")
@@ -785,7 +757,6 @@ class LocalizationAndUITests(unittest.TestCase):
                     app.queue_panel._active_id = None
                     app.queue_panel._clear_finished()
                     app._sync_queue_mode()
-                    app.queue_panel.set_log_collapsed(False)
                     app.update()
                     self.assertEqual(list_outer.winfo_manager(), "")
                     self.assertEqual(app.url_bar.fetch_btn.cget("text"), t("url.btn.fetch"))
@@ -821,9 +792,9 @@ class LocalizationAndUITests(unittest.TestCase):
                 app.update()
                 self.assertEqual(list_outer.winfo_manager(), "")
 
-                # Verify Clear Console Log clears log content from disabled widget
+                # Verify Clear Console Log clears log buffer cleanly
                 app.queue_panel.clear_logs()
-                self.assertEqual(app.queue_panel.log.get("1.0", "end-1c").strip(), "")
+                self.assertEqual(list(app._log_buffer), [])
             finally:
                 app.on_close()
 
@@ -2684,39 +2655,22 @@ class LocalizationAndUITests(unittest.TestCase):
                 app.update()
 
                 self.assertEqual(list_outer.winfo_manager(), "grid")
-                self.assertLessEqual(list_outer.winfo_height(), 110)
-                self.assertLessEqual(list_outer.winfo_reqheight(), 110)
+                self.assertLessEqual(list_outer.winfo_height(), 150)
+                self.assertLessEqual(list_outer.winfo_reqheight(), 150)
+                self.assertFalse(hasattr(app.queue_panel, "log"))
+                self.assertFalse(hasattr(app.queue_panel, "log_toggle_btn"))
 
                 win_h = app.winfo_height()
-                toggle_bottom = (
-                    app.queue_panel.log_toggle_btn.winfo_rooty()
-                    + app.queue_panel.log_toggle_btn.winfo_height()
+                list_bottom = (
+                    list_outer.winfo_rooty()
+                    + list_outer.winfo_height()
                     - app.winfo_rooty()
                 )
-                log_bottom = (
-                    app.queue_panel.log.winfo_rooty()
-                    + app.queue_panel.log.winfo_height()
-                    - app.winfo_rooty()
-                )
-                self.assertLessEqual(toggle_bottom, win_h)
-                self.assertLessEqual(log_bottom, win_h)
+                self.assertLessEqual(list_bottom, win_h)
 
                 sb = getattr(app.queue_panel.list, "_scrollbar", None)
                 if sb is not None:
                     self.assertEqual(sb.winfo_manager(), "grid")
-
-                # Collapsing Console Log with 8 completed items still keeps toggle button inside window
-                app.queue_panel.toggle_log()
-                app.update()
-                col_toggle_bottom = (
-                    app.queue_panel.log_toggle_btn.winfo_rooty()
-                    + app.queue_panel.log_toggle_btn.winfo_height()
-                    - app.winfo_rooty()
-                )
-                self.assertLessEqual(col_toggle_bottom, app.winfo_height())
-
-                app.queue_panel.toggle_log()
-                app.update()
 
                 # Clear All collapses list cleanly and restores original compact height & minsize
                 cleared = app.queue_panel._clear_all()
@@ -2913,6 +2867,9 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertEqual(int(app.queue_panel._clear_opt_pending.grid_info()["row"]), 4)
                 self.assertEqual(int(app.queue_panel._clear_opt_logs.grid_info()["row"]), 6)
                 self.assertEqual(app.queue_panel._clear_opt_all.cget("text"), "All")
+                self.assertEqual(app.queue_panel._clear_opt_all.cget("font").cget("weight"), "bold")
+                self.assertEqual(app.queue_panel._clear_sep_top.cget("bg"), "#475569")
+                self.assertGreaterEqual(app.queue_panel._clear_sep_top.winfo_height(), 1)
 
                 app._on_language_changed("uk")
                 app.update()
@@ -2954,7 +2911,6 @@ class LocalizationAndUITests(unittest.TestCase):
             tmp_path = Path(td)
             cfg = AppConfig(settings_path=tmp_path / "settings.json")
             cfg.language = "en"
-            cfg.log_collapsed = False
             app = YTSniperApp(cfg, start_hidden=True)
             try:
                 app.update()
@@ -2962,38 +2918,42 @@ class LocalizationAndUITests(unittest.TestCase):
                 win_h = app.winfo_height()
                 qp = app.queue_panel
                 qp_bot = qp.winfo_rooty() + qp.winfo_height() - ry
-                log_bot = qp.log.winfo_rooty() + qp.log.winfo_height() - ry
+                act_bot = qp._active_frame.winfo_rooty() + qp._active_frame.winfo_height() - ry
 
-                self.assertLessEqual(qp_bot - log_bot, 14)
-                self.assertLessEqual(win_h - log_bot, 26)
+                # Log-free QueuePanel sits snugly below _active_frame with zero dead gap
+                self.assertFalse(hasattr(qp, "log"))
+                self.assertLessEqual(qp_bot - act_bot, 16)
+                self.assertLessEqual(win_h - act_bot, 28)
 
-                # Stretching the window taller expands Console Log smoothly without dead gap below it
-                app._adjust_window_height(120)
+                # Adding queued/completed items + snapping taller gives all vertical space to queue list
+                for i in range(6):
+                    j = DownloadJob(
+                        f"snap-{i}",
+                        f"https://youtu.be/{i:011d}",
+                        f"Snapped Video {i}",
+                        VideoFormatOption("1080p", 1080, 30, "137", "137"),
+                        status=JobStatus.COMPLETED,
+                    )
+                    with app.queue._lock:
+                        app.queue._jobs[j.job_id] = j
+                    qp.update_job(j)
                 app.update()
-                stretched_h = app.winfo_height()
+                base_list_h = qp.winfo_height()
+                list_outer = getattr(qp.list, "_parent_frame", qp.list)
+                base_lo_h = list_outer.winfo_height()
+
+                app._adjust_window_height(150)
+                app.update()
+                stretched_lo_h = list_outer.winfo_height()
                 stretched_qp_bot = qp.winfo_rooty() + qp.winfo_height() - app.winfo_rooty()
-                stretched_log_bot = qp.log.winfo_rooty() + qp.log.winfo_height() - app.winfo_rooty()
-                self.assertGreater(stretched_h, win_h)
-                self.assertLessEqual(stretched_qp_bot - stretched_log_bot, 14)
+                stretched_lo_bot = list_outer.winfo_rooty() + list_outer.winfo_height() - app.winfo_rooty()
+                self.assertGreater(qp.winfo_height(), base_list_h)
+                self.assertGreater(stretched_lo_h, base_lo_h + 100)
+                self.assertLessEqual(stretched_qp_bot - stretched_lo_bot, 16)
 
-                # Collapsing after stretch trims window snugly below the toggle button
-                app.queue_panel.toggle_log()
+                qp._clear_all()
                 app.update()
-                col_h = app.winfo_height()
-                tog_bot = (
-                    qp.log_toggle_btn.winfo_rooty()
-                    + qp.log_toggle_btn.winfo_height()
-                    - app.winfo_rooty()
-                )
-                self.assertLessEqual(tog_bot, col_h)
-                self.assertLessEqual(col_h - tog_bot, 24)
-
-                app.queue_panel.toggle_log()
-                app.update()
-                reexp_h = app.winfo_height()
-                reexp_log_bot = qp.log.winfo_rooty() + qp.log.winfo_height() - app.winfo_rooty()
-                self.assertLessEqual(reexp_log_bot, reexp_h)
-                self.assertLessEqual(reexp_h - reexp_log_bot, 26)
+                self.assertEqual(list_outer.winfo_manager(), "")
             finally:
                 app.on_close()
 
@@ -3158,6 +3118,216 @@ class LocalizationAndUITests(unittest.TestCase):
             finally:
                 set_language(prev_lang)
                 app.on_close()
+
+    def test_cancel_all_button_placement_styling_localization_and_behavior(self) -> None:
+        locales_dir = get_locales_dir()
+        self.assertEqual(
+            json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))["queue.btn.cancel_all"],
+            "Cancel All",
+        )
+        self.assertEqual(
+            json.loads((locales_dir / "uk.json").read_text(encoding="utf-8"))["queue.btn.cancel_all"],
+            "Скасувати всі",
+        )
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.set_language("en")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+                qp = app.queue_panel
+                # Cancel All sits immediately to the left of Change Folder in Queue header
+                col_cancel = int(qp.cancel_all_btn.grid_info()["column"])
+                col_change = int(qp.change_folder_btn.grid_info()["column"])
+                col_open = int(qp.open_folder_btn.grid_info()["column"])
+                col_clear = int(qp.clear_menu_btn.grid_info()["column"])
+                self.assertEqual((col_cancel, col_change, col_open, col_clear), (2, 3, 4, 5))
+                self.assertLess(qp.cancel_all_btn.winfo_rootx(), qp.change_folder_btn.winfo_rootx())
+
+                # Disabled muted styling on idle
+                self.assertEqual(qp.cancel_all_btn.cget("state"), "disabled")
+                self.assertEqual(qp.cancel_all_btn.cget("fg_color"), THEME["secondary"])
+                self.assertEqual(qp.cancel_all_btn.cget("text"), "Cancel All")
+
+                app._on_language_changed("uk")
+                app.update()
+                self.assertEqual(qp.cancel_all_btn.cget("text"), "Скасувати всі")
+
+                # Add active DOWNLOADING + two QUEUED jobs
+                j_act = DownloadJob("ca-act", "https://youtu.be/00000000011", "Active", VideoFormatOption("1080p", 1080, 30, "137", "137"), status=JobStatus.DOWNLOADING)
+                j_q1 = DownloadJob("ca-q1", "https://youtu.be/00000000012", "Queued 1", VideoFormatOption("1080p", 1080, 30, "137", "137"), status=JobStatus.QUEUED)
+                j_q2 = DownloadJob("ca-q2", "https://youtu.be/00000000013", "Queued 2", VideoFormatOption("1080p", 1080, 30, "137", "137"), status=JobStatus.QUEUED)
+                with app.queue._lock:
+                    app.queue._jobs = {j.job_id: j for j in (j_act, j_q1, j_q2)}
+                    app.queue._active_id = "ca-act"
+                for j in (j_act, j_q1, j_q2):
+                    qp.update_job(j)
+                app._sync_queue_mode()
+                app.update()
+
+                self.assertEqual(qp.cancel_all_btn.cget("state"), "normal")
+                self.assertEqual(qp.cancel_all_btn.cget("fg_color"), THEME["accent"])
+                self.assertEqual(qp.cancel_all_btn.cget("hover_color"), THEME["accent_hover"])
+
+                # Clicking Cancel All stops active & cancels all queued items cleanly
+                with patch.object(app.engine, "cancel_active_download", return_value=False) as mock_kill:
+                    qp.cancel_all_btn.invoke()
+                    mock_kill.assert_called_once()
+                app.update()
+
+                self.assertEqual(j_act.status, JobStatus.CANCELLED)
+                self.assertEqual(j_q1.status, JobStatus.CANCELLED)
+                self.assertEqual(j_q2.status, JobStatus.CANCELLED)
+                self.assertFalse(app.queue.has_active_or_pending())
+                self.assertEqual(qp.cancel_all_btn.cget("state"), "disabled")
+                self.assertEqual(qp.cancel_all_btn.cget("fg_color"), THEME["secondary"])
+            finally:
+                set_language(prev_lang)
+                app.on_close()
+
+    def test_standalone_console_window_header_button_streaming_reuse_and_cleanup(self) -> None:
+        import time as _t
+
+        locales_dir = get_locales_dir()
+        for code, _ in SUPPORTED_LANGUAGES:
+            ldata = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+            self.assertNotIn("Журнал консолі", (ldata["top.btn.console"], ldata["console.window.title"], ldata["queue.clear_menu.logs"]))
+            self.assertNotIn("Console Log", (ldata["top.btn.console"], ldata["console.window.title"], ldata["queue.clear_menu.logs"]))
+        self.assertEqual(
+            json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))["top.btn.console"],
+            "Log",
+        )
+        self.assertEqual(
+            json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))["console.window.title"],
+            "YT-Sniper — Log",
+        )
+        self.assertEqual(
+            json.loads((locales_dir / "uk.json").read_text(encoding="utf-8"))["top.btn.console"],
+            "Журнал",
+        )
+        self.assertEqual(
+            json.loads((locales_dir / "uk.json").read_text(encoding="utf-8"))["console.window.title"],
+            "YT-Sniper — Журнал",
+        )
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.set_language("en")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+                # Console button sits immediately to the right of Tools & Cookies
+                self.assertGreater(app.top_bar.console_btn.winfo_rootx(), app.top_bar.tools_btn.winfo_rootx())
+                self.assertEqual(app.top_bar.console_btn.cget("text"), "Log")
+
+                # Rapid aria2c/info/WARNING lines must NOT trigger console_btn.configure flicker
+                with patch.object(app.top_bar.console_btn, "configure", wraps=app.top_bar.console_btn.configure) as mock_btn_cfg:
+                    for i in range(50):
+                        app.log(f"[#56f3ac {i}MiB/100MiB({i}%) CN:16 DL:12MiB ETA:4s]")
+                    app.log("WARNING: sample warning message")
+                    mock_btn_cfg.assert_not_called()
+                    self.assertFalse(app.top_bar.has_console_error_indicator)
+
+                    # Multiple error lines transition border state only once (no per-line re-configure)
+                    app.log("ERROR: first error")
+                    app.log("ERROR: second error")
+                    app.log("✖ third error", is_error=True)
+                    self.assertEqual(mock_btn_cfg.call_count, 1)
+                app.update()
+                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 1)
+
+                # Invoke header button to open standalone Console window (with smooth reveal)
+                from yt_sniper.ui.console_window import ConsoleLogWindow
+
+                app._start_hidden = False
+                try:
+                    with patch.object(
+                        ConsoleLogWindow,
+                        "_position_window",
+                        autospec=True,
+                        side_effect=lambda win: win.geometry("760x460+-32000+-32000"),
+                    ):
+                        app.top_bar.console_btn.invoke()
+                        cwin = app._console_window
+                        self.assertIsNotNone(cwin)
+                        assert cwin is not None
+                        self.assertEqual(cwin.state(), "normal")
+                        self.assertEqual(cwin.title(), "YT-Sniper — Log")
+                        self.assertEqual(cwin.header_lbl.cget("text"), "Log")
+                        self.assertEqual(tk.Tk.minsize(cwin), (520, 300))
+                        # Verify smooth deferred alpha reveal timer completes cleanly
+                        deadline = _t.monotonic() + 0.5
+                        while _t.monotonic() < deadline and cwin._reveal_after_id is not None:
+                            app.update()
+                            _t.sleep(0.01)
+                        self.assertAlmostEqual(float(cwin.attributes("-alpha")), 1.0, places=2)
+                finally:
+                    app._start_hidden = True
+
+                # Error cue clears once Console is opened and buffer is loaded
+                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 0)
+                initial_txt = cwin.textbox.get("1.0", "end-1c")
+                self.assertIn("WARNING: sample warning message", initial_txt)
+                self.assertIn("ERROR: first error", initial_txt)
+
+                # Re-opening reuses the exact same window instance instead of spawning a duplicate
+                with patch.object(cwin, "focus_existing", wraps=cwin.focus_existing) as mock_focus:
+                    reused = app.open_console_window()
+                    self.assertIs(reused, cwin)
+                    mock_focus.assert_called_once()
+
+                # Rapid live log streaming batches cleanly into open window & Copy works cleanly
+                for i in range(15):
+                    app.log(f"Live streamed log entry {i}")
+                app.update()
+                self.assertIn("Live streamed log entry 14", cwin.textbox.get("1.0", "end-1c"))
+                cwin._select_all()
+                cwin._copy_selection()
+                self.assertIn("Live streamed log entry 14", cwin.clipboard_get())
+
+                # Runtime language switch updates Console window title, header, and buttons
+                app._on_language_changed("uk")
+                app.update()
+                self.assertEqual(app.top_bar.console_btn.cget("text"), "Журнал")
+                self.assertEqual(cwin.title(), "YT-Sniper — Журнал")
+                self.assertEqual(cwin.header_lbl.cget("text"), "Журнал")
+
+                # Clear logs clears both open window & internal buffer
+                cwin._clear_clicked()
+                self.assertEqual(cwin.textbox.get("1.0", "end-1c").strip(), "")
+                self.assertEqual(list(app._log_buffer), [])
+
+                # Graceful close detaches window without breaking subsequent background logging
+                cwin.close()
+                app.update()
+                self.assertIsNone(app._console_window)
+                app.log("Post-close buffered line")
+                self.assertIn("Post-close buffered line", list(app._log_buffer))
+
+                # Opening again restores buffered post-close lines, and app.on_close() destroys it cleanly
+                cwin2 = app.open_console_window()
+                app.update()
+                self.assertIsNotNone(cwin2)
+                assert cwin2 is not None
+                self.assertIn("Post-close buffered line", cwin2.textbox.get("1.0", "end-1c"))
+                app.on_close()
+                self.assertIsNone(app._console_window)
+                self.assertTrue(cwin2._destroyed)
+                return
+            finally:
+                set_language(prev_lang)
+                if app._window_exists if hasattr(app, "_window_exists") else False:
+                    pass
+                try:
+                    if not app._closing:
+                        app.on_close()
+                except Exception:
+                    pass
 
 
 if __name__ == "__main__":

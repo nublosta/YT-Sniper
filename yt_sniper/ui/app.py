@@ -4,6 +4,7 @@ import ctypes
 import re
 import threading
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Callable
 
@@ -30,6 +31,7 @@ from ..models import (
     VideoFormatOption,
 )
 from ..queue_manager import DownloadQueueManager
+from .console_window import ConsoleLogWindow
 from .dialogs import AuthRequiredDialog, DependencyGuideDialog, ErrorDialog, ToolsAndCookiesDialog
 from .media_card import MediaCard
 from .queue_panel import QueuePanel
@@ -40,6 +42,13 @@ BASE_WIDTH = 980
 MIN_WIDTH = 860
 OUTER_GRID_PAD_Y = 60
 GEOMETRY_RE = re.compile(r"^(?P<w>\d+)x(?P<h>\d+)(?P<pos>[+-]-?\d+[+-]-?\d+)?$")
+
+
+def _is_error_log_line(line: str, is_error: bool = False) -> bool:
+    if is_error:
+        return True
+    stripped = (line or "").lstrip()
+    return stripped.startswith(("ERROR:", "✖"))
 
 
 class YTSniperApp(ctk.CTk):
@@ -60,6 +69,8 @@ class YTSniperApp(ctk.CTk):
         self._closing = False
         self._is_fetching = False
         self._tools_dialog: ToolsAndCookiesDialog | None = None
+        self._console_window: ConsoleLogWindow | None = None
+        self._log_buffer: deque[str] = deque(maxlen=2000)
         self._reveal_after_id: str | None = None
         try:
             self.attributes("-alpha", 0.0)
@@ -91,6 +102,7 @@ class YTSniperApp(ctk.CTk):
             self.log,
             self._on_env_changed,
             on_open_tools=self.open_tools_dialog,
+            on_open_console=self.open_console_window,
             on_language_changed=self._on_language_changed,
         )
         self.top_bar.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
@@ -108,7 +120,7 @@ class YTSniperApp(ctk.CTk):
         self.queue = DownloadQueueManager(
             self.engine,
             on_job_updated=lambda j: self.ui_call(lambda job=j: self._on_job_updated(job)),
-            on_log=lambda l: self.ui_call(lambda line=l: self.queue_panel.append_log(line)),
+            on_log=lambda l: self.ui_call(lambda line=l: self.log(line)),
             on_auth_required=self._ask_auth_required,
         )
         self.queue_panel = QueuePanel(
@@ -117,12 +129,13 @@ class YTSniperApp(ctk.CTk):
             self.queue.cancel_job,
             self.queue.clear_finished,
             log_collapsed=self.config_.log_collapsed,
-            on_toggle_log=self._on_log_toggled,
             on_layout_changed=self._on_queue_layout_changed,
             on_folder_changed=self._on_download_folder_changed,
             on_clear_pending=self._clear_pending_jobs,
             on_clear_cancelled_failed=self.queue.clear_cancelled_failed,
             on_clear_all=self._clear_all_jobs,
+            on_cancel_all=self._cancel_all_jobs,
+            on_clear_logs=self.clear_logs,
             on_retry=self.retry_job,
         )
         self.queue_panel.grid(row=3, column=0, sticky="nsew", padx=14, pady=(6, 12))
@@ -381,8 +394,46 @@ class YTSniperApp(ctk.CTk):
             pass
 
     def log(self, line: str, is_error: bool = False) -> None:
-        if hasattr(self, "queue_panel"):
-            self.queue_panel.append_log(line, is_error=is_error)
+        self._log_buffer.append(line)
+        win = getattr(self, "_console_window", None)
+        if win is not None and win.winfo_exists():
+            win.append_line(line)
+        elif (
+            hasattr(self, "top_bar")
+            and not self.top_bar.has_console_error_indicator
+            and _is_error_log_line(line, is_error=is_error)
+        ):
+            self.top_bar.set_console_error_indicator(True)
+
+    def clear_logs(self) -> None:
+        self._log_buffer.clear()
+        win = getattr(self, "_console_window", None)
+        if win is not None and win.winfo_exists():
+            win.clear_display()
+        if hasattr(self, "top_bar"):
+            self.top_bar.set_console_error_indicator(False)
+
+    def _on_console_closed(self) -> None:
+        self._console_window = None
+
+    def open_console_window(self) -> ConsoleLogWindow | None:
+        if self._closing:
+            return None
+        if hasattr(self, "top_bar"):
+            self.top_bar.set_console_error_indicator(False)
+        win = self._console_window
+        if win is not None and win.winfo_exists():
+            win.show()
+            return win
+        win = ConsoleLogWindow(
+            self,
+            initial_lines=list(self._log_buffer),
+            on_clear=self.clear_logs,
+            on_closed=self._on_console_closed,
+        )
+        self._console_window = win
+        win.show()
+        return win
 
     def _on_env_changed(self) -> None:
         if hasattr(self, "media_card"):
@@ -396,6 +447,8 @@ class YTSniperApp(ctk.CTk):
         self.url_bar.apply_language()
         self.media_card.apply_language()
         self.queue_panel.apply_language()
+        if self._console_window is not None and self._console_window.winfo_exists():
+            self._console_window.apply_language()
 
     def _on_download_folder_changed(self, target: Path) -> None:
         self.log(t("log.download_dir_changed", path=str(target)))
@@ -432,12 +485,6 @@ class YTSniperApp(ctk.CTk):
             self._last_list_delta = 0
             self._adjust_window_height(-delta)
 
-    def _on_log_toggled(self, collapsed: bool) -> None:
-        self.config_.set_log_collapsed(collapsed)
-        scale = self._scale()
-        delta = self.queue_panel.get_log_block_height(scale=scale, for_collapse=collapsed)
-        self._adjust_window_height(-delta if collapsed else delta)
-
     # ------------------------------------------------------------------ modals
     def _reload_environment(self) -> EnvironmentStatus:
         self.top_bar.refresh()
@@ -450,6 +497,12 @@ class YTSniperApp(ctk.CTk):
         busy = self.queue.has_active_or_pending()
         self.url_bar.set_queue_mode(busy)
         self.media_card.set_queue_mode(busy)
+        self.queue_panel.set_cancel_all_enabled(busy)
+
+    def _cancel_all_jobs(self) -> list[str]:
+        ids = self.queue.cancel_all()
+        self._sync_queue_mode()
+        return ids
 
     def _clear_pending_jobs(self) -> list[str]:
         ids = self.queue.clear_pending()
@@ -766,6 +819,12 @@ class YTSniperApp(ctk.CTk):
             except Exception:
                 pass
         self._tools_dialog = None
+        if self._console_window is not None and self._console_window.winfo_exists():
+            try:
+                self._console_window.close()
+            except Exception:
+                pass
+        self._console_window = None
         ToolsAndCookiesDialog.cleanup_root(self)
         self.top_bar.shutdown()
         self.url_bar.shutdown()

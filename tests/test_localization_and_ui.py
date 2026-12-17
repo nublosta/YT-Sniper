@@ -15,6 +15,7 @@ from yt_sniper.engine import (
     check_disk_space,
     estimate_job_size_bytes,
     format_audio_track_label,
+    format_subtitle_track_label,
     parse_metadata,
     translate_error,
 )
@@ -23,6 +24,7 @@ from yt_sniper.i18n import (
     SUPPORTED_LANGUAGES,
     detect_system_locale,
     get_language,
+    get_localized_language_name,
     normalize_locale_code,
     set_language,
     t,
@@ -1368,6 +1370,706 @@ class LocalizationAndUITests(unittest.TestCase):
                     self.assertNotIn("1st", app.media_card.audio_picker._title)
                 finally:
                     app.on_close()
+        finally:
+            set_language(prev_lang)
+
+    def test_audio_auto_dub_ai_badge_localized_and_no_duplicates(self) -> None:
+        locales_dir = get_locales_dir()
+        for code, expected_badge in (
+            ("en", "AI"),
+            ("uk", "ШІ"),
+            ("de", "KI"),
+            ("es", "IA"),
+            ("tr", "YZ"),
+        ):
+            data = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["media.audio_ai_badge"], expected_badge)
+
+        raw_info = {
+            "id": "autodub-test",
+            "title": "Auto-Dubbed Video",
+            "uploader": "Creator",
+            "duration": 180,
+            "language": "en",
+            "formats": [
+                {
+                    "format_id": "137",
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "height": 1080,
+                    "fps": 30,
+                },
+                {
+                    "format_id": "251-en",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "en",
+                    "format_note": "English original, medium",
+                    "abr": 128,
+                },
+                {
+                    "format_id": "251-es-human",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "es",
+                    "format_note": "Spanish (dubbed), medium",
+                    "abr": 128,
+                },
+                {
+                    "format_id": "251-es-auto",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "es",
+                    "format_note": "Spanish (dubbed-auto), medium",
+                    "abr": 128,
+                },
+                {
+                    "format_id": "250-ia-auto",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "ia",
+                    "format_note": "Interlingua dubbed-auto, low, DRC",
+                    "abr": 64,
+                },
+                {
+                    "format_id": "251-dubbed-auto",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "ca",
+                    "format_note": "Catalan, medium, DRC",
+                    "abr": 128,
+                },
+            ],
+            "subtitles": {},
+        }
+
+        prev_lang = get_language()
+        try:
+            set_language("en")
+            meta_en = parse_metadata("https://youtu.be/autodub-test", raw_info)
+            es_tracks = [a for a in meta_en.audio_options if a.language == "es"]
+            self.assertEqual(len(es_tracks), 2)
+            self.assertFalse(es_tracks[0].is_auto_dub)
+            self.assertEqual(es_tracks[0].label, "Spanish — 128 kbps")
+            self.assertNotIn("dubbed", es_tracks[0].label.lower())
+            self.assertTrue(es_tracks[1].is_auto_dub)
+            self.assertEqual(es_tracks[1].label, "Spanish (AI) — 128 kbps")
+            self.assertNotIn("dubbed-auto", es_tracks[1].label.lower())
+
+            en_orig = next(a for a in meta_en.audio_options if a.language == "en")
+            self.assertEqual(en_orig.label, "English (Original) — 128 kbps")
+
+            ia_en = next(a for a in meta_en.audio_options if a.language == "ia")
+            self.assertTrue(ia_en.is_auto_dub)
+            self.assertEqual(ia_en.label, "Interlingua (AI) — 64 kbps")
+
+            ca_en = next(a for a in meta_en.audio_options if a.language == "ca")
+            self.assertTrue(ca_en.is_auto_dub)
+            self.assertEqual(ca_en.label, "Catalan (AI) — 128 kbps")
+
+            set_language("uk")
+            meta_uk = parse_metadata("https://youtu.be/autodub-test", raw_info)
+            es_auto_uk = next(a for a in meta_uk.audio_options if a.language == "es" and a.is_auto_dub)
+            ia_uk = next(a for a in meta_uk.audio_options if a.language == "ia")
+            self.assertEqual(es_auto_uk.label, "Іспанська (ШІ) — 128 kbps")
+            self.assertEqual(ia_uk.label, "Інтерлінгва (ШІ) — 64 kbps")
+
+            set_language("es")
+            meta_es = parse_metadata("https://youtu.be/autodub-test", raw_info)
+            ia_es = next(a for a in meta_es.audio_options if a.language == "ia")
+            self.assertEqual(ia_es.label, "Interlingua (IA) — 64 kbps")
+
+            # Direct formatting never duplicates AI/ШІ badges
+            set_language("en")
+            self.assertEqual(
+                format_audio_track_label(
+                    AudioTrackOption("Spanish (AI)", "", "Dubbed", "251", None, is_auto_dub=True)
+                ),
+                "Spanish (AI)",
+            )
+            set_language("uk")
+            self.assertEqual(
+                format_audio_track_label(
+                    AudioTrackOption("Іспанська (ШІ)", "", "Dubbed", "251", None, is_auto_dub=True)
+                ),
+                "Іспанська (ШІ)",
+            )
+
+            # Live UI language switching in MediaCard updates summary & popup checkbox dynamically
+            with tempfile.TemporaryDirectory() as td:
+                tmp_path = Path(td)
+                cfg = AppConfig(settings_path=tmp_path / "settings.json")
+                cfg.set_language("en")
+                app = YTSniperApp(cfg, start_hidden=True)
+                try:
+                    set_language("en")
+                    tok = app.media_card.begin_loading(meta_en.url)
+                    app.media_card.show_metadata(tok, parse_metadata(meta_en.url, raw_info))
+                    app.update()
+
+                    auto_idx = next(
+                        i for i, a in enumerate(app.media_card.meta.audio_options)
+                        if a.language == "ia" and a.is_auto_dub
+                    )
+                    for i, var in enumerate(app.media_card.audio_picker._vars):
+                        var.set(i == auto_idx)
+                    app.media_card.audio_picker._update_summary()
+                    self.assertIn("Interlingua (AI)", app.media_card.audio_picker.cget("text"))
+                    self.assertNotIn("dubbed-auto", app.media_card.audio_picker.cget("text").lower())
+
+                    app._on_language_changed("uk")
+                    app.update()
+                    self.assertIn("Інтерлінгва (ШІ)", app.media_card.audio_picker.cget("text"))
+                    app.media_card.audio_picker._toggle_popup()
+                    app.update()
+                    cb_uk = app.media_card.audio_picker._checkboxes[auto_idx][0].cget("text")
+                    self.assertIn("Інтерлінгва (ШІ)", cb_uk)
+                    self.assertEqual(cb_uk.count("ШІ"), 1)
+                    app.media_card.audio_picker.close_popup()
+
+                    app._on_language_changed("de")
+                    app.update()
+                    self.assertIn("Interlingua (KI)", app.media_card.audio_picker.cget("text"))
+
+                    app._on_language_changed("en")
+                    app.update()
+                    self.assertIn("Interlingua (AI)", app.media_card.audio_picker.cget("text"))
+                finally:
+                    app.on_close()
+        finally:
+            set_language(prev_lang)
+
+    def test_pjDwgHgp4co_hls_auto_dub_propagates_to_dash_english_track(self) -> None:
+        pj_info = {
+            "id": "pjDwgHgp4co",
+            "title": "pjDwgHgp4co Multi-Track Test",
+            "uploader": "Channel",
+            "duration": 240,
+            "language": "uk",
+            "formats": [
+                {
+                    "format_id": "137",
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "height": 1080,
+                    "fps": 30,
+                },
+                # Original UK track (HLS + DASH)
+                {
+                    "format_id": "233-1",
+                    "vcodec": "none",
+                    "acodec": None,
+                    "audio_ext": "mp4",
+                    "resolution": "audio only",
+                    "protocol": "m3u8_native",
+                    "language": "uk",
+                    "format_note": "Ukrainian - original",
+                },
+                {
+                    "format_id": "140-1",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "language": "uk",
+                    "format_note": "medium",
+                    "abr": 129,
+                },
+                {
+                    "format_id": "251-1",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "language": "uk",
+                    "format_note": "medium",
+                    "abr": 129,
+                },
+                # Auto-dubbed English: HLS 233-0 (acodec=None) & 234-0 with en-US + dubbed-auto,
+                # paired with DASH 140/251 carrying bare language="en" & format_note="medium"
+                {
+                    "format_id": "233-0",
+                    "vcodec": "none",
+                    "acodec": None,
+                    "audio_ext": "mp4",
+                    "resolution": "audio only",
+                    "protocol": "m3u8_native",
+                    "language": "en-US",
+                    "format_note": "American English - dubbed-auto (default)",
+                },
+                {
+                    "format_id": "234-0",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "mp4",
+                    "protocol": "m3u8_native",
+                    "language": "en-US",
+                    "format_note": "American English - dubbed-auto (default)",
+                    "abr": 128,
+                },
+                {
+                    "format_id": "140",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "language": "en",
+                    "format_note": "medium",
+                    "abr": 129,
+                },
+                {
+                    "format_id": "251",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "language": "en",
+                    "format_note": "medium",
+                    "abr": 129,
+                },
+                # Explicit human dub in Spanish alongside an auto-dub track slot
+                {
+                    "format_id": "233-2",
+                    "vcodec": "none",
+                    "acodec": None,
+                    "audio_ext": "mp4",
+                    "resolution": "audio only",
+                    "protocol": "m3u8_native",
+                    "language": "es",
+                    "format_note": "Spanish - dubbed",
+                },
+                {
+                    "format_id": "251-2",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "language": "es",
+                    "format_note": "Spanish - dubbed, medium",
+                    "abr": 128,
+                },
+            ],
+            "subtitles": {},
+        }
+
+        # Variant 2: ONLY 233-0 (acodec=None) carries dubbed-auto alongside DASH en-US formats
+        pj_only_233_variant = {
+            "id": "pjDwgHgp4co-233only",
+            "title": "pjDwgHgp4co 233-only Test",
+            "uploader": "Channel",
+            "duration": 240,
+            "language": "uk",
+            "formats": [
+                fmt for fmt in pj_info["formats"] if fmt["format_id"] != "234-0"
+            ],
+            "subtitles": {},
+        }
+        for fmt in pj_only_233_variant["formats"]:
+            if fmt["format_id"] in ("140", "251"):
+                fmt["language"] = "en-US"
+
+        prev_lang = get_language()
+        try:
+            set_language("uk")
+            meta_uk = parse_metadata("https://youtu.be/pjDwgHgp4co", pj_info)
+            en_opts_uk = [a for a in meta_uk.audio_options if a.language.lower().startswith("en")]
+            self.assertEqual(len(en_opts_uk), 1)
+            en_uk = en_opts_uk[0]
+            self.assertTrue(en_uk.is_auto_dub)
+            self.assertIn(en_uk.best_format_id, ("140", "251"))
+            self.assertEqual(en_uk.m4a_format_id, "140")
+            self.assertEqual(en_uk.label, "Англійська (ШІ) — 129 kbps")
+
+            uk_orig = next(a for a in meta_uk.audio_options if a.language == "uk")
+            self.assertEqual(uk_orig.label, "Українська (Оригінал) — 129 kbps")
+
+            es_uk = next(a for a in meta_uk.audio_options if a.language == "es")
+            self.assertFalse(es_uk.is_auto_dub)
+            self.assertEqual(es_uk.label, "Іспанська — 128 kbps")
+            self.assertNotIn("dubbed", es_uk.label.lower())
+
+            # Check variant where only acodec=None HLS 233-0 has dubbed-auto
+            meta_233_uk = parse_metadata("https://youtu.be/pjDwgHgp4co", pj_only_233_variant)
+            en_233_uk = next(a for a in meta_233_uk.audio_options if a.language.lower().startswith("en"))
+            self.assertTrue(en_233_uk.is_auto_dub)
+            self.assertEqual(en_233_uk.label, "Англійська (ШІ) — 129 kbps")
+
+            set_language("en")
+            meta_en = parse_metadata("https://youtu.be/pjDwgHgp4co", pj_info)
+            uk_orig_en = next(a for a in meta_en.audio_options if a.language == "uk")
+            self.assertEqual(uk_orig_en.label, "Ukrainian (Original) — 129 kbps")
+            en_opts_en = [a for a in meta_en.audio_options if a.language.lower().startswith("en")]
+            self.assertEqual(len(en_opts_en), 1)
+            self.assertEqual(en_opts_en[0].label, "English (AI) — 129 kbps")
+            self.assertNotIn("dubbed-auto", en_opts_en[0].label.lower())
+
+            meta_233_en = parse_metadata("https://youtu.be/pjDwgHgp4co", pj_only_233_variant)
+            en_233_en = next(a for a in meta_233_en.audio_options if a.language.lower().startswith("en"))
+            self.assertEqual(en_233_en.label, "English (AI) — 129 kbps")
+        finally:
+            set_language(prev_lang)
+
+    def test_localized_audio_subtitle_languages_original_marker_and_runtime_switch(self) -> None:
+        raw_info = {
+            "id": "loc-tracks",
+            "title": "Localized Tracks",
+            "uploader": "Channel",
+            "duration": 180,
+            "language": "uk",
+            "formats": [
+                {
+                    "format_id": "137",
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "height": 1080,
+                    "fps": 30,
+                },
+                {
+                    "format_id": "251-uk",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "uk",
+                    "format_note": "Ukrainian (Original), medium",
+                    "abr": 128,
+                },
+                {
+                    "format_id": "251-en",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "en",
+                    "format_note": "American English - dubbed-auto (default)",
+                    "abr": 128,
+                },
+                {
+                    "format_id": "251-de",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "de",
+                    "format_note": "German, medium",
+                    "abr": 128,
+                },
+                {
+                    "format_id": "251-fr",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "fr",
+                    "format_note": "French, medium",
+                    "abr": 128,
+                },
+            ],
+            "subtitles": {
+                "en": [{"name": "English", "ext": "vtt"}],
+                "uk": [{"name": "Ukrainian", "ext": "vtt"}],
+                "de": [{"name": "German", "ext": "vtt"}],
+                "es-419": [{"name": "Spanish", "ext": "vtt"}],
+            },
+        }
+
+        prev_lang = get_language()
+        try:
+            for code, expected_orig in (
+                ("en", "Original"),
+                ("uk", "Оригінал"),
+                ("es", "Original"),
+                ("pt_BR", "Original"),
+                ("hi", "मूल"),
+                ("id", "Asli"),
+                ("tr", "Orijinal"),
+                ("pl", "Oryginał"),
+                ("de", "Original"),
+            ):
+                set_language(code)
+                self.assertEqual(t("media.audio_original"), expected_orig)
+                self.assertTrue(get_localized_language_name("uk"))
+
+            set_language("uk")
+            meta_uk = parse_metadata("https://youtu.be/loc-tracks", raw_info)
+            a_uk = {a.language: a.label for a in meta_uk.audio_options}
+            s_uk = {s.lang_code: s.label for s in meta_uk.subtitles}
+            self.assertEqual(a_uk["uk"], "Українська (Оригінал) — 128 kbps")
+            self.assertEqual(a_uk["en"], "Англійська (ШІ) — 128 kbps")
+            self.assertEqual(a_uk["de"], "Німецька — 128 kbps")
+            self.assertEqual(s_uk["uk"], "Українська (uk)")
+            self.assertEqual(s_uk["en"], "Англійська (en)")
+            self.assertEqual(s_uk["de"], "Німецька (de)")
+            self.assertEqual(s_uk["es-419"], "Іспанська (es-419)")
+
+            set_language("de")
+            meta_de = parse_metadata("https://youtu.be/loc-tracks", raw_info)
+            a_de = {a.language: a.label for a in meta_de.audio_options}
+            s_de = {s.lang_code: s.label for s in meta_de.subtitles}
+            self.assertEqual(a_de["uk"], "Ukrainisch (Original) — 128 kbps")
+            self.assertEqual(a_de["en"], "Englisch (KI) — 128 kbps")
+            self.assertEqual(a_de["de"], "Deutsch — 128 kbps")
+            self.assertEqual(s_de["uk"], "Ukrainisch (uk)")
+            self.assertEqual(s_de["en"], "Englisch (en)")
+            self.assertEqual(s_de["de"], "Deutsch (de)")
+
+            set_language("pl")
+            meta_pl = parse_metadata("https://youtu.be/loc-tracks", raw_info)
+            uk_pl = next(a for a in meta_pl.audio_options if a.language == "uk")
+            self.assertEqual(uk_pl.label, "Ukraiński (Oryginał) — 128 kbps")
+
+            set_language("tr")
+            meta_tr = parse_metadata("https://youtu.be/loc-tracks", raw_info)
+            uk_tr = next(a for a in meta_tr.audio_options if a.language == "uk")
+            en_tr = next(a for a in meta_tr.audio_options if a.language == "en")
+            self.assertEqual(uk_tr.label, "Ukraynaca (Orijinal) — 128 kbps")
+            self.assertEqual(en_tr.label, "İngilizce (YZ) — 128 kbps")
+
+            # No duplicate (Оригінал)/(Original) markers
+            set_language("uk")
+            self.assertEqual(
+                format_audio_track_label(AudioTrackOption("Українська (Оригінал)", "", "Original", "251", None)),
+                "Українська (Оригінал)",
+            )
+            set_language("en")
+            self.assertEqual(
+                format_audio_track_label(AudioTrackOption("Ukrainian (Original)", "", "Original", "251", None)),
+                "Ukrainian (Original)",
+            )
+
+            # Runtime UI language switch refreshes both audio_picker and sub_picker dynamically
+            with tempfile.TemporaryDirectory() as td:
+                tmp_path = Path(td)
+                cfg = AppConfig(settings_path=tmp_path / "settings.json")
+                cfg.set_language("en")
+                app = YTSniperApp(cfg, start_hidden=True)
+                try:
+                    set_language("en")
+                    tok = app.media_card.begin_loading(raw_info["id"])
+                    app.media_card.show_metadata(tok, parse_metadata("https://youtu.be/loc-tracks", raw_info))
+                    app.update()
+
+                    # Check default 1st audio (uk Original) and 1st sub (uk)
+                    self.assertIn("Ukrainian (Original)", app.media_card.audio_picker.cget("text"))
+                    de_sub_idx = next(i for i, s in enumerate(app.media_card.meta.subtitles) if s.lang_code == "de")
+                    app.media_card.sub_picker._vars[de_sub_idx].set(True)
+                    app.media_card.sub_picker._update_summary()
+                    self.assertIn("German (de)", app.media_card.sub_picker.cget("text"))
+
+                    app._on_language_changed("uk")
+                    app.update()
+                    self.assertIn("Українська (Оригінал)", app.media_card.audio_picker.cget("text"))
+                    self.assertIn("Німецька (de)", app.media_card.sub_picker.cget("text"))
+                    app.media_card.sub_picker._toggle_popup()
+                    app.update()
+                    self.assertEqual(
+                        app.media_card.sub_picker._checkboxes[de_sub_idx][0].cget("text"),
+                        "Німецька (de)",
+                    )
+                    app.media_card.sub_picker.close_popup()
+
+                    app._on_language_changed("de")
+                    app.update()
+                    self.assertIn("Ukrainisch (Original)", app.media_card.audio_picker.cget("text"))
+                    self.assertIn("Deutsch (de)", app.media_card.sub_picker.cget("text"))
+
+                    app._on_language_changed("en")
+                    app.update()
+                    self.assertIn("Ukrainian (Original)", app.media_card.audio_picker.cget("text"))
+                    self.assertIn("German (de)", app.media_card.sub_picker.cget("text"))
+                    self.assertEqual(
+                        format_subtitle_track_label(SubtitleTrackOption("en", "", False, "English")),
+                        "English (en)",
+                    )
+                finally:
+                    app.on_close()
+        finally:
+            set_language(prev_lang)
+
+    def test_no_duplicate_language_rows_for_dubbed_hls_and_dash_formats(self) -> None:
+        raw_info = {
+            "id": "dedup-dubbed",
+            "title": "Dubbed HLS + DASH Consolidation",
+            "uploader": "Channel",
+            "duration": 200,
+            "language": "uk",
+            "formats": [
+                {
+                    "format_id": "137",
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "height": 1080,
+                    "fps": 30,
+                },
+                # Original Ukrainian
+                {
+                    "format_id": "233-1",
+                    "vcodec": "none",
+                    "acodec": None,
+                    "audio_ext": "mp4",
+                    "resolution": "audio only",
+                    "protocol": "m3u8_native",
+                    "language": "uk",
+                    "format_note": "Ukrainian - original",
+                },
+                {
+                    "format_id": "251-1",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "language": "uk",
+                    "format_note": "medium",
+                    "abr": 129,
+                },
+                # Dutch: HLS 233-2 (dubbed, abr=None) + DASH 140-2/251-2 (medium, abr=129) -> must be 1 option
+                {
+                    "format_id": "233-2",
+                    "vcodec": "none",
+                    "acodec": None,
+                    "audio_ext": "mp4",
+                    "resolution": "audio only",
+                    "protocol": "m3u8_native",
+                    "language": "nl",
+                    "format_note": "Dutch - dubbed",
+                },
+                {
+                    "format_id": "140-2",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "language": "nl",
+                    "format_note": "medium",
+                    "abr": 128,
+                },
+                {
+                    "format_id": "251-2",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "language": "nl",
+                    "format_note": "medium",
+                    "abr": 129,
+                },
+                # Spanish: human dub (es-ES + es) AND AI auto-dub (es-419 dubbed-auto) -> 2 options
+                {
+                    "format_id": "233-3",
+                    "vcodec": "none",
+                    "acodec": None,
+                    "audio_ext": "mp4",
+                    "resolution": "audio only",
+                    "protocol": "m3u8_native",
+                    "language": "es-ES",
+                    "format_note": "Spanish - dubbed",
+                },
+                {
+                    "format_id": "251-3",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "language": "es",
+                    "format_note": "medium",
+                    "abr": 128,
+                },
+                {
+                    "format_id": "233-4",
+                    "vcodec": "none",
+                    "acodec": None,
+                    "audio_ext": "mp4",
+                    "resolution": "audio only",
+                    "protocol": "m3u8_native",
+                    "language": "es-419",
+                    "format_note": "Spanish - dubbed-auto",
+                },
+                {
+                    "format_id": "251-4",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "language": "es-419",
+                    "format_note": "Spanish - dubbed-auto, medium",
+                    "abr": 128,
+                },
+                # English: AI auto-dub + Audio Description -> 2 distinct options
+                {
+                    "format_id": "233-0",
+                    "vcodec": "none",
+                    "acodec": None,
+                    "audio_ext": "mp4",
+                    "resolution": "audio only",
+                    "protocol": "m3u8_native",
+                    "language": "en-US",
+                    "format_note": "American English - dubbed-auto (default)",
+                },
+                {
+                    "format_id": "251",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "language": "en",
+                    "format_note": "medium",
+                    "abr": 129,
+                },
+                {
+                    "format_id": "251-ad",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "language": "en",
+                    "format_note": "English - descriptive, medium",
+                    "abr": 64,
+                },
+            ],
+            "subtitles": {},
+        }
+
+        prev_lang = get_language()
+        try:
+            set_language("uk")
+            meta_uk = parse_metadata("https://youtu.be/dedup-dubbed", raw_info)
+
+            nl_uk = [a for a in meta_uk.audio_options if a.language.lower().startswith("nl")]
+            self.assertEqual(len(nl_uk), 1)
+            self.assertEqual(nl_uk[0].label, "Нідерландська — 129 kbps")
+            self.assertEqual(nl_uk[0].best_format_id, "251-2")
+            self.assertEqual(nl_uk[0].m4a_format_id, "140-2")
+
+            es_uk = [a for a in meta_uk.audio_options if a.language.lower().startswith("es")]
+            self.assertEqual(len(es_uk), 2)
+            self.assertFalse(es_uk[0].is_auto_dub)
+            self.assertEqual(es_uk[0].label, "Іспанська — 128 kbps")
+            self.assertEqual(es_uk[0].best_format_id, "251-3")
+            self.assertTrue(es_uk[1].is_auto_dub)
+            self.assertEqual(es_uk[1].label, "Іспанська (ШІ) — 128 kbps")
+            self.assertEqual(es_uk[1].best_format_id, "251-4")
+
+            uk_orig = [a for a in meta_uk.audio_options if a.language.lower().startswith("uk")]
+            self.assertEqual(len(uk_orig), 1)
+            self.assertEqual(uk_orig[0].label, "Українська (Оригінал) — 129 kbps")
+
+            en_uk = [a for a in meta_uk.audio_options if a.language.lower().startswith("en")]
+            self.assertEqual(len(en_uk), 2)
+            self.assertEqual([a.label for a in en_uk], [
+                "Англійська (Audio Description) — 64 kbps",
+                "Англійська (ШІ) — 129 kbps",
+            ])
+
+            set_language("en")
+            meta_en = parse_metadata("https://youtu.be/dedup-dubbed", raw_info)
+            nl_en = [a for a in meta_en.audio_options if a.language.lower().startswith("nl")]
+            self.assertEqual(len(nl_en), 1)
+            self.assertEqual(nl_en[0].label, "Dutch — 129 kbps")
         finally:
             set_language(prev_lang)
 

@@ -60,6 +60,7 @@ class AudioTrackOption:
     bitrate_kbps: int | None = None
     filesize_bytes: int | None = None
     note_label: str = ""
+    is_auto_dub: bool = False
 
 
 @dataclass
@@ -67,6 +68,7 @@ class SubtitleTrackOption:
     lang_code: str
     label: str
     is_auto: bool = False
+    raw_name: str = ""
 
 
 @dataclass

@@ -11,7 +11,7 @@ import requests
 from PIL import Image
 
 from ..config import THEME
-from ..engine import format_audio_track_label, sort_subtitle_options
+from ..engine import format_audio_track_label, format_subtitle_track_label, sort_subtitle_options
 from ..i18n import t
 from ..models import DownloadJob, VideoMetadata
 from .top_bar import _HoverTooltip
@@ -28,6 +28,17 @@ def _widget_inside(widget: tk.Misc | None, container: tk.Misc | None) -> bool:
         return w_path == c_path or w_path.startswith(c_path + ".")
     except Exception:
         return False
+
+
+def _audio_search_key(opt) -> str:
+    extra = f" {t('media.audio_ai_badge')} ai auto" if getattr(opt, "is_auto_dub", False) else ""
+    note = getattr(opt, "note_label", "")
+    return f"{opt.label} {opt.language} {note}{extra}".strip()
+
+
+def _subtitle_search_key(sub) -> str:
+    raw = getattr(sub, "raw_name", "")
+    return f"{sub.label} {sub.lang_code} {raw}".strip()
 
 
 class _MediaDropdownBase(ctk.CTkButton):
@@ -763,11 +774,13 @@ class MediaCard(ctk.CTkFrame):
 
             for a in self.meta.audio_options:
                 a.label = format_audio_track_label(a)
+            for s in self.meta.subtitles:
+                s.label = format_subtitle_track_label(s)
 
         self.video_menu.apply_language(empty_text=t("unavailable"))
 
         a_labels = [o.label for o in self.meta.audio_options] if self.meta else None
-        a_keys = [f"{o.label} {o.language}" for o in self.meta.audio_options] if self.meta else None
+        a_keys = [_audio_search_key(o) for o in self.meta.audio_options] if self.meta else None
         self.audio_picker.apply_language(
             title=t("media.audio_popup_title"),
             empty_text=t("unavailable"),
@@ -775,10 +788,14 @@ class MediaCard(ctk.CTkFrame):
             labels=a_labels,
             search_keys=a_keys,
         )
+        s_labels = [s.label for s in self.meta.subtitles] if self.meta else None
+        s_keys = [_subtitle_search_key(s) for s in self.meta.subtitles] if self.meta else None
         self.sub_picker.apply_language(
             title=t("media.sub_popup_title"),
             empty_text=t("unavailable"),
             none_selected_text=t("media.sub_none"),
+            labels=s_labels,
+            search_keys=s_keys,
         )
 
     def set_engine_ready(self, ready: bool) -> None:
@@ -888,7 +905,7 @@ class MediaCard(ctk.CTkFrame):
         self.video_menu.set_options(v_labels, v_labels[0] if v_labels else None)
 
         a_labels = [o.label for o in meta.audio_options]
-        a_keys = [f"{o.label} {o.language}" for o in meta.audio_options]
+        a_keys = [_audio_search_key(o) for o in meta.audio_options]
         self.audio_picker.set_options(meta.audio_options, a_labels, [0] if meta.audio_options else [], a_keys)
 
         sel_audio_langs = {a.language for a in self.audio_picker.get_selected() if a.language}
@@ -898,7 +915,7 @@ class MediaCard(ctk.CTkFrame):
             selected_audio_langs=sel_audio_langs,
         )
         s_labels = [s.label for s in meta.subtitles]
-        s_keys = [f"{s.label} {s.lang_code}" for s in meta.subtitles]
+        s_keys = [_subtitle_search_key(s) for s in meta.subtitles]
         self.sub_picker.set_options(meta.subtitles, s_labels, [], s_keys)
         self._on_video_changed(v_labels[0])
 
@@ -920,7 +937,7 @@ class MediaCard(ctk.CTkFrame):
             return
         self.meta.subtitles = new_subs
         s_labels = [s.label for s in new_subs]
-        s_keys = [f"{s.label} {s.lang_code}" for s in new_subs]
+        s_keys = [_subtitle_search_key(s) for s in new_subs]
         default_indices = [i for i, s in enumerate(new_subs) if s.lang_code in checked_codes]
         self.sub_picker.set_options(new_subs, s_labels, default_indices, s_keys)
         self._on_video_changed()

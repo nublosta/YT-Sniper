@@ -153,5 +153,33 @@ def code_from_label(label: str) -> str:
     return LABEL_TO_CODE.get(label, "en")
 
 
+_LEGACY_ISO_LANG_ALIASES: dict[str, str] = {
+    "in": "id",
+    "iw": "he",
+    "jw": "jv",
+}
+
+
+def get_localized_language_name(code: str | None) -> str:
+    """Return the UI-localized name for an ISO language code, or '' if unmapped."""
+    cleaned = str(code or "").strip().replace("_", "-").lower()
+    if not cleaned:
+        return ""
+    parts = [p for p in cleaned.split("-") if p]
+    if not parts:
+        return ""
+    primary = _LEGACY_ISO_LANG_ALIASES.get(parts[0], parts[0])
+    candidates: list[str] = []
+    if len(parts) >= 2:
+        candidates.append(f"{primary}_{'_'.join(parts[1:])}")
+    candidates.append(primary)
+    for tag in candidates:
+        key = f"lang.{tag}"
+        val = t(key)
+        if val != key:
+            return val
+    return ""
+
+
 def t(key: str, **kwargs) -> str:
     return _manager.translate(key, **kwargs)

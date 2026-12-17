@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from .config import AppConfig
-from .i18n import t
+from .i18n import get_localized_language_name, t
 from .models import (
     AudioTrackOption,
     DownloadJob,
@@ -33,11 +33,14 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SUBTITLE_EXTS = {".vtt", ".srt", ".ass", ".ssa", ".ttml", ".srv1", ".srv2", ".srv3", ".json3", ".lrc"}
 
 LANGUAGE_NAMES = {
-    "en": "English", "es": "Spanish", "fr": "French", "de": "German", "pt": "Portuguese",
-    "ja": "Japanese", "ko": "Korean", "zh": "Chinese", "hi": "Hindi", "ar": "Arabic",
-    "ru": "Russian", "it": "Italian", "tr": "Turkish", "uk": "Ukrainian", "pl": "Polish",
-    "nl": "Dutch", "id": "Indonesian", "vi": "Vietnamese", "th": "Thai", "sv": "Swedish",
-    "ia": "Interlingua",
+    "ar": "Arabic", "bg": "Bulgarian", "bn": "Bengali", "ca": "Catalan", "cs": "Czech",
+    "da": "Danish", "de": "German", "el": "Greek", "en": "English", "es": "Spanish",
+    "fa": "Persian", "fi": "Finnish", "fil": "Filipino", "fr": "French", "he": "Hebrew",
+    "hi": "Hindi", "hr": "Croatian", "hu": "Hungarian", "ia": "Interlingua", "id": "Indonesian",
+    "it": "Italian", "ja": "Japanese", "ko": "Korean", "ms": "Malay", "nl": "Dutch",
+    "no": "Norwegian", "pl": "Polish", "pt": "Portuguese", "ro": "Romanian", "ru": "Russian",
+    "sk": "Slovak", "sr": "Serbian", "sv": "Swedish", "ta": "Tamil", "th": "Thai",
+    "tr": "Turkish", "uk": "Ukrainian", "ur": "Urdu", "vi": "Vietnamese", "zh": "Chinese",
 }
 _NAME_TO_CODE = {name.lower(): code for code, name in LANGUAGE_NAMES.items()}
 
@@ -412,9 +415,17 @@ def _is_video(f: dict) -> bool:
 
 
 def _is_audio_only(f: dict) -> bool:
-    ac = f.get("acodec")
     vc = f.get("vcodec")
-    return bool(ac) and ac != "none" and (not vc or vc == "none")
+    if vc and vc != "none":
+        return False
+    ac = f.get("acodec")
+    if ac == "none":
+        return False
+    if ac:
+        return True
+    audio_ext = str(f.get("audio_ext") or "").lower()
+    resolution = str(f.get("resolution") or "").lower()
+    return audio_ext not in ("", "none") or resolution == "audio only"
 
 
 def _is_direct_https(f: dict) -> bool:
@@ -435,9 +446,16 @@ def _is_mp4_friendly(f: dict) -> bool:
 _ORIGINAL_MARKERS = frozenset({
     "original", "оригінал", "оригинал", "oryginał", "oryginal", "orijinal", "asli", "मूल",
 })
+_AUTO_DUB_RE = re.compile(
+    r"(?<!\w)(?:dubbed[-_\s]*auto|auto[-_\s]*dubbed|dubbed\s*\(\s*auto\s*\)|ai[-_\s]*dubbed)(?!\w)",
+    re.IGNORECASE,
+)
+_AI_BADGE_MARKERS = frozenset({"ai", "ші", "ia", "yz", "ki", "si"})
 _AUDIO_TECH_TAGS = frozenset({
     "medium", "low", "high", "ultralow", "drc", "default",
-    "dubbed", "auto-dubbed", "descriptive", "audio description",
+    "dubbed", "auto-dubbed", "dubbed-auto", "dubbed_auto", "dubbed auto",
+    "auto dubbed", "ai-dubbed", "ai dubbed",
+    "descriptive", "audio description",
     "audio", "unknown",
 }) | _ORIGINAL_MARKERS
 _BITRATE_TOKEN_RE = re.compile(r"^\d+(?:\.\d+)?\s*(?:kbps|k)$", re.IGNORECASE)
@@ -449,7 +467,37 @@ _NOTE_SPLIT_RE = re.compile(r"\s*(?:,|;|\||—|–|\s+-\s+)\s*")
 
 def _is_tech_tag_token(token: str) -> bool:
     low = re.sub(r"\s+", " ", (token or "").strip().lower())
-    return not low or low in _AUDIO_TECH_TAGS or bool(_BITRATE_TOKEN_RE.match(low))
+    return not low or low in _AUDIO_TECH_TAGS or bool(_BITRATE_TOKEN_RE.match(low)) or bool(_AUTO_DUB_RE.fullmatch(low))
+
+
+_TRACK_SLOT_RE = re.compile(r"^\d+-(\d+)(?:-drc)?$", re.IGNORECASE)
+
+
+def _audio_format_track_slot(fmt: dict) -> tuple[str, str] | None:
+    if not isinstance(fmt, dict):
+        return None
+    primary = _primary_lang(fmt.get("language"))
+    fid = str(fmt.get("format_id") or "").strip()
+    m = _TRACK_SLOT_RE.match(fid)
+    if primary and m:
+        return (primary, m.group(1))
+    return None
+
+
+def _is_auto_dubbed_format(fmt: dict) -> bool:
+    if not isinstance(fmt, dict):
+        return False
+    candidates: list[str] = []
+    for key in ("format_note", "format_id", "format"):
+        val = fmt.get(key)
+        if val:
+            candidates.append(str(val))
+    track = fmt.get("audio_track")
+    if isinstance(track, dict):
+        candidates.extend(str(v) for v in track.values() if v)
+    elif track:
+        candidates.append(str(track))
+    return any(_AUTO_DUB_RE.search(c) for c in candidates)
 
 
 def _clean_paren_group(match: re.Match[str]) -> str:
@@ -466,6 +514,7 @@ def _clean_audio_note(raw_note: str | None) -> str:
     text = _BRACKET_LANG_PREFIX_RE.sub("", str(raw_note or "").strip())
     if not text:
         return ""
+    text = _AUTO_DUB_RE.sub(" ", text)
     text = _PAREN_GROUP_RE.sub(_clean_paren_group, text)
     cleaned_parts: list[str] = []
     seen_lower: set[str] = set()
@@ -486,27 +535,45 @@ def _clean_audio_note(raw_note: str | None) -> str:
     return ", ".join(cleaned_parts)
 
 
+def _display_audio_role(role: str) -> str:
+    role_low = role.strip().lower()
+    if role_low == "original":
+        return t("media.audio_original")
+    if role_low == "dubbed":
+        return ""
+    return role
+
+
 def _already_has_role_marker(text: str, role: str) -> bool:
     if not role or not text:
         return False
     low = text.lower()
     role_low = role.strip().lower()
     if role_low == "original":
-        return any(re.search(rf"(?<!\w){re.escape(m)}(?!\w)", low) for m in _ORIGINAL_MARKERS)
+        orig_tok = t("media.audio_original").strip().lower()
+        markers = set(_ORIGINAL_MARKERS) | ({orig_tok} if orig_tok else set())
+        return any(re.search(rf"(?<!\w){re.escape(m)}(?!\w)", low) for m in markers)
     if f"({role_low})" in low:
         return True
     return bool(re.search(rf"(?<!\w){re.escape(role_low)}(?!\w)", low))
 
 
+def _already_has_ai_marker(text: str, badge: str) -> bool:
+    if not text:
+        return False
+    low = text.lower()
+    markers = set(_AI_BADGE_MARKERS)
+    if badge and badge.strip():
+        markers.add(badge.strip().lower())
+    return any(re.search(rf"(?<!\w){re.escape(m)}(?!\w)", low) for m in markers)
+
+
 def _known_language_name(code: str) -> str:
-    primary = _primary_lang(code)
-    if not primary:
-        return ""
-    loc_key = f"lang.{primary}"
-    localized = t(loc_key)
-    if localized != loc_key:
+    localized = get_localized_language_name(code)
+    if localized:
         return localized
-    return LANGUAGE_NAMES.get(primary, "")
+    primary = _primary_lang(code)
+    return LANGUAGE_NAMES.get(primary, "") if primary else ""
 
 
 def _language_name(code: str) -> str:
@@ -523,6 +590,7 @@ def format_audio_track_label(option: AudioTrackOption) -> str:
         and not option.language
         and not option.role
         and not option.note_label
+        and not option.is_auto_dub
     ):
         return t("media.audio_auto")
 
@@ -537,13 +605,26 @@ def format_audio_track_label(option: AudioTrackOption) -> str:
         else:
             base = "Unknown"
 
-    if option.role and not _already_has_role_marker(base, option.role):
-        label = f"{base} ({option.role})"
-    else:
-        label = base
+    tags: list[str] = []
+    role_disp = _display_audio_role(option.role) if option.role else ""
+    if role_disp and not _already_has_role_marker(base, option.role):
+        tags.append(role_disp)
+    if option.is_auto_dub:
+        badge = t("media.audio_ai_badge")
+        if badge and not _already_has_ai_marker(base, badge):
+            tags.append(badge)
+
+    label = f"{base} ({', '.join(tags)})" if tags else base
     if option.bitrate_kbps and " kbps" not in label.lower():
         label += f" — {option.bitrate_kbps} kbps"
     return label
+
+
+def format_subtitle_track_label(option: SubtitleTrackOption) -> str:
+    """Format a subtitle track label using localized UI language name when known."""
+    code = str(option.lang_code or "")
+    name = _known_language_name(code) or option.raw_name.strip() or code.upper()
+    return name if name.lower() == code.lower() else f"{name} ({code})"
 
 
 def _format_size_bytes(fmt: dict | None, duration_seconds: float | None = None) -> int | None:
@@ -597,32 +678,73 @@ def _parse_audio_options(
     if not audio:
         return [default], False, vid_primary
 
-    explicit_orig_langs = [
-        _primary_lang(f.get("language"))
-        for f in audio
-        if "original" in str(f.get("format_note") or "").lower()
-        and "dubbed" not in str(f.get("format_note") or "").lower()
-        and "descriptive" not in str(f.get("format_note") or "").lower()
-    ]
-    original_lang = vid_primary or next((l for l in explicit_orig_langs if l), "")
+    explicit_orig_langs: list[str] = []
+    auto_dub_primary_langs: set[str] = set()
+    auto_dub_track_slots: set[tuple[str, str]] = set()
+    explicit_human_dub_primary_langs: set[str] = set()
 
-    groups: dict[tuple[str, str], dict] = {}
     for f in audio:
         lang = str(f.get("language") or "").strip()
         primary = _primary_lang(lang)
         note = str(f.get("format_note") or "").lower()
-        if "descriptive" in note:
+        is_auto = _is_auto_dubbed_format(f)
+        if "original" in note and "dubbed" not in note and "descriptive" not in note and not is_auto:
+            if primary:
+                explicit_orig_langs.append(primary)
+        if is_auto:
+            if primary:
+                auto_dub_primary_langs.add(primary)
+            slot = _audio_format_track_slot(f)
+            if slot is not None:
+                auto_dub_track_slots.add(slot)
+        elif "dubbed" in note and "descriptive" not in note:
+            if primary:
+                explicit_human_dub_primary_langs.add(primary)
+
+    first_explicit_orig = next((l for l in explicit_orig_langs if l), "")
+    if vid_primary and not (vid_primary in auto_dub_primary_langs and first_explicit_orig and first_explicit_orig != vid_primary):
+        original_lang = vid_primary
+    else:
+        original_lang = first_explicit_orig or vid_primary
+
+    groups: dict[tuple[str, str, bool], dict] = {}
+    for f in audio:
+        lang = str(f.get("language") or "").strip()
+        primary = _primary_lang(lang)
+        note = str(f.get("format_note") or "").lower()
+        is_auto_dub = _is_auto_dubbed_format(f)
+        slot = _audio_format_track_slot(f)
+        is_descriptive = "descriptive" in note
+        is_explicit_human_dub = ("dubbed" in note) and not is_auto_dub and not is_descriptive
+        if not is_auto_dub and not is_explicit_human_dub and not is_descriptive:
+            if slot is not None and slot in auto_dub_track_slots:
+                is_auto_dub = True
+            elif (
+                primary
+                and not (original_lang and primary == original_lang)
+                and primary in auto_dub_primary_langs
+                and primary not in explicit_human_dub_primary_langs
+            ):
+                is_auto_dub = True
+
+        if is_descriptive:
             role = "Audio Description"
-        elif "dubbed" in note:
+        elif is_auto_dub or "dubbed" in note:
             role = "Dubbed"
         elif original_lang and primary == original_lang:
             role = "Original"
         else:
             role = ""
+
+        group_lang = primary or lang.lower()
+        group_role = "" if role == "Dubbed" else role
+
         g = groups.setdefault(
-            (lang.lower(), role),
-            {"lang": lang, "role": role, "best": None, "m4a": None, "note_label": ""},
+            (group_lang, group_role, is_auto_dub),
+            {"lang": lang, "role": group_role, "is_auto_dub": is_auto_dub, "best": None, "m4a": None, "note_label": ""},
         )
+        if not g["lang"] and lang:
+            g["lang"] = lang
         cleaned_note = _clean_audio_note(f.get("format_note"))
         is_drc = "drc" in note or "drc" in str(f.get("format_id") or "").lower()
         rate = _num(f.get("abr")) or _num(f.get("tbr"))
@@ -652,6 +774,7 @@ def _parse_audio_options(
             bitrate_kbps=rate or None,
             filesize_bytes=_format_size_bytes(g["best"], duration_seconds),
             note_label=g["note_label"],
+            is_auto_dub=bool(g["is_auto_dub"]),
         )
         opt.label = format_audio_track_label(opt)
         options.append(opt)
@@ -666,7 +789,7 @@ def _parse_audio_options(
             tier = 1
         else:
             tier = 2
-        return (tier, o.role != "Original", o.role == "Audio Description", o.label.lower())
+        return (tier, o.role != "Original", o.is_auto_dub, o.role == "Audio Description", o.label.lower())
 
     options.sort(key=audio_sort_key)
     return options, True, original_lang
@@ -688,9 +811,9 @@ def _parse_subtitle_options(
         raw_name = ""
         if isinstance(formats, list) and isinstance(formats[0], dict):
             raw_name = str(formats[0].get("name") or "").strip()
-        name = raw_name or _language_name(code)
-        label = name if name.lower() == code.lower() else f"{name} ({code})"
-        options.append(SubtitleTrackOption(lang_code=code, label=label, is_auto=False))
+        opt = SubtitleTrackOption(lang_code=code, label="", is_auto=False, raw_name=raw_name)
+        opt.label = format_subtitle_track_label(opt)
+        options.append(opt)
     return sort_subtitle_options(
         options,
         original_lang=original_lang,

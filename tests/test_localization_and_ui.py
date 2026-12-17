@@ -2225,6 +2225,229 @@ class LocalizationAndUITests(unittest.TestCase):
                 set_language(prev_lang)
                 app.on_close()
 
+    def test_single_language_audio_shows_localized_name_and_fallback(self) -> None:
+        single_en_info = {
+            "id": "single-en",
+            "title": "Single Language Video",
+            "uploader": "Channel",
+            "duration": 180,
+            "formats": [
+                # Storyboards must be ignored cleanly
+                {
+                    "format_id": "sb0",
+                    "ext": "mhtml",
+                    "vcodec": "none",
+                    "acodec": "none",
+                    "resolution": "48x27",
+                },
+                {
+                    "format_id": "sb1",
+                    "ext": "mhtml",
+                    "vcodec": "none",
+                    "acodec": "none",
+                    "resolution": "80x45",
+                },
+                {
+                    "format_id": "137",
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "height": 1080,
+                    "fps": 30,
+                },
+                # Generic HLS Default with language=None alongside DASH language="en"
+                {
+                    "format_id": "233",
+                    "vcodec": "none",
+                    "acodec": None,
+                    "audio_ext": "mp4",
+                    "resolution": "audio only",
+                    "protocol": "m3u8_native",
+                    "language": None,
+                    "format_note": "Default",
+                },
+                {
+                    "format_id": "249",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "language": "en",
+                    "language_preference": -1,
+                    "format_note": "low",
+                    "abr": 50,
+                },
+                {
+                    "format_id": "140",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "language": "en",
+                    "language_preference": -1,
+                    "format_note": "medium",
+                    "abr": 129,
+                },
+                {
+                    "format_id": "140-drc",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "language": "en",
+                    "language_preference": -1,
+                    "format_note": "medium, DRC",
+                    "abr": 129,
+                },
+                {
+                    "format_id": "251",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "language": "en",
+                    "language_preference": -1,
+                    "format_note": "medium",
+                    "abr": 131,
+                },
+                {
+                    "format_id": "251-drc",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "language": "en",
+                    "language_preference": -1,
+                    "format_note": "medium, DRC",
+                    "abr": 131,
+                },
+            ],
+            "subtitles": {},
+        }
+        single_en_with_top_lang = dict(single_en_info, language="en")
+
+        missing_lang_info = {
+            "id": "no-lang",
+            "title": "No Language Video",
+            "uploader": "Channel",
+            "duration": 90,
+            "formats": [
+                {"format_id": "137", "vcodec": "avc1.640028", "acodec": "none", "ext": "mp4", "height": 1080},
+                {"format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "language": None, "abr": 128},
+                {"format_id": "251", "vcodec": "none", "acodec": "opus", "ext": "webm", "language": None, "abr": 130},
+            ],
+            "subtitles": {},
+        }
+        unknown_lang_info = {
+            "id": "und-lang",
+            "title": "Unknown Language Video",
+            "uploader": "Channel",
+            "duration": 90,
+            "formats": [
+                {"format_id": "137", "vcodec": "avc1.640028", "acodec": "none", "ext": "mp4", "height": 1080},
+                {"format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "language": "und", "abr": 128},
+                {"format_id": "251", "vcodec": "none", "acodec": "opus", "ext": "webm", "language": "und", "abr": 130},
+            ],
+            "subtitles": {},
+        }
+
+        prev_lang = get_language()
+        try:
+            set_language("en")
+            meta_en = parse_metadata("https://youtu.be/single-en", single_en_info)
+            self.assertEqual(len(meta_en.audio_options), 1)
+            opt_en = meta_en.audio_options[0]
+            self.assertEqual(opt_en.label, "English — 131 kbps")
+            self.assertEqual(opt_en.best_format_id, "251")
+            self.assertEqual(opt_en.m4a_format_id, "140")
+            self.assertEqual(opt_en.language, "en")
+            self.assertEqual(meta_en.original_language, "en")
+
+            meta_top_en = parse_metadata("https://youtu.be/single-en", single_en_with_top_lang)
+            self.assertEqual(len(meta_top_en.audio_options), 1)
+            self.assertEqual(meta_top_en.audio_options[0].label, "English — 131 kbps")
+
+            set_language("uk")
+            meta_uk = parse_metadata("https://youtu.be/single-en", single_en_info)
+            self.assertEqual(len(meta_uk.audio_options), 1)
+            self.assertEqual(meta_uk.audio_options[0].label, "Англійська — 131 kbps")
+            meta_top_uk = parse_metadata("https://youtu.be/single-en", single_en_with_top_lang)
+            self.assertEqual(meta_top_uk.audio_options[0].label, "Англійська — 131 kbps")
+
+            set_language("de")
+            meta_de = parse_metadata("https://youtu.be/single-en", single_en_info)
+            self.assertEqual(meta_de.audio_options[0].label, "Englisch — 131 kbps")
+
+            # Missing or unknown language falls back cleanly to Default Audio
+            for payload in (missing_lang_info, unknown_lang_info):
+                for loc, expected_fb in (
+                    ("en", "Default Audio"),
+                    ("uk", "Аудіо за замовчуванням"),
+                    ("de", "Standard-Audio"),
+                    ("es", "Audio predeterminado"),
+                    ("pl", "Domyślne audio"),
+                    ("tr", "Varsayılan Ses"),
+                ):
+                    set_language(loc)
+                    fb = parse_metadata("https://youtu.be/no-lang", payload)
+                    self.assertEqual(len(fb.audio_options), 1)
+                    self.assertEqual(fb.audio_options[0].best_format_id, "bestaudio")
+                    self.assertEqual(fb.audio_options[0].label, expected_fb)
+
+            # Runtime UI language switch refreshes single-language label, popup, & Default Audio fallback
+            with tempfile.TemporaryDirectory() as td:
+                tmp_path = Path(td)
+                cfg = AppConfig(settings_path=tmp_path / "settings.json")
+                cfg.set_language("en")
+                app = YTSniperApp(cfg, start_hidden=True)
+                try:
+                    set_language("en")
+                    tok = app.media_card.begin_loading("https://youtu.be/single-en")
+                    app.media_card.show_metadata(tok, parse_metadata("https://youtu.be/single-en", single_en_info))
+                    app.update()
+                    self.assertIn("English — 131 kbps", app.media_card.audio_picker.cget("text"))
+
+                    app._on_language_changed("uk")
+                    app.update()
+                    self.assertIn("Англійська — 131 kbps", app.media_card.audio_picker.cget("text"))
+                    app.media_card.audio_picker._toggle_popup()
+                    app.update()
+                    self.assertEqual(
+                        app.media_card.audio_picker._checkboxes[0][0].cget("text"),
+                        "Англійська — 131 kbps",
+                    )
+                    app.media_card.audio_picker.close_popup()
+
+                    app._on_language_changed("de")
+                    app.update()
+                    self.assertIn("Englisch — 131 kbps", app.media_card.audio_picker.cget("text"))
+
+                    app._on_language_changed("en")
+                    app.update()
+                    self.assertIn("English — 131 kbps", app.media_card.audio_picker.cget("text"))
+
+                    # Load missing-language video and verify Default Audio runtime switch
+                    tok_fb = app.media_card.begin_loading("https://youtu.be/no-lang")
+                    app.media_card.show_metadata(tok_fb, parse_metadata("https://youtu.be/no-lang", missing_lang_info))
+                    app.update()
+                    self.assertIn("Default Audio", app.media_card.audio_picker.cget("text"))
+
+                    app._on_language_changed("uk")
+                    app.update()
+                    self.assertIn("Аудіо за замовчуванням", app.media_card.audio_picker.cget("text"))
+
+                    app._on_language_changed("de")
+                    app.update()
+                    self.assertIn("Standard-Audio", app.media_card.audio_picker.cget("text"))
+
+                    app._on_language_changed("en")
+                    app.update()
+                    self.assertIn("Default Audio", app.media_card.audio_picker.cget("text"))
+                finally:
+                    app.on_close()
+        finally:
+            set_language(prev_lang)
+
 
 if __name__ == "__main__":
     unittest.main()

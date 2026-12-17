@@ -682,10 +682,13 @@ def _parse_audio_options(
     auto_dub_primary_langs: set[str] = set()
     auto_dub_track_slots: set[tuple[str, str]] = set()
     explicit_human_dub_primary_langs: set[str] = set()
+    known_primary_langs: set[str] = set()
 
     for f in audio:
         lang = str(f.get("language") or "").strip()
         primary = _primary_lang(lang)
+        if primary and _known_language_name(primary):
+            known_primary_langs.add(primary)
         note = str(f.get("format_note") or "").lower()
         is_auto = _is_auto_dubbed_format(f)
         if "original" in note and "dubbed" not in note and "descriptive" not in note and not is_auto:
@@ -706,15 +709,20 @@ def _parse_audio_options(
         original_lang = vid_primary
     else:
         original_lang = first_explicit_orig or vid_primary
+    sole_known_lang = next(iter(known_primary_langs)) if len(known_primary_langs) == 1 else ""
 
     groups: dict[tuple[str, str, bool], dict] = {}
     for f in audio:
         lang = str(f.get("language") or "").strip()
         primary = _primary_lang(lang)
         note = str(f.get("format_note") or "").lower()
+        cleaned_note = _clean_audio_note(f.get("format_note"))
         is_auto_dub = _is_auto_dubbed_format(f)
         slot = _audio_format_track_slot(f)
         is_descriptive = "descriptive" in note
+        if sole_known_lang and not lang and not is_descriptive and not is_auto_dub and not cleaned_note:
+            lang = sole_known_lang
+            primary = sole_known_lang
         is_explicit_human_dub = ("dubbed" in note) and not is_auto_dub and not is_descriptive
         if not is_auto_dub and not is_explicit_human_dub and not is_descriptive:
             if slot is not None and slot in auto_dub_track_slots:
@@ -745,7 +753,6 @@ def _parse_audio_options(
         )
         if not g["lang"] and lang:
             g["lang"] = lang
-        cleaned_note = _clean_audio_note(f.get("format_note"))
         is_drc = "drc" in note or "drc" in str(f.get("format_id") or "").lower()
         rate = _num(f.get("abr")) or _num(f.get("tbr"))
         rank = (1 if _is_direct_https(f) else 0, 0 if is_drc else 1, rate)
@@ -759,7 +766,17 @@ def _parse_audio_options(
         if is_m4a and (g["m4a"] is None or rank > g["m4a_rank"]):
             g["m4a"], g["m4a_rank"] = f, rank
 
-    if len(groups) < 2 or all(not k[0] and not k[1] for k in groups):
+    if not groups:
+        return [default], True, original_lang
+    if len(groups) == 1:
+        only_g = next(iter(groups.values()))
+        if not _known_language_name(only_g["lang"]):
+            return [default], True, original_lang
+        if only_g["role"] == "Original":
+            only_g["role"] = ""
+        if not original_lang and only_g["lang"]:
+            original_lang = _primary_lang(only_g["lang"])
+    elif all(not k[0] and not k[1] for k in groups):
         return [default], True, original_lang
 
     options: list[AudioTrackOption] = []

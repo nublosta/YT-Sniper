@@ -860,6 +860,138 @@ class LocalizationAndUITests(unittest.TestCase):
                     mock_focus.assert_called_once_with("YT-Sniper")
                     mock_app_cls.assert_not_called()
 
+    def test_modal_and_main_window_reveal_settle_and_rapid_cycles(self) -> None:
+        import time as _t
+        from yt_sniper.config import AppConfig
+        from yt_sniper.engine import YTDLPEngine
+        from yt_sniper.ui.app import YTSniperApp
+        from yt_sniper.ui.dialogs import ToolsAndCookiesDialog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            app = YTSniperApp(cfg, start_hidden=True)
+            app.update()
+            try:
+                app._start_hidden = False
+                app.attributes("-alpha", 1.0)
+
+                def _offscreen_modal(modal) -> None:
+                    modal.geometry(f"{modal._modal_w}x{modal._modal_h}+-32000+-32000")
+
+                with patch.object(
+                    ToolsAndCookiesDialog,
+                    "_center_over_master",
+                    autospec=True,
+                    side_effect=_offscreen_modal,
+                ):
+                    dlg = ToolsAndCookiesDialog(
+                        app,
+                        cfg,
+                        YTDLPEngine(cfg),
+                        app.ui_call,
+                        app.log,
+                        app._reload_environment,
+                        app.top_bar.select_cookies,
+                        app.show_dependency_guide,
+                    )
+                    dlg.show()
+                    self.assertEqual(dlg.state(), "normal")
+                    self.assertAlmostEqual(float(dlg.attributes("-alpha")), 0.0, places=2)
+                    self.assertIsNotNone(dlg._reveal_after_id)
+
+                    deadline = _t.monotonic() + 0.5
+                    while _t.monotonic() < deadline and dlg._reveal_after_id is not None:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertAlmostEqual(float(dlg.attributes("-alpha")), 1.0, places=2)
+                    self.assertIsNone(dlg._reveal_after_id)
+                    self.assertIsNone(dlg._failsafe_reveal_after_id)
+                    dlg._finish("close")
+                    app.update()
+
+                    # Rapid open -> immediate close before 60ms clears timers cleanly
+                    dlg_rapid = ToolsAndCookiesDialog(
+                        app,
+                        cfg,
+                        YTDLPEngine(cfg),
+                        app.ui_call,
+                        app.log,
+                        app._reload_environment,
+                        app.top_bar.select_cookies,
+                        app.show_dependency_guide,
+                    )
+                    dlg_rapid.show()
+                    self.assertIsNotNone(dlg_rapid._reveal_after_id)
+                    dlg_rapid._finish("close")
+                    self.assertIsNone(dlg_rapid._reveal_after_id)
+                    self.assertIsNone(dlg_rapid._failsafe_reveal_after_id)
+                    self.assertIsNone(ToolsAndCookiesDialog._active_instance)
+                    end_pump = _t.monotonic() + 0.1
+                    while _t.monotonic() < end_pump:
+                        app.update()
+                        _t.sleep(0.01)
+
+                # Main window withdraw -> deiconify settle-then-reveal
+                app.withdraw()
+                app.update()
+                self.assertTrue(app._was_hidden_or_minimized)
+                self.assertAlmostEqual(float(app.attributes("-alpha")), 0.0, places=2)
+
+                app.deiconify()
+                self.assertAlmostEqual(float(app.attributes("-alpha")), 0.0, places=2)
+                self.assertIsNotNone(app._restore_after_id)
+
+                deadline = _t.monotonic() + 0.5
+                while _t.monotonic() < deadline and app._restore_after_id is not None:
+                    app.update()
+                    _t.sleep(0.01)
+                self.assertAlmostEqual(float(app.attributes("-alpha")), 1.0, places=2)
+                self.assertIsNone(app._restore_after_id)
+                self.assertIsNone(app._restore_failsafe_after_id)
+
+                # Rapid withdraw -> deiconify -> withdraw cancels timers & stays withdrawn at alpha 0.0
+                app.withdraw()
+                app.deiconify()
+                app.withdraw()
+                self.assertIsNone(app._restore_after_id)
+                self.assertIsNone(app._restore_failsafe_after_id)
+                end_pump = _t.monotonic() + 0.1
+                while _t.monotonic() < end_pump:
+                    app.update()
+                    _t.sleep(0.01)
+                self.assertEqual(app.state(), "withdrawn")
+                self.assertAlmostEqual(float(app.attributes("-alpha")), 0.0, places=2)
+
+                # Subsequent deiconify settles cleanly back to alpha 1.0
+                app.deiconify()
+                deadline = _t.monotonic() + 0.5
+                while _t.monotonic() < deadline and app._restore_after_id is not None:
+                    app.update()
+                    _t.sleep(0.01)
+                self.assertAlmostEqual(float(app.attributes("-alpha")), 1.0, places=2)
+
+                # Child widget <Unmap> event is ignored; root <Unmap> -> <Map> settles cleanly to alpha 1.0
+                app._on_root_unmap(type("Evt", (), {"widget": app.url_bar.entry})())
+                self.assertAlmostEqual(float(app.attributes("-alpha")), 1.0, places=2)
+                self.assertFalse(app._was_hidden_or_minimized)
+
+                with patch.object(app, "state", return_value="iconic"):
+                    app._on_root_unmap(type("Evt", (), {"widget": app})())
+                self.assertTrue(app._was_hidden_or_minimized)
+                self.assertAlmostEqual(float(app.attributes("-alpha")), 0.0, places=2)
+
+                with patch.object(app, "state", return_value="normal"):
+                    app._on_root_map(type("Evt", (), {"widget": app})())
+                    deadline = _t.monotonic() + 0.5
+                    while _t.monotonic() < deadline and app._restore_after_id is not None:
+                        app.update()
+                        _t.sleep(0.01)
+                self.assertAlmostEqual(float(app.attributes("-alpha")), 1.0, places=2)
+            finally:
+                app._start_hidden = True
+                app.on_close()
+
 
 if __name__ == "__main__":
     unittest.main()

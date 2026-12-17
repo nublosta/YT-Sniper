@@ -144,6 +144,14 @@ class YTSniperApp(ctk.CTk):
                 self.attributes("-alpha", 1.0)
             except Exception:
                 pass
+        self._was_hidden_or_minimized = False
+        self._restore_gen = 0
+        self._restore_after_id: str | None = None
+        self._restore_failsafe_after_id: str | None = None
+        self._in_restore_update = False
+        self._restore_ready = True
+        self.bind("<Unmap>", self._on_root_unmap, add="+")
+        self.bind("<Map>", self._on_root_map, add="+")
 
     # ----------------------------------------------------------------- helpers
     def _scale(self) -> float:
@@ -200,6 +208,150 @@ class YTSniperApp(ctk.CTk):
             if self.winfo_exists():
                 self.attributes("-alpha", 1.0)
                 self.lift()
+        except Exception:
+            pass
+
+    def _is_restore_tracking_active(self) -> bool:
+        return bool(
+            getattr(self, "_restore_ready", False)
+            and getattr(self, "_window_exists", False)
+            and not getattr(self, "_closing", False)
+            and not getattr(self, "_start_hidden", False)
+        )
+
+    def _cancel_restore_timers(self) -> None:
+        for attr in ("_restore_after_id", "_restore_failsafe_after_id"):
+            aid = getattr(self, attr, None)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+    def _mark_hidden_or_minimized(self) -> None:
+        self._restore_gen += 1
+        self._cancel_restore_timers()
+        self._was_hidden_or_minimized = True
+        try:
+            self.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+
+    def withdraw(self) -> None:
+        if self._is_restore_tracking_active():
+            self._mark_hidden_or_minimized()
+        super().withdraw()
+
+    def iconify(self) -> None:
+        if self._is_restore_tracking_active():
+            self._mark_hidden_or_minimized()
+        super().iconify()
+
+    def deiconify(self) -> None:
+        if getattr(self, "_closing", False):
+            return
+        if not self._is_restore_tracking_active():
+            super().deiconify()
+            return
+        try:
+            state = self.state()
+        except Exception:
+            state = ""
+        was_hidden = self._was_hidden_or_minimized or (state in ("iconic", "withdrawn"))
+        if not was_hidden:
+            super().deiconify()
+            return
+        self._was_hidden_or_minimized = True
+        try:
+            self.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        super().deiconify()
+        self._begin_restore_reveal()
+
+    def _on_root_unmap(self, event=None) -> None:
+        if event is not None and event.widget is not self:
+            return
+        if not self._is_restore_tracking_active():
+            return
+        try:
+            state = self.state()
+        except Exception:
+            return
+        if state in ("iconic", "withdrawn"):
+            self._mark_hidden_or_minimized()
+
+    def _on_root_map(self, event=None) -> None:
+        if event is not None and event.widget is not self:
+            return
+        if not self._is_restore_tracking_active() or self._in_restore_update:
+            return
+        need_reveal = self._was_hidden_or_minimized
+        if not need_reveal:
+            try:
+                alpha = float(self.attributes("-alpha"))
+            except Exception:
+                alpha = 1.0
+            if alpha < 1.0 and self._restore_after_id is None:
+                need_reveal = True
+        if need_reveal:
+            self._begin_restore_reveal()
+
+    def _begin_restore_reveal(self) -> None:
+        if not self._is_restore_tracking_active() or self._in_restore_update:
+            return
+        self._restore_gen += 1
+        gen = self._restore_gen
+        self._cancel_restore_timers()
+        self._was_hidden_or_minimized = False
+        try:
+            self.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        self._in_restore_update = True
+        try:
+            self.update()
+        except Exception:
+            pass
+        finally:
+            self._in_restore_update = False
+        try:
+            state = self.state()
+        except Exception:
+            state = ""
+        if (
+            not self._is_restore_tracking_active()
+            or not self.winfo_exists()
+            or gen != self._restore_gen
+            or self._was_hidden_or_minimized
+            or state in ("iconic", "withdrawn")
+        ):
+            return
+        self._restore_after_id = self.after(60, lambda g=gen: self._finish_restore_reveal(g, failsafe=False))
+        self._restore_failsafe_after_id = self.after(220, lambda g=gen: self._finish_restore_reveal(g, failsafe=True))
+
+    def _finish_restore_reveal(self, gen: int, failsafe: bool = False) -> None:
+        if failsafe:
+            self._restore_failsafe_after_id = None
+        else:
+            self._restore_after_id = None
+        if not self._is_restore_tracking_active() or gen != self._restore_gen:
+            return
+        try:
+            if not self.winfo_exists() or self.state() in ("iconic", "withdrawn"):
+                return
+            if not failsafe:
+                self.update_idletasks()
+                self.attributes("-alpha", 1.0)
+                if self._restore_failsafe_after_id is not None:
+                    try:
+                        self.after_cancel(self._restore_failsafe_after_id)
+                    except Exception:
+                        pass
+                    self._restore_failsafe_after_id = None
+            else:
+                self.attributes("-alpha", 1.0)
         except Exception:
             pass
 
@@ -577,6 +729,7 @@ class YTSniperApp(ctk.CTk):
             except Exception:
                 pass
             self._reveal_after_id = None
+        self._cancel_restore_timers()
         with self._prompt_lock:
             for ev in self._pending_prompts:
                 ev.set()

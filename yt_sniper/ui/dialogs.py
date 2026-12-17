@@ -438,12 +438,14 @@ class ToolsAndCookiesDialog(DarkModal):
         self._updating = False
         self._destroyed = False
         self._check_gen = 0
+        self._reveal_gen = 0
         self._suspend_outside_close = False
         self._dismiss_armed = False
         self._opened_at: float = 0.0
         self._lift_after_id: str | None = None
         self._arm_after_id: str | None = None
         self._reveal_after_id: str | None = None
+        self._failsafe_reveal_after_id: str | None = None
         self._poll_after_id: str | None = None
         self._result_queue: queue.Queue[tuple[int, object]] = queue.Queue()
 
@@ -752,6 +754,16 @@ class ToolsAndCookiesDialog(DarkModal):
             return
         active._finish("outside_click")
 
+    def _cancel_reveal_timers(self) -> None:
+        for attr in ("_reveal_after_id", "_failsafe_reveal_after_id", "_lift_after_id"):
+            aid = getattr(self, attr, None)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
     def show(self) -> str:
         """Build-then-reveal non-blocking tool window with background environment check."""
         prev = ToolsAndCookiesDialog._active_instance
@@ -764,6 +776,14 @@ class ToolsAndCookiesDialog(DarkModal):
         if self._destroyed:
             return "cancel"
 
+        self._reveal_gen += 1
+        gen = self._reveal_gen
+        self._cancel_reveal_timers()
+        try:
+            self.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+
         self.update_idletasks()
         self._center_over_master()
         self.update_idletasks()
@@ -772,23 +792,34 @@ class ToolsAndCookiesDialog(DarkModal):
         self._windows_set_titlebar_color_called = False
         self._withdraw_called_after_windows_set_titlebar_color = False
         self._apply_dark_titlebar()
-        try:
-            tk.Toplevel.deiconify(self)
-        except Exception:
-            pass
-        if not getattr(self.master, "_start_hidden", False):
-            try:
-                self.attributes("-alpha", 1.0)
-            except Exception:
-                pass
-            self._reveal_after_id = self.after(150, self._ensure_visible)
 
         self._opened_at = time.monotonic()
         self._dismiss_armed = False
         ToolsAndCookiesDialog._active_instance = self
         if self.master is not None:
             self._ensure_root_bindings(self.master)
-        self._lift_after_id = self.after(30, self._focus_after_map)
+
+        try:
+            tk.Toplevel.deiconify(self)
+        except Exception:
+            pass
+        try:
+            self.update()
+        except Exception:
+            pass
+        if self._destroyed or gen != self._reveal_gen or not self.winfo_exists():
+            return "cancel"
+
+        if not getattr(self.master, "_start_hidden", False):
+            self._reveal_after_id = self.after(60, lambda g=gen: self._reveal_opaque(g))
+            self._failsafe_reveal_after_id = self.after(220, lambda g=gen: self._ensure_visible(g))
+
+        if self._arm_after_id is not None:
+            try:
+                self.after_cancel(self._arm_after_id)
+            except Exception:
+                pass
+            self._arm_after_id = None
         self._arm_after_id = self.after(350, self._arm_outside_dismiss)
         self.start_async_refresh()
         return "open"
@@ -806,9 +837,34 @@ class ToolsAndCookiesDialog(DarkModal):
         except Exception:
             pass
 
-    def _ensure_visible(self) -> None:
+    def _reveal_opaque(self, gen: int) -> None:
         self._reveal_after_id = None
+        if (
+            self._destroyed
+            or gen != self._reveal_gen
+            or not self.winfo_exists()
+            or getattr(self.master, "_start_hidden", False)
+        ):
+            return
+        try:
+            self.update_idletasks()
+            self.attributes("-alpha", 1.0)
+            self.lift()
+            self.focus_force()
+        except Exception:
+            pass
+        if self._failsafe_reveal_after_id is not None:
+            try:
+                self.after_cancel(self._failsafe_reveal_after_id)
+            except Exception:
+                pass
+            self._failsafe_reveal_after_id = None
+
+    def _ensure_visible(self, gen: int | None = None) -> None:
+        self._failsafe_reveal_after_id = None
         if self._destroyed or not self.winfo_exists():
+            return
+        if gen is not None and gen != self._reveal_gen:
             return
         if not getattr(self.master, "_start_hidden", False):
             try:
@@ -834,7 +890,8 @@ class ToolsAndCookiesDialog(DarkModal):
     def destroy(self) -> None:
         self._destroyed = True
         self._check_gen += 1
-        for attr in ("_lift_after_id", "_arm_after_id", "_reveal_after_id", "_poll_after_id"):
+        self._reveal_gen += 1
+        for attr in ("_lift_after_id", "_arm_after_id", "_reveal_after_id", "_failsafe_reveal_after_id", "_poll_after_id"):
             aid = getattr(self, attr, None)
             if aid is not None:
                 try:

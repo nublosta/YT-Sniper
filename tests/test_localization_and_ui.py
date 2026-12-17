@@ -50,7 +50,7 @@ from yt_sniper.models import (
     VideoFormatOption,
     VideoMetadata,
 )
-from yt_sniper.ui.app import YTSniperApp
+from yt_sniper.ui.app import MIN_WIDTH, YTSniperApp
 from yt_sniper.ui.dialogs import (
     AuthRequiredDialog,
     DependencyGuideDialog,
@@ -318,24 +318,79 @@ class LocalizationAndUITests(unittest.TestCase):
                     self.assertEqual(app.media_card.audio_picker.cget("text"), t("unavailable"))
                     self.assertEqual(app.media_card.sub_picker.cget("text"), t("unavailable"))
 
-                # MediaCard Download/Add to Queue button must align flush with Subtitles picker column
+                # MediaCard lower controls must span beneath the thumbnail/left area, with Download/Add to Queue
+                # moved out from under Subtitles into its own taller right-hand slot spanning dropdowns + toggles.
                 app._on_language_changed("en")
                 app.update()
+                thumb = app.media_card.thumb
+                v_menu = app.media_card.video_menu
+                a_picker = app.media_card.audio_picker
+                s_picker = app.media_card.sub_picker
+                switches_frame = app.media_card._switches_frame
+                add_btn = app.media_card.add_btn
+
+                self.assertGreaterEqual(v_menu.winfo_rooty(), thumb.winfo_rooty() + thumb.winfo_height())
+                self.assertLessEqual(abs(v_menu.winfo_rootx() - thumb.winfo_rootx()), 4)
+                self.assertGreaterEqual(a_picker.winfo_rootx(), v_menu.winfo_rootx() + v_menu.winfo_width())
+                self.assertLess(a_picker.winfo_rootx(), thumb.winfo_rootx() + thumb.winfo_width() + 20)
+                self.assertGreaterEqual(s_picker.winfo_rootx(), a_picker.winfo_rootx() + a_picker.winfo_width())
+                self.assertLessEqual(abs(app.media_card.mkv_switch.winfo_rootx() - v_menu.winfo_rootx()), 4)
+
+                self.assertGreaterEqual(add_btn.winfo_rootx(), s_picker.winfo_rootx() + s_picker.winfo_width())
+                self.assertGreaterEqual(
+                    add_btn.winfo_rootx(),
+                    switches_frame.winfo_rootx() + switches_frame.winfo_width(),
+                )
+                self.assertGreaterEqual(add_btn.winfo_height(), 80)
+                self.assertLessEqual(abs(add_btn.winfo_rooty() - s_picker.winfo_rooty()), 2)
+                btn_bottom = add_btn.winfo_rooty() + add_btn.winfo_height()
+                sw_bottom = (
+                    app.media_card.sponsorblock_switch.winfo_rooty()
+                    + app.media_card.sponsorblock_switch.winfo_height()
+                )
+                self.assertLessEqual(abs(btn_bottom - sw_bottom), 2)
+
+                # All 9 locales must fit inside Download / Add to Queue button without clipping, colliding, or squeezing queue
+                for code, _ in SUPPORTED_LANGUAGES:
+                    app._on_language_changed(code)
+                    for busy in (False, True):
+                        app.media_card.set_queue_mode(busy)
+                        app.update()
+                        self.assertLessEqual(
+                            add_btn.winfo_reqwidth(),
+                            add_btn.winfo_width(),
+                            f"Text clipped in add_btn for {code} (busy={busy})",
+                        )
+                        self.assertGreaterEqual(
+                            add_btn.winfo_rootx(),
+                            switches_frame.winfo_rootx() + switches_frame.winfo_width(),
+                            f"Switches overlapped add_btn for {code} (busy={busy})",
+                        )
+                        self.assertLessEqual(app.media_card.winfo_reqwidth(), app.winfo_width())
+                        self.assertLessEqual(app.media_card.winfo_height(), 325)
+                        self.assertLessEqual(
+                            app.media_card.winfo_rooty() + app.media_card.winfo_height(),
+                            app.queue_panel.winfo_rooty(),
+                        )
+
+                # Narrow/snapped width must also keep controls separated cleanly without clipping or squeezing queue
+                saved_geom = app.geometry()
+                app.geometry(f"{MIN_WIDTH}x{app.winfo_height()}")
+                app.update()
+                self.assertGreaterEqual(add_btn.winfo_rootx(), s_picker.winfo_rootx() + s_picker.winfo_width())
+                self.assertGreaterEqual(
+                    add_btn.winfo_rootx(),
+                    switches_frame.winfo_rootx() + switches_frame.winfo_width(),
+                )
+                self.assertLessEqual(add_btn.winfo_reqwidth(), add_btn.winfo_width())
                 self.assertLessEqual(
-                    abs(app.media_card.add_btn.winfo_rootx() - app.media_card.sub_picker.winfo_rootx()),
-                    2,
+                    app.media_card.winfo_rooty() + app.media_card.winfo_height(),
+                    app.queue_panel.winfo_rooty(),
                 )
-                self.assertLessEqual(
-                    abs(app.media_card.add_btn.winfo_width() - app.media_card.sub_picker.winfo_width()),
-                    2,
-                )
-                gap_above = app.media_card.add_btn.winfo_rooty() - (
-                    app.media_card.sub_picker.winfo_rooty() + app.media_card.sub_picker.winfo_height()
-                )
-                gap_below = (
-                    app.media_card.winfo_rooty() + app.media_card.winfo_height()
-                ) - (app.media_card.add_btn.winfo_rooty() + app.media_card.add_btn.winfo_height())
-                self.assertLessEqual(abs(gap_above - gap_below), 2)
+                app.geometry(saved_geom)
+                app.media_card.set_queue_mode(False)
+                app._on_language_changed("en")
+                app.update()
 
                 # Verify MediaCard X reset button shows only when loaded and clears card + URL entry
                 sample_meta = VideoMetadata(
@@ -852,7 +907,7 @@ class LocalizationAndUITests(unittest.TestCase):
         import time as _t
         from yt_sniper.config import AppConfig
         from yt_sniper.engine import YTDLPEngine
-        from yt_sniper.ui.app import YTSniperApp
+        from yt_sniper.ui.app import MIN_WIDTH, YTSniperApp
         from yt_sniper.ui.dialogs import ToolsAndCookiesDialog
 
         with tempfile.TemporaryDirectory() as tmp:

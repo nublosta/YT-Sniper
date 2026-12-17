@@ -650,10 +650,10 @@ class MediaCard(ctk.CTkFrame):
         placeholder = Image.new("RGB", THUMB_SIZE, THEME["surface_alt"])
         self._placeholder = ctk.CTkImage(placeholder, size=THUMB_SIZE)
         self.thumb = ctk.CTkLabel(self, text="", image=self._placeholder, width=THUMB_SIZE[0], height=THUMB_SIZE[1])
-        self.thumb.grid(row=0, column=0, rowspan=2, padx=16, pady=16, sticky="n")
+        self.thumb.grid(row=0, column=0, padx=16, pady=(16, 8), sticky="nw")
 
         info = ctk.CTkFrame(self, fg_color="transparent")
-        info.grid(row=0, column=1, padx=(0, 16), pady=(16, 0), sticky="nsew")
+        info.grid(row=0, column=1, padx=(0, 16), pady=(16, 8), sticky="nsew")
         info.columnconfigure(0, weight=1)
         info.columnconfigure(1, weight=0)
         self.title_lbl = ctk.CTkLabel(info, text=t("media.no_video"), anchor="w", justify="left", wraplength=455,
@@ -693,8 +693,9 @@ class MediaCard(ctk.CTkFrame):
         self.status_lbl.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(4, 0))
 
         opts = ctk.CTkFrame(self, fg_color="transparent")
-        opts.grid(row=1, column=1, padx=(0, 16), pady=(8, 14), sticky="sew")
+        opts.grid(row=1, column=0, columnspan=2, padx=16, pady=(4, 14), sticky="ew")
         opts.columnconfigure((0, 1, 2), weight=1, uniform="opts_col")
+        opts.columnconfigure(3, weight=0, minsize=196)
         self.video_lbl = ctk.CTkLabel(opts, text=t("media.video_quality"), text_color=THEME["text_muted"], anchor="w")
         self.video_lbl.grid(row=0, column=0, sticky="w")
         self.audio_lbl = ctk.CTkLabel(opts, text=t("media.audio_tracks"), text_color=THEME["text_muted"], anchor="w")
@@ -732,7 +733,8 @@ class MediaCard(ctk.CTkFrame):
         self.sub_picker.grid(row=1, column=2, sticky="ew", padx=(10, 0), pady=(2, 10))
 
         switches = ctk.CTkFrame(opts, fg_color="transparent")
-        switches.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        switches.grid(row=2, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        self._switches_frame = switches
         self._mkv_var = tk.IntVar(value=0)
         self._sponsorblock_var = tk.IntVar(value=0)
         self._mkv_var.trace_add("write", lambda *_: self._on_options_changed())
@@ -761,17 +763,18 @@ class MediaCard(ctk.CTkFrame):
         self.add_btn = ctk.CTkButton(
             opts,
             text=t("media.btn.download"),
-            height=36,
-            width=160,
+            height=94,
+            width=196,
+            corner_radius=10,
             state="disabled",
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary"],
             text_color="#FFFFFF",
             text_color_disabled=THEME["text_muted"],
-            font=ctk.CTkFont(weight="bold"),
+            font=ctk.CTkFont(size=15, weight="bold"),
             command=self._add,
         )
-        self.add_btn.grid(row=2, column=2, sticky="ew", padx=(10, 0), pady=(4, 0))
+        self.add_btn.grid(row=1, column=3, rowspan=2, sticky="nsew", padx=(14, 0), pady=(2, 0))
 
     # ------------------------------------------------------------------ state
     def set_queue_mode(self, busy: bool) -> None:

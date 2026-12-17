@@ -432,14 +432,18 @@ def _is_mp4_friendly(f: dict) -> bool:
     return vc.startswith(("avc1", "h264")) or f.get("ext") == "mp4"
 
 
+_ORIGINAL_MARKERS = frozenset({
+    "original", "оригінал", "оригинал", "oryginał", "oryginal", "orijinal", "asli", "मूल",
+})
 _AUDIO_TECH_TAGS = frozenset({
     "medium", "low", "high", "ultralow", "drc", "default",
-    "original", "dubbed", "auto-dubbed", "descriptive", "audio description",
+    "dubbed", "auto-dubbed", "descriptive", "audio description",
     "audio", "unknown",
-})
+}) | _ORIGINAL_MARKERS
 _BITRATE_TOKEN_RE = re.compile(r"^\d+(?:\.\d+)?\s*(?:kbps|k)$", re.IGNORECASE)
 _BRACKET_LANG_PREFIX_RE = re.compile(r"^\s*\[[^\]]+\]\s*")
 _PAREN_GROUP_RE = re.compile(r"\(([^()]*)\)")
+_PAREN_SPLIT_RE = re.compile(r"\s*(?:,|;|/|\||—|–|\s+-\s+)\s*")
 _NOTE_SPLIT_RE = re.compile(r"\s*(?:,|;|\||—|–|\s+-\s+)\s*")
 
 
@@ -448,12 +452,21 @@ def _is_tech_tag_token(token: str) -> bool:
     return not low or low in _AUDIO_TECH_TAGS or bool(_BITRATE_TOKEN_RE.match(low))
 
 
+def _clean_paren_group(match: re.Match[str]) -> str:
+    kept = [
+        part.strip()
+        for part in _PAREN_SPLIT_RE.split(match.group(1))
+        if part.strip() and not _is_tech_tag_token(part)
+    ]
+    return f"({', '.join(kept)})" if kept else ""
+
+
 def _clean_audio_note(raw_note: str | None) -> str:
     """Strip yt-dlp technical audio tags (medium, low, DRC, etc.) from format_note."""
     text = _BRACKET_LANG_PREFIX_RE.sub("", str(raw_note or "").strip())
     if not text:
         return ""
-    text = _PAREN_GROUP_RE.sub(lambda m: "" if _is_tech_tag_token(m.group(1)) else m.group(0), text)
+    text = _PAREN_GROUP_RE.sub(_clean_paren_group, text)
     cleaned_parts: list[str] = []
     seen_lower: set[str] = set()
     for part in _NOTE_SPLIT_RE.split(text):
@@ -471,6 +484,18 @@ def _clean_audio_note(raw_note: str | None) -> str:
             seen_lower.add(low)
             cleaned_parts.append(part)
     return ", ".join(cleaned_parts)
+
+
+def _already_has_role_marker(text: str, role: str) -> bool:
+    if not role or not text:
+        return False
+    low = text.lower()
+    role_low = role.strip().lower()
+    if role_low == "original":
+        return any(re.search(rf"(?<!\w){re.escape(m)}(?!\w)", low) for m in _ORIGINAL_MARKERS)
+    if f"({role_low})" in low:
+        return True
+    return bool(re.search(rf"(?<!\w){re.escape(role_low)}(?!\w)", low))
 
 
 def _known_language_name(code: str) -> str:
@@ -505,10 +530,18 @@ def format_audio_track_label(option: AudioTrackOption) -> str:
     if not base:
         base = _clean_audio_note(option.note_label)
     if not base:
-        base = option.language.upper() if option.language else "Unknown"
+        if option.language:
+            base = option.language.upper()
+        elif option.label.strip():
+            base = option.label.strip()
+        else:
+            base = "Unknown"
 
-    label = base + (f" ({option.role})" if option.role else "")
-    if option.bitrate_kbps:
+    if option.role and not _already_has_role_marker(base, option.role):
+        label = f"{base} ({option.role})"
+    else:
+        label = base
+    if option.bitrate_kbps and " kbps" not in label.lower():
         label += f" — {option.bitrate_kbps} kbps"
     return label
 

@@ -39,7 +39,7 @@
   "media.paste_begin": "Tempel URL di atas untuk memulai.",
   "media.video_quality": "Kualitas Video",
   "media.audio_tracks": "Trek Audio",
-  "media.audio_popup_title": "Trek Audio (ke-1 = bawaan)",
+  "media.audio_popup_title": "Trek Audio",
   "media.audio_auto": "Audio Terbaik (Oto)",
   "media.audio_plural": "{count} trek dipilih",
   "media.audio_only": "Hanya Audio",

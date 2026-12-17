@@ -39,7 +39,7 @@
   "media.paste_begin": "Wklej adres URL powyżej, aby rozpocząć.",
   "media.video_quality": "Jakość wideo",
   "media.audio_tracks": "Ścieżki audio",
-  "media.audio_popup_title": "Ścieżki audio (1. = domyślna)",
+  "media.audio_popup_title": "Ścieżki audio",
   "media.audio_auto": "Najlepsze audio (Auto)",
   "media.audio_plural": "Wybrano ścieżek: {count}",
   "media.audio_only": "Tylko audio",

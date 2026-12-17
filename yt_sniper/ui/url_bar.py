@@ -31,6 +31,7 @@ class UrlBar(ctk.CTkFrame):
                                   fg_color=THEME["surface_alt"], border_color=THEME["border"])
         self.entry.grid(row=0, column=0, padx=(16, 8), pady=(14, 6), sticky="ew")
         self.entry.bind("<Return>", lambda _e: self.fetch())
+        self.entry.bind("<KeyPress>", self._on_entry_key_press)
         self.entry.bind("<Control-KeyPress>", self._on_entry_ctrl_key)
         self.entry.bind("<<Paste>>", self._on_paste_event)
         self.entry.bind("<Button-3>", self._show_context_menu)
@@ -82,14 +83,10 @@ class UrlBar(ctk.CTkFrame):
 
         was_placeholder = bool(getattr(self.entry, "_placeholder_text_active", False))
         new_ph = t("url.placeholder")
-        self.entry.configure(placeholder_text=new_ph)
-        if was_placeholder and hasattr(self.entry, "_activate_placeholder"):
-            try:
-                self.entry._placeholder_text_active = False
-                self.entry._entry.delete(0, "end")
-                self.entry._activate_placeholder()
-            except Exception:
-                pass
+        if was_placeholder:
+            self.entry.configure(placeholder_text=new_ph)
+        else:
+            self.entry._placeholder_text = new_ph
 
         self._rebuild_context_menu()
 
@@ -119,6 +116,17 @@ class UrlBar(ctk.CTkFrame):
         finally:
             self._context_menu.grab_release()
         return "break"
+
+    def _on_entry_key_press(self, event) -> None:
+        if not getattr(self.entry, "_placeholder_text_active", False):
+            return
+        ch = getattr(event, "char", "") or ""
+        if (ch and (ch.isprintable() or ch in ("\x08", "\x7f"))):
+            if hasattr(self.entry, "_deactivate_placeholder"):
+                try:
+                    self.entry._deactivate_placeholder()
+                except Exception:
+                    pass
 
     def _on_entry_ctrl_key(self, event) -> str | None:
         code = getattr(event, "keycode", None)
@@ -190,17 +198,31 @@ class UrlBar(ctk.CTkFrame):
     def _clear_entry(self) -> None:
         self.clear()
 
-    def clear(self) -> None:
-        """Clear the URL entry cleanly and restore placeholder if unfocused."""
-        try:
-            self.entry.delete(0, "end")
-        except Exception:
-            pass
-        if hasattr(self.entry, "_activate_placeholder"):
+    def clear(self, *, show_placeholder: bool = True) -> None:
+        """Clear the URL entry cleanly and show a true placeholder immediately."""
+        inner = getattr(self.entry, "_entry", None)
+        if hasattr(self.entry, "_deactivate_placeholder"):
             try:
-                if self.focus_get() != getattr(self.entry, "_entry", None):
-                    self.entry._placeholder_text_active = False
-                    self.entry._activate_placeholder()
+                self.entry._deactivate_placeholder()
+            except Exception:
+                pass
+        if inner is not None:
+            try:
+                inner.delete(0, "end")
+            except Exception:
+                pass
+        else:
+            try:
+                self.entry.delete(0, "end")
+            except Exception:
+                pass
+
+        if show_placeholder and hasattr(self.entry, "_activate_placeholder"):
+            try:
+                if inner is not None and self.focus_get() == inner:
+                    self.focus_set()
+                self.entry._is_focused = False
+                self.entry._activate_placeholder()
             except Exception:
                 pass
 
@@ -218,7 +240,7 @@ class UrlBar(ctk.CTkFrame):
         self.watcher.mark_seen(urls)
 
     def _set_text(self, text: str) -> None:
-        self.entry.delete(0, "end")
+        self.clear(show_placeholder=False)
         self.entry.insert(0, text)
 
     def fetch(self) -> None:

@@ -39,7 +39,7 @@
   "media.paste_begin": "शुरू करने के लिए ऊपर URL पेस्ट करें।",
   "media.video_quality": "वीडियो गुणवत्ता",
   "media.audio_tracks": "ऑडियो ट्रैक",
-  "media.audio_popup_title": "ऑडियो ट्रैक (पहला = डिफ़ॉल्ट)",
+  "media.audio_popup_title": "ऑडियो ट्रैक",
   "media.audio_auto": "सर्वोत्तम ऑडियो (ऑटो)",
   "media.audio_plural": "{count} ट्रैक चयनित",
   "media.audio_only": "केवल ऑडियो",

@@ -39,7 +39,7 @@
   "media.paste_begin": "Вставте URL вище, щоб почати.",
   "media.video_quality": "Якість відео",
   "media.audio_tracks": "Аудіодоріжки",
-  "media.audio_popup_title": "Аудіодоріжки (1-ша = типова)",
+  "media.audio_popup_title": "Аудіодоріжки",
   "media.audio_auto": "Найкраще аудіо (Авто)",
   "media.audio_plural": "Обрано доріжок: {count}",
   "media.audio_only": "Лише аудіо",

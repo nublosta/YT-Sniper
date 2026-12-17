@@ -14,6 +14,7 @@ from yt_sniper.engine import (
     YTDLPEngine,
     check_disk_space,
     estimate_job_size_bytes,
+    format_audio_track_label,
     parse_metadata,
     translate_error,
 )
@@ -98,6 +99,9 @@ class LocalizationAndUITests(unittest.TestCase):
             self.assertEqual(data["url.btn.paste_fetch"], paste_fetch_lbl)
             self.assertEqual(data["url.menu.paste_fetch"], paste_fetch_lbl)
             self.assertIn(fetch_lbl.lower(), paste_fetch_lbl.lower())
+            self.assertEqual(data["media.audio_popup_title"], data["media.audio_tracks"])
+            self.assertNotIn("(", data["media.audio_popup_title"])
+            self.assertNotIn("=", data["media.audio_popup_title"])
 
     def test_os_locale_normalization_and_fallback(self) -> None:
         self.assertEqual(normalize_locale_code("uk_UA"), "uk")
@@ -1196,6 +1200,172 @@ class LocalizationAndUITests(unittest.TestCase):
                     self.assertEqual(cmd_mp4[cmd_mp4.index("--merge-output-format") + 1], "mp4")
                     self.assertIn("--sub-format", cmd_mp4)
                     self.assertEqual(cmd_mp4[cmd_mp4.index("--sub-format") + 1], "srt")
+                finally:
+                    app.on_close()
+        finally:
+            set_language(prev_lang)
+
+    def test_url_clear_placeholder_clean_audio_header_and_no_duplicate_original(self) -> None:
+        raw_info = {
+            "id": "orig-test",
+            "title": "Original Track Test",
+            "uploader": "Channel",
+            "duration": 120,
+            "language": "uk",
+            "formats": [
+                {
+                    "format_id": "137",
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "height": 1080,
+                    "fps": 30,
+                },
+                {
+                    "format_id": "251-uk",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "uk",
+                    "format_note": "Ukrainian (Original), medium",
+                    "abr": 128,
+                },
+                {
+                    "format_id": "251-en",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "en",
+                    "format_note": "English, medium",
+                    "abr": 128,
+                },
+                {
+                    "format_id": "251-ca",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "language": "ca",
+                    "format_note": "Catalan (Original, default), medium, DRC",
+                    "abr": 128,
+                },
+            ],
+            "subtitles": {},
+        }
+        ca_orig_info = {
+            "id": "ca-orig",
+            "title": "Catalan Orig",
+            "uploader": "Channel",
+            "duration": 60,
+            "language": "ca",
+            "formats": raw_info["formats"],
+            "subtitles": {},
+        }
+
+        prev_lang = get_language()
+        try:
+            set_language("en")
+            meta_uk = parse_metadata("https://youtu.be/orig-test", raw_info)
+            uk_opt = next(a for a in meta_uk.audio_options if a.language == "uk")
+            self.assertEqual(uk_opt.label, "Ukrainian (Original) — 128 kbps")
+            self.assertEqual(uk_opt.label.count("Original"), 1)
+
+            meta_ca = parse_metadata("https://youtu.be/ca-orig", ca_orig_info)
+            ca_opt = next(a for a in meta_ca.audio_options if a.language == "ca")
+            self.assertEqual(ca_opt.label, "Catalan (Original) — 128 kbps")
+            self.assertEqual(ca_opt.label.count("Original"), 1)
+
+            # Direct formatting checks when label/note already indicate original track
+            self.assertEqual(
+                format_audio_track_label(
+                    AudioTrackOption("Ukrainian (Original)", "", "Original", "251", None)
+                ),
+                "Ukrainian (Original)",
+            )
+            self.assertEqual(
+                format_audio_track_label(
+                    AudioTrackOption("Українська (Оригінал)", "", "Original", "251", None)
+                ),
+                "Українська (Оригінал)",
+            )
+            self.assertEqual(
+                format_audio_track_label(
+                    AudioTrackOption("", "", "Original", "251", None, note_label="Ukrainian (Original)")
+                ),
+                "Ukrainian (Original)",
+            )
+
+            # Clear ("×") vs URL input & clean audio popup header in UK and EN
+            with tempfile.TemporaryDirectory() as td:
+                tmp_path = Path(td)
+                cfg = AppConfig(settings_path=tmp_path / "settings.json")
+                cfg.set_language("uk")
+                app = YTSniperApp(cfg, start_hidden=True)
+                try:
+                    app.url_bar.entry.focus_set()
+                    app.url_bar._set_text("https://youtu.be/orig-test")
+                    tok = app.media_card.begin_loading(meta_uk.url)
+                    app.media_card.show_metadata(tok, meta_uk)
+                    app.update()
+
+                    # Clicking "×" (reset_preview) displays true placeholder immediately
+                    app.media_card.reset_btn.invoke()
+                    app.update()
+                    self.assertTrue(app.url_bar.entry._placeholder_text_active)
+                    self.assertEqual(app.url_bar.entry._entry.get(), t("url.placeholder"))
+                    self.assertEqual(app.url_bar.entry.get(), "")
+
+                    # Switching language while cleared updates visible placeholder in place
+                    app._on_language_changed("en")
+                    app.update()
+                    self.assertTrue(app.url_bar.entry._placeholder_text_active)
+                    self.assertEqual(app.url_bar.entry._entry.get(), t("url.placeholder"))
+                    self.assertEqual(app.url_bar.entry.get(), "")
+                    app._on_language_changed("uk")
+                    app.update()
+                    self.assertTrue(app.url_bar.entry._placeholder_text_active)
+                    self.assertEqual(app.url_bar.entry._entry.get(), t("url.placeholder"))
+
+                    # Pasting after "×" clears placeholder and yields ONLY the pasted URL
+                    with patch("yt_sniper.ui.url_bar.get_clipboard_text", return_value="https://youtu.be/new12345678"):
+                        app.url_bar._paste_into_entry()
+                    app.update()
+                    self.assertFalse(app.url_bar.entry._placeholder_text_active)
+                    self.assertEqual(app.url_bar.entry.get(), "https://youtu.be/new12345678")
+                    self.assertEqual(app.url_bar.entry._entry.get(), "https://youtu.be/new12345678")
+
+                    # Focusing after "×" clears placeholder and typing yields ONLY the typed URL
+                    app.media_card.reset_preview()
+                    app.update()
+                    self.assertTrue(app.url_bar.entry._placeholder_text_active)
+                    app.url_bar.entry._entry_focus_in()
+                    self.assertFalse(app.url_bar.entry._placeholder_text_active)
+                    self.assertEqual(app.url_bar.entry._entry.get(), "")
+                    app.url_bar.entry._entry.insert("end", "https://youtu.be/typed987654")
+                    self.assertEqual(app.url_bar.entry.get(), "https://youtu.be/typed987654")
+                    self.assertEqual(app.url_bar.entry._entry.get(), "https://youtu.be/typed987654")
+
+                    # Printable KeyPress guard deactivates placeholder even without FocusIn
+                    app.media_card.reset_preview()
+                    app.update()
+                    self.assertTrue(app.url_bar.entry._placeholder_text_active)
+                    app.url_bar._on_entry_key_press(type("Evt", (), {"char": "h"})())
+                    self.assertFalse(app.url_bar.entry._placeholder_text_active)
+                    self.assertEqual(app.url_bar.entry._entry.get(), "")
+
+                    # Audio tracks popup header is clean without truncated default hint
+                    tok2 = app.media_card.begin_loading(meta_uk.url)
+                    app.media_card.show_metadata(tok2, meta_uk)
+                    app.update()
+                    app.media_card.audio_picker._toggle_popup()
+                    app.update()
+                    self.assertEqual(app.media_card.audio_picker._title, "Аудіодоріжки")
+                    self.assertNotIn("1-ша", app.media_card.audio_picker._title)
+                    app.media_card.audio_picker.close_popup()
+
+                    app._on_language_changed("en")
+                    app.update()
+                    self.assertEqual(app.media_card.audio_picker._title, "Audio Tracks")
+                    self.assertNotIn("1st", app.media_card.audio_picker._title)
                 finally:
                     app.on_close()
         finally:

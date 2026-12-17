@@ -39,7 +39,7 @@
   "media.paste_begin": "Başlamak için yukarıya bir URL yapıştırın.",
   "media.video_quality": "Video Kalitesi",
   "media.audio_tracks": "Ses Parçaları",
-  "media.audio_popup_title": "Ses Parçaları (1. = varsayılan)",
+  "media.audio_popup_title": "Ses Parçaları",
   "media.audio_auto": "En İyi Ses (Oto)",
   "media.audio_plural": "{count} parça seçildi",
   "media.audio_only": "Sadece Ses",

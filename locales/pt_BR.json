@@ -39,7 +39,7 @@
   "media.paste_begin": "Cole uma URL acima para começar.",
   "media.video_quality": "Qualidade de vídeo",
   "media.audio_tracks": "Faixas de áudio",
-  "media.audio_popup_title": "Faixas de áudio (1.ª = padrão)",
+  "media.audio_popup_title": "Faixas de áudio",
   "media.audio_auto": "Melhor áudio (Auto)",
   "media.audio_plural": "{count} faixas sel.",
   "media.audio_only": "Somente áudio",

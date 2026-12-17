@@ -39,7 +39,7 @@
   "media.paste_begin": "Füge oben eine URL ein, um zu starten.",
   "media.video_quality": "Videoqualität",
   "media.audio_tracks": "Audiospuren",
-  "media.audio_popup_title": "Audiospuren (1. = Standard)",
+  "media.audio_popup_title": "Audiospuren",
   "media.audio_auto": "Bestes Audio (Auto)",
   "media.audio_plural": "{count} Spuren gewählt",
   "media.audio_only": "Nur Audio",

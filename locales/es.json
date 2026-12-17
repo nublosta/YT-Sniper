@@ -39,7 +39,7 @@
   "media.paste_begin": "Pega una URL arriba para comenzar.",
   "media.video_quality": "Calidad de video",
   "media.audio_tracks": "Pistas de audio",
-  "media.audio_popup_title": "Pistas de audio (1.ª = pred.)",
+  "media.audio_popup_title": "Pistas de audio",
   "media.audio_auto": "Mejor audio (Auto)",
   "media.audio_plural": "{count} pistas sel.",
   "media.audio_only": "Solo audio",

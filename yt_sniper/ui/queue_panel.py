@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import math
 import os
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog
 from typing import Callable
@@ -224,18 +226,21 @@ class QueuePanel(ctk.CTkFrame):
 
         self._header_frame = ctk.CTkFrame(self, fg_color="transparent")
         self._header_frame.grid(row=0, column=0, sticky="ew", padx=16, pady=(10, 4))
-        self._header_frame.columnconfigure(1, weight=1)
+        self._header_frame.columnconfigure(1, weight=1, minsize=0)
         self.header_lbl = ctk.CTkLabel(self._header_frame, text=t("queue.header"),
                                        font=ctk.CTkFont(size=15, weight="bold"))
-        self.header_lbl.grid(row=0, column=0)
+        self.header_lbl.grid(row=0, column=0, sticky="w")
+        self._path_slot = ctk.CTkFrame(self._header_frame, fg_color="transparent", height=28, width=1)
+        self._path_slot.grid(row=0, column=1, padx=8, sticky="ew")
+        self._path_slot.pack_propagate(False)
         self.path_lbl = ctk.CTkLabel(
-            self._header_frame,
+            self._path_slot,
             text=f"→ {_format_display_path(config.downloads_dir)}",
             text_color=THEME["text_muted"],
             font=ctk.CTkFont(size=11),
             anchor="w",
         )
-        self.path_lbl.grid(row=0, column=1, padx=8, sticky="ew")
+        self.path_lbl.pack(fill="both", expand=True)
         self.cancel_all_btn = ctk.CTkButton(
             self._header_frame,
             text=t("queue.btn.cancel_all"),
@@ -326,15 +331,50 @@ class QueuePanel(ctk.CTkFrame):
             except Exception:
                 pass
         self.list.grid_remove()
+        self._fit_header_controls()
 
     # --------------------------------------------------------------- localization
+    def _measure_logical_width(self, widget, text: str, pad: int) -> int:
+        try:
+            scale = float(self._get_widget_scaling()) or 1.0
+        except Exception:
+            scale = 1.0
+        lbl = getattr(widget, "_text_label", None) or getattr(widget, "_label", None)
+        px = 0
+        if lbl is not None:
+            try:
+                f = tkfont.Font(root=self.winfo_toplevel(), font=lbl.cget("font"))
+                px = int(f.measure(text))
+            except Exception:
+                px = 0
+        if px <= 0:
+            px = int(len(text) * 8 * scale)
+        return math.ceil(px / scale) + pad
+
+    def _fit_header_controls(self) -> None:
+        header_txt = t("queue.header")
+        self.header_lbl.configure(
+            text=header_txt,
+            width=self._measure_logical_width(self.header_lbl, header_txt, pad=8),
+        )
+        for btn, txt in (
+            (self.cancel_all_btn, t("queue.btn.cancel_all")),
+            (self.change_folder_btn, t("queue.btn.change_folder")),
+            (self.open_folder_btn, t("queue.btn.open_folder")),
+            (self.clear_menu_btn, f"{t('queue.btn.clear')} ▾"),
+        ):
+            btn.configure(
+                text=txt,
+                width=self._measure_logical_width(btn, txt, pad=24),
+            )
+        cancel_txt = t("queue.btn.cancel")
+        self.cancel_btn.configure(
+            text=cancel_txt,
+            width=max(96, self._measure_logical_width(self.cancel_btn, cancel_txt, pad=24)),
+        )
+
     def apply_language(self) -> None:
-        self.header_lbl.configure(text=t("queue.header"))
-        self.cancel_all_btn.configure(text=t("queue.btn.cancel_all"))
-        self.change_folder_btn.configure(text=t("queue.btn.change_folder"))
-        self.open_folder_btn.configure(text=t("queue.btn.open_folder"))
-        self.clear_menu_btn.configure(text=f"{t('queue.btn.clear')} ▾")
-        self.cancel_btn.configure(text=t("queue.btn.cancel"))
+        self._fit_header_controls()
 
         if self._clear_opt_all is not None:
             self._clear_opt_all.configure(text=t("queue.clear_menu.all"))

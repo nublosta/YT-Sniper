@@ -5,6 +5,7 @@ import json
 import locale
 import os
 from pathlib import Path
+from typing import Iterable
 
 from .config import get_locales_dir
 
@@ -56,23 +57,76 @@ def normalize_locale_code(raw: str | None) -> str:
     return _NAME_ALIASES.get(primary, "en")
 
 
-def detect_system_locale() -> str:
-    """Detect the active OS UI language and map it to a supported locale code."""
+def _match_supported_locale(raw: str | None, exact_map: dict[str, str]) -> str | None:
+    if not raw:
+        return None
+    cleaned = str(raw).strip().split(".")[0].split("@")[0].replace("-", "_")
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+    if low in exact_map:
+        return exact_map[low]
+    primary = low.split("_")[0]
+    if primary == "in":  # Legacy Java/Windows ISO 639-1 code for Indonesian
+        primary = "id"
+    if primary in exact_map:
+        return exact_map[primary]
+    if primary == "pt" and "pt_br" in exact_map:
+        return exact_map["pt_br"]
+    alias = _NAME_ALIASES.get(primary)
+    if alias is not None:
+        alias_key = alias.lower().replace("-", "_")
+        if alias_key in exact_map:
+            return exact_map[alias_key]
+    return None
+
+
+def detect_system_language(
+    supported_codes: Iterable[str] = SUPPORTED_CODES,
+    fallback: str = "en",
+) -> str:
+    """Detect the active OS UI language safely and map it into supported_codes."""
+    exact_map: dict[str, str] = {}
+    for code in supported_codes:
+        s = str(code).strip()
+        if s:
+            exact_map[s.lower().replace("-", "_")] = s
+
     try:
         if hasattr(ctypes, "windll"):
             lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
             win_tag = locale.windows_locale.get(lang_id, "")
             if win_tag:
-                return normalize_locale_code(win_tag)
+                return _match_supported_locale(win_tag, exact_map) or fallback
     except Exception:
         pass
 
-    for candidate in (locale.getlocale()[0], os.environ.get("LANG")):
-        if candidate:
-            code = normalize_locale_code(candidate)
-            if code != "en" or str(candidate).lower().startswith("en"):
-                return code
-    return "en"
+    candidates: list[str | None] = []
+    try:
+        candidates.append(locale.getlocale()[0])
+    except Exception:
+        pass
+    try:
+        get_default = getattr(locale, "getdefaultlocale", None)
+        if callable(get_default):
+            candidates.append(get_default()[0])
+    except Exception:
+        pass
+    try:
+        candidates.append(os.environ.get("LANG"))
+    except Exception:
+        pass
+
+    for candidate in candidates:
+        matched = _match_supported_locale(candidate, exact_map)
+        if matched is not None:
+            return matched
+    return fallback
+
+
+def detect_system_locale() -> str:
+    """Detect the active OS UI language and map it to a supported locale code."""
+    return detect_system_language(SUPPORTED_CODES, fallback="en")
 
 
 class I18n:

@@ -26,6 +26,34 @@ from .top_bar import _HoverTooltip
 THUMB_SIZE = (256, 144)
 
 
+_SUPPORTED_NORM_LOCALES = ("uk", "en", "de", "es", "pl", "pt_br", "tr", "id", "hi")
+
+
+def _norm_lang_code(code: str) -> str:
+    raw = (code or "").strip().lower().replace("-", "_")
+    if not raw:
+        return ""
+    if raw in ("pt_br", "pt"):
+        return "pt_br"
+    return raw.split("_")[0]
+
+
+def _is_video_already_in_locale(meta: VideoMetadata, target_lang: str) -> bool:
+    """Return True if the video's original title or language already matches target_lang."""
+    orig_title = meta.original_title or meta.title
+    if is_title_in_locale(orig_title, target_lang):
+        return True
+    orig_norm = _norm_lang_code(getattr(meta, "original_language", ""))
+    target_norm = _norm_lang_code(target_lang)
+    if orig_norm and target_norm and orig_norm == target_norm:
+        return not any(
+            is_title_in_locale(orig_title, other)
+            for other in _SUPPORTED_NORM_LOCALES
+            if other != target_norm
+        )
+    return False
+
+
 def _widget_inside(widget: tk.Misc | None, container: tk.Misc | None) -> bool:
     if widget is None or container is None:
         return False
@@ -273,8 +301,6 @@ class SingleSelectButton(_MediaDropdownBase):
             self._value = ""
         self.configure(state="normal" if self._values else "disabled")
         self._update_summary()
-        if self._values:
-            self._build_popup()
 
     def apply_language(self, empty_text: str) -> None:
         self._empty_text = empty_text
@@ -424,8 +450,6 @@ class MultiSelectButton(_MediaDropdownBase):
         self._vars = [tk.BooleanVar(value=(i in defaults)) for i in range(len(self._items))]
         self._refresh_state()
         self._update_summary()
-        if self._items:
-            self._build_popup()
 
     def set_disabled(self, disabled: bool) -> None:
         self._forced_disabled = disabled
@@ -472,10 +496,11 @@ class MultiSelectButton(_MediaDropdownBase):
             self._search_keys = [k.lower() for k in search_keys]
         self._update_summary()
         if self._items and self._popup is not None:
-            was_open = self._is_open
-            self._build_popup()
-            if was_open:
+            if self._is_open:
+                self._build_popup()
                 self._toggle_popup()
+            else:
+                self._destroy_popup()
 
     def _update_summary(self) -> None:
         if not self._items:
@@ -977,7 +1002,7 @@ class MediaCard(ctk.CTkFrame):
         orig_title = meta.original_title or meta.title
 
         # 1) Title already matches UI language -> disable & turn off with NO hint text.
-        if is_title_in_locale(orig_title, lang):
+        if _is_video_already_in_locale(meta, lang):
             self._localize_gen += 1
             self._cancel_localize_poll()
             self._is_localizing = False
@@ -1208,7 +1233,7 @@ class MediaCard(ctk.CTkFrame):
             return
 
         lang = get_language()
-        if is_title_in_locale(meta.original_title or meta.title, lang):
+        if _is_video_already_in_locale(meta, lang):
             self._is_localizing = False
             self._restore_original_title_ui(token, meta)
             self._set_localize_switch_state(enabled=False, checked=False, hint="")

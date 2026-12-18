@@ -20,7 +20,7 @@ from ..engine import (
     estimate_job_size_bytes,
     purge_stale_temp_dirs,
 )
-from ..i18n import detect_system_locale, get_language, set_language, t
+from ..i18n import SUPPORTED_CODES, detect_system_language, get_language, set_language, t
 from ..models import (
     AudioTrackOption,
     DownloadJob,
@@ -62,7 +62,11 @@ def _is_error_log_line(line: str, is_error: bool = False) -> bool:
 class YTSniperApp(ctk.CTk):
     def __init__(self, app_config: AppConfig | None = None, start_hidden: bool = False) -> None:
         self.config_ = app_config if app_config is not None else AppConfig()
-        initial_lang = self.config_.language if self.config_.language else detect_system_locale()
+        initial_lang = (
+            self.config_.language
+            if self.config_.language
+            else detect_system_language(SUPPORTED_CODES, fallback="en")
+        )
         set_language(initial_lang)
 
         ctk.set_appearance_mode("dark")
@@ -78,6 +82,7 @@ class YTSniperApp(ctk.CTk):
         self._is_fetching = False
         self._tools_dialog: ToolsAndCookiesDialog | None = None
         self._console_window: ConsoleLogWindow | None = None
+        self._lang_overlay: ctk.CTkFrame | None = None
         self._log_buffer: deque[str] = deque(maxlen=2000)
         self._reveal_after_id: str | None = None
         try:
@@ -451,15 +456,53 @@ class YTSniperApp(ctk.CTk):
             env = self.config_.check_environment()
             self.media_card.set_environment(env.yt_dlp_ok, env.aria2c_ok, env.cookies_ok)
 
+    def _get_lang_overlay(self) -> ctk.CTkFrame:
+        overlay = self._lang_overlay
+        if overlay is not None:
+            try:
+                if overlay.winfo_exists():
+                    return overlay
+            except Exception:
+                pass
+        overlay = ctk.CTkFrame(
+            self,
+            fg_color=THEME["bg"],
+            corner_radius=0,
+            border_width=0,
+        )
+        self._lang_overlay = overlay
+        return overlay
+
     def _on_language_changed(self, lang_code: str) -> None:
         active = set_language(lang_code)
         self.config_.set_language(active)
-        self.top_bar.apply_language()
-        self.url_bar.apply_language()
-        self.media_card.apply_language()
-        self.queue_panel.apply_language()
-        if self._console_window is not None and self._console_window.winfo_exists():
-            self._console_window.apply_language()
+        overlay = self._get_lang_overlay()
+        try:
+            overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
+            overlay.lift()
+            self.update_idletasks()
+        except Exception:
+            pass
+        try:
+            self.top_bar.apply_language()
+            self.url_bar.apply_language()
+            self.media_card.apply_language()
+            self.queue_panel.apply_language()
+            if self._console_window is not None and self._console_window.winfo_exists():
+                self._console_window.apply_language()
+        finally:
+            try:
+                self.update_idletasks()
+            except Exception:
+                pass
+            try:
+                overlay.place_forget()
+            except Exception:
+                pass
+            try:
+                self.update_idletasks()
+            except Exception:
+                pass
 
     def _on_download_folder_changed(self, target: Path) -> None:
         self.log(t("log.download_dir_changed", path=str(target)))

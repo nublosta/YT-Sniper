@@ -5605,6 +5605,311 @@ class LocalizationAndUITests(unittest.TestCase):
                 except Exception:
                     pass
 
+    def test_language_switch_async_no_freeze_original_fastpath_and_queue_header_fit(self) -> None:
+        import threading
+        import time as _t
+        import tkinter.font as tkfont
+
+        from yt_sniper.title_localizer import LocalizedMetadataResult
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            long_dl = tmp_path / "VeryLongCustomDownloadsFolderNameForHeaderFitCheck"
+            long_dl.mkdir()
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.set_language("uk")
+            cfg.set_downloads_dir(long_dl)
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+                mc = app.media_card
+                qp = app.queue_panel
+
+                # 1) Queue header controls auto-size cleanly across ALL 9 locales (including Spanish)
+                # at both default width and MIN_WIDTH with a long downloads folder path.
+                for win_w in (980, MIN_WIDTH):
+                    app.geometry(f"{win_w}x700+-32000+-32000")
+                    for code, _label in SUPPORTED_LANGUAGES:
+                        app._on_language_changed(code)
+                        app.update()
+                        hdr_w = qp._header_frame.winfo_width()
+                        for name, is_btn in (
+                            ("header_lbl", False),
+                            ("cancel_all_btn", True),
+                            ("change_folder_btn", True),
+                            ("open_folder_btn", True),
+                            ("clear_menu_btn", True),
+                        ):
+                            w = getattr(qp, name)
+                            lbl = getattr(w, "_text_label", None) or getattr(w, "_label", w)
+                            txt = w.cget("text")
+                            measured = tkfont.Font(root=app, font=lbl.cget("font")).measure(txt)
+                            min_w = measured + (12 if is_btn else 0)
+                            self.assertGreaterEqual(
+                                w.winfo_width(),
+                                min_w,
+                                f"{name} clipped in {code} at width={win_w}: {w.winfo_width()} < {min_w} ({txt!r})",
+                            )
+                            self.assertLessEqual(
+                                w.winfo_x() + w.winfo_width(),
+                                hdr_w + 1,
+                                f"{name} overflows header in {code} at width={win_w}",
+                            )
+                        if code == "es":
+                            self.assertEqual(qp.header_lbl.cget("text"), "Cola de descargas")
+                            self.assertEqual(qp.cancel_all_btn.cget("text"), "Cancelar todo")
+                            self.assertEqual(qp.change_folder_btn.cget("text"), "Cambiar carpeta")
+                            self.assertEqual(qp.open_folder_btn.cget("text"), "Abrir carpeta")
+                            self.assertEqual(qp.clear_menu_btn.cget("text"), "Limpiar ▾")
+
+                # 2) Language switch runs re-localization strictly on a background thread (never blocks UI),
+                # shows media.localizing_title on disabled download_btn, protects against stale rapid switches,
+                # and reverts immediately to original_title with zero network calls when switching to original lang.
+                app._on_language_changed("uk")
+                app.update()
+                orig_en = "How Quantum Computers Actually Work"
+                meta_en = VideoMetadata(
+                    url="https://youtu.be/langsw12345",
+                    title="Як насправді працюють квантові комп'ютери",
+                    channel="SciChannel",
+                    duration_seconds=300,
+                    duration_text="5:00",
+                    thumbnail_url="https://i.ytimg.com/vi/langsw/hqdefault.jpg",
+                    video_options=[VideoFormatOption("1080p", 1080, 30, "137", "137")],
+                    audio_options=[AudioTrackOption("English", "en", "Original", "140", "140")],
+                    has_separate_audio=True,
+                    original_language="en",
+                    original_title=orig_en,
+                    original_thumbnail_url="https://i.ytimg.com/vi/langsw/hqdefault.jpg",
+                )
+                mc._localized_cache[(meta_en.url, "uk")] = (meta_en.title, meta_en.thumbnail_url)
+                with patch.object(mc, "_load_thumb"):
+                    mc._suppress_localize_trace = True
+                    try:
+                        mc._localize_title_var.set(1)
+                    finally:
+                        mc._suppress_localize_trace = False
+                    tok = mc.begin_loading(meta_en.url)
+                    mc.show_metadata(tok, meta_en)
+                    app.update()
+
+                es_started = threading.Event()
+                es_release = threading.Event()
+                de_started = threading.Event()
+                de_release = threading.Event()
+                seen_threads: dict[str, bool] = {}
+
+                def _gated_multi_lang(_meta: VideoMetadata, lang: str) -> LocalizedMetadataResult:
+                    seen_threads[lang] = threading.current_thread() is not threading.main_thread()
+                    if lang == "es":
+                        es_started.set()
+                        es_release.wait(timeout=2.0)
+                        return LocalizedMetadataResult(
+                            "Cómo funcionan realmente las computadoras cuánticas",
+                            meta_en.original_thumbnail_url,
+                            "tier2",
+                        )
+                    if lang == "de":
+                        de_started.set()
+                        de_release.wait(timeout=2.0)
+                        return LocalizedMetadataResult(
+                            "Wie Quantencomputer wirklich funktionieren",
+                            meta_en.original_thumbnail_url,
+                            "tier2",
+                        )
+                    raise AssertionError(f"Unexpected localizer call for {lang}")
+
+                mc.set_title_localizer(_gated_multi_lang)
+                try:
+                    with patch.object(mc, "_load_thumb"):
+                        t0 = _t.monotonic()
+                        app._on_language_changed("es")
+                        elapsed = _t.monotonic() - t0
+                        # Returned immediately without waiting for the background localizer
+                        self.assertLess(elapsed, 0.5)
+                        self.assertTrue(es_started.wait(timeout=1.0))
+                        self.assertTrue(seen_threads["es"])
+                        self.assertEqual(mc.download_btn.cget("state"), "disabled")
+                        self.assertEqual(mc.download_btn.cget("text"), t("media.localizing_title"))
+
+                        # Rapid switch es -> de while es is still in flight; stale es must be ignored
+                        app._on_language_changed("de")
+                        self.assertTrue(de_started.wait(timeout=1.0))
+                        self.assertTrue(seen_threads["de"])
+                        es_release.set()
+                        _t.sleep(0.03)
+                        app.update()
+                        # Still waiting for de, stale es did NOT overwrite
+                        self.assertTrue(mc.is_localizing)
+                        self.assertNotEqual(
+                            mc.title_lbl.cget("text"),
+                            "Cómo funcionan realmente las computadoras cuánticas",
+                        )
+
+                        de_release.set()
+                        deadline = _t.monotonic() + 2.0
+                        while _t.monotonic() < deadline and mc.is_localizing:
+                            app.update()
+                            _t.sleep(0.01)
+
+                    self.assertEqual(mc.title_lbl.cget("text"), "Wie Quantencomputer wirklich funktionieren")
+                    self.assertEqual(mc.download_btn.cget("state"), "normal")
+                    self.assertEqual(mc.download_btn.cget("text"), t("media.btn.download"))
+
+                    # Switching back to original video language (de -> en): zero network / localizer calls!
+                    with patch("yt_sniper.title_localizer.requests.get") as mock_net:
+                        with patch("yt_sniper.title_localizer.translate_title_tier2") as mock_t2:
+                            with patch.object(mc, "_load_thumb"):
+                                app._on_language_changed("en")
+                                app.update()
+                            mock_net.assert_not_called()
+                            mock_t2.assert_not_called()
+                    self.assertEqual(mc.title_lbl.cget("text"), orig_en)
+                    self.assertEqual(mc.meta.title, orig_en)
+                    self.assertEqual(mc.localize_title_switch.get(), 0)
+                    self.assertEqual(mc.localize_title_switch.cget("state"), "disabled")
+                    self.assertEqual(mc.localize_hint_lbl.cget("text"), "")
+                finally:
+                    mc.set_title_localizer(None)
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
+    def test_language_switch_updates_ui_without_win32_setredraw(self) -> None:
+        from unittest.mock import MagicMock
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            cfg.set_language("es")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+                # Lazy creation: not allocated until first language switch
+                self.assertIsNone(app._lang_overlay)
+
+                fake_user32 = MagicMock()
+                fake_windll = MagicMock()
+                fake_windll.user32 = fake_user32
+
+                seen_managers: list[str] = []
+                orig_qp_apply = app.queue_panel.apply_language
+
+                def _spy_apply() -> None:
+                    seen_managers.append(
+                        app._lang_overlay.winfo_manager() if app._lang_overlay is not None else ""
+                    )
+                    orig_qp_apply()
+
+                with patch("yt_sniper.ui.app.ctypes.windll", fake_windll):
+                    with patch.object(app.queue_panel, "apply_language", side_effect=_spy_apply):
+                        app._on_language_changed("uk")
+                        first_overlay = app._lang_overlay
+                        self.assertIsNotNone(first_overlay)
+                        self.assertEqual(seen_managers[-1], "place")
+                        self.assertEqual(first_overlay.winfo_manager(), "")
+                        self.assertEqual(get_language(), "uk")
+                        self.assertEqual(app.queue_panel.header_lbl.cget("text"), t("queue.header"))
+
+                        app._on_language_changed("en")
+                        self.assertIs(app._lang_overlay, first_overlay)
+                        self.assertEqual(seen_managers[-1], "place")
+                        self.assertEqual(first_overlay.winfo_manager(), "")
+                        self.assertEqual(get_language(), "en")
+                        self.assertEqual(app.queue_panel.header_lbl.cget("text"), "Download Queue")
+
+                        app._on_language_changed("es")
+                        self.assertIs(app._lang_overlay, first_overlay)
+                        self.assertEqual(seen_managers[-1], "place")
+                        self.assertEqual(first_overlay.winfo_manager(), "")
+                        self.assertEqual(get_language(), "es")
+                        self.assertEqual(app.queue_panel.header_lbl.cget("text"), "Cola de descargas")
+
+                    # Even if apply_language() raises, overlay MUST be unmapped in finally
+                    with patch.object(
+                        app.queue_panel, "apply_language", side_effect=RuntimeError("boom")
+                    ):
+                        with self.assertRaises(RuntimeError):
+                            app._on_language_changed("de")
+                    self.assertEqual(first_overlay.winfo_manager(), "")
+
+                fake_user32.SendMessageW.assert_not_called()
+                fake_user32.RedrawWindow.assert_not_called()
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
+    def test_detect_system_language_and_first_launch_only(self) -> None:
+        from unittest.mock import MagicMock
+
+        from yt_sniper.i18n import detect_system_language
+
+        def _fake_win_lang(lcid: int):
+            fake_windll = MagicMock()
+            fake_windll.kernel32.GetUserDefaultUILanguage.return_value = lcid
+            return fake_windll
+
+        # Exact match (pt_BR -> pt-BR when supported, pt_BR in SUPPORTED_CODES, pt fallback)
+        with patch("yt_sniper.i18n.ctypes.windll", _fake_win_lang(0x0416)):
+            self.assertEqual(detect_system_language(["en", "pt-BR"]), "pt-BR")
+            self.assertEqual(detect_system_language(SUPPORTED_CODES), "pt_BR")
+            self.assertEqual(detect_system_language(["en", "pt"]), "pt")
+
+        # Base language fallback (uk_UA -> uk, es_MX -> es)
+        with patch("yt_sniper.i18n.ctypes.windll", _fake_win_lang(0x0422)):
+            self.assertEqual(detect_system_language(SUPPORTED_CODES), "uk")
+        with patch("yt_sniper.i18n.ctypes.windll", _fake_win_lang(0x080A)):
+            self.assertEqual(detect_system_language(SUPPORTED_CODES), "es")
+
+        # Unsupported locale fallback (ja_JP -> en)
+        with patch("yt_sniper.i18n.ctypes.windll", _fake_win_lang(0x0411)):
+            self.assertEqual(detect_system_language(SUPPORTED_CODES), "en")
+
+        # Failure safety when all OS locale probes raise
+        failing_windll = MagicMock()
+        failing_windll.kernel32.GetUserDefaultUILanguage.side_effect = OSError("kernel32 fail")
+        with patch("yt_sniper.i18n.ctypes.windll", failing_windll):
+            with patch("yt_sniper.i18n.locale.getlocale", side_effect=RuntimeError("no locale")):
+                with patch("yt_sniper.i18n.locale.getdefaultlocale", side_effect=RuntimeError("no default")):
+                    with patch.dict("os.environ", {}, clear=True):
+                        self.assertEqual(detect_system_language(SUPPORTED_CODES, fallback="en"), "en")
+
+        # First-launch vs existing saved language in config
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            sp_new = Path(td) / "fresh_settings.json"
+            cfg_new = AppConfig(settings_path=sp_new)
+            self.assertIsNone(cfg_new.language)
+            with patch("yt_sniper.ui.app.detect_system_language", return_value="es") as mock_detect:
+                app_new = YTSniperApp(cfg_new, start_hidden=True)
+                try:
+                    mock_detect.assert_called_once()
+                    self.assertEqual(get_language(), "es")
+                finally:
+                    app_new.on_close(force=True)
+
+            sp_saved = Path(td) / "saved_settings.json"
+            sp_saved.write_text(json.dumps({"language": "de"}), encoding="utf-8")
+            cfg_saved = AppConfig(settings_path=sp_saved)
+            self.assertEqual(cfg_saved.language, "de")
+            with patch("yt_sniper.ui.app.detect_system_language", return_value="uk") as mock_detect_saved:
+                app_saved = YTSniperApp(cfg_saved, start_hidden=True)
+                try:
+                    mock_detect_saved.assert_not_called()
+                    self.assertEqual(get_language(), "de")
+                finally:
+                    app_saved.on_close(force=True)
+        set_language(prev_lang)
+
 
 if __name__ == "__main__":
     unittest.main()

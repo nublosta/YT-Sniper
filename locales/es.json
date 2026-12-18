@@ -53,6 +53,8 @@
   "media.multiselect.clear": "Limpiar",
   "media.multiselect.filter": "Filtrar idiomas…",
   "media.compat_mode": "Hacer compatible con dispositivos que no son PC",
+  "media.localize_title": "Traducir título",
+  "media.localizing_title": "Localizando...",
   "media.remove_ads": "Eliminar anuncios integrados (la precisión depende de la comunidad de SponsorBlock)",
   "media.btn.download": "Descargar",
   "media.fetching": "Obteniendo metadatos…",
@@ -269,5 +271,6 @@
   "dialog.missing_deps.title": "Faltan componentes obligatorios",
   "dialog.missing_deps.header": "Faltan componentes requeridos",
   "dialog.missing_deps.message": "No se puede continuar porque faltan los siguientes componentes obligatorios: {missing}.\n\nAbre Herramientas y Cookies para instalarlos.",
-  "dialog.missing_deps.btn_open_tools": "Ir a Herramientas y Cookies"
+  "dialog.missing_deps.btn_open_tools": "Ir a Herramientas y Cookies",
+  "log.title_localize_failed": "[localize] No se pudo localizar el título: {reason}"
 }

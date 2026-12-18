@@ -53,6 +53,8 @@
   "media.multiselect.clear": "Wyczyść",
   "media.multiselect.filter": "Filtruj języki…",
   "media.compat_mode": "Zapewnij zgodność z urządzeniami innymi niż PC",
+  "media.localize_title": "Przetłumacz tytuł",
+  "media.localizing_title": "Lokalizuję...",
   "media.remove_ads": "Usuń wbudowane reklamy (dokładność zależy od społeczności SponsorBlock)",
   "media.btn.download": "Pobierz",
   "media.fetching": "Pobieranie metadanych…",
@@ -269,5 +271,6 @@
   "dialog.missing_deps.title": "Brak wymaganych komponentów",
   "dialog.missing_deps.header": "Brakuje wymaganych komponentów",
   "dialog.missing_deps.message": "Nie można kontynuować, ponieważ brakuje następujących wymaganych komponentów: {missing}.\n\nOtwórz Narzędzia i Cookies, aby je zainstalować.",
-  "dialog.missing_deps.btn_open_tools": "Przejdź do Narzędzia i Cookies"
+  "dialog.missing_deps.btn_open_tools": "Przejdź do Narzędzia i Cookies",
+  "log.title_localize_failed": "[localize] Nie udało się zlokalizować tytułu: {reason}"
 }

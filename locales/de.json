@@ -53,6 +53,8 @@
   "media.multiselect.clear": "Leeren",
   "media.multiselect.filter": "Sprachen filtern…",
   "media.compat_mode": "Mit Nicht-PC-Geräten kompatibel machen",
+  "media.localize_title": "Titel übersetzen",
+  "media.localizing_title": "Lokalisiere...",
   "media.remove_ads": "Eingebettete Werbung entfernen (Genauigkeit hängt von der SponsorBlock-Community ab)",
   "media.btn.download": "Herunterladen",
   "media.fetching": "Rufe Metadaten ab…",
@@ -269,5 +271,6 @@
   "dialog.missing_deps.title": "Fehlende Pflichtkomponenten",
   "dialog.missing_deps.header": "Erforderliche Komponenten fehlen",
   "dialog.missing_deps.message": "Fortfahren nicht möglich, da folgende Pflichtkomponenten fehlen: {missing}.\n\nÖffne Tools & Cookies, um sie zu installieren.",
-  "dialog.missing_deps.btn_open_tools": "Zu Tools & Cookies"
+  "dialog.missing_deps.btn_open_tools": "Zu Tools & Cookies",
+  "log.title_localize_failed": "[localize] Titel konnte nicht lokalisiert werden: {reason}"
 }

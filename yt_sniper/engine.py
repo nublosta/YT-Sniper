@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from .config import AppConfig
-from .i18n import get_localized_language_name, t
+from .i18n import get_language, get_localized_language_name, t
 from .models import (
     AudioTrackOption,
     DownloadJob,
@@ -26,6 +26,7 @@ from .models import (
     VideoFormatOption,
     VideoMetadata,
 )
+from .title_localizer import LocalizedMetadataResult, localize_video_metadata
 
 DEFAULT_PLAYER_CLIENT = "tv,visionos"
 
@@ -1032,15 +1033,36 @@ class YTDLPEngine:
             )
         return parse_metadata(url, data)
 
+    def localize_metadata(
+        self,
+        meta: VideoMetadata,
+        target_lang: str | None = None,
+        on_log: Callable[[str], None] | None = None,
+    ) -> LocalizedMetadataResult:
+        env = self.config.check_environment()
+        cookies_path = env.cookies_path if env.cookies_ok else None
+        orig_title = meta.original_title or meta.title
+        orig_thumb = meta.original_thumbnail_url if meta.original_thumbnail_url is not None else meta.thumbnail_url
+        return localize_video_metadata(
+            meta.url,
+            orig_title,
+            orig_thumb,
+            target_lang or get_language(),
+            cookies_path=cookies_path,
+            on_log=on_log,
+        )
+
     def fetch_metadata(
         self,
         url: str,
         on_log: Callable[[str], None] | None = None,
         force_cookies: bool = False,
         on_auth_required: Callable[[], bool] | None = None,
+        localize_title: bool = False,
+        target_lang: str | None = None,
     ) -> VideoMetadata:
         try:
-            return self._run_metadata_attempt(url, use_cookies=force_cookies)
+            meta = self._run_metadata_attempt(url, use_cookies=force_cookies)
         except EngineError as e:
             is_auth_or_block = (
                 e.translated.category in (ErrorCategory.AUTH_REQUIRED, ErrorCategory.HTTP_BLOCKED)
@@ -1050,14 +1072,22 @@ class YTDLPEngine:
                 if self.config.check_environment().cookies_ok:
                     if on_log:
                         on_log(t("log.auth_retry"))
-                    return self._run_metadata_attempt(url, use_cookies=True)
-                if e.translated.category == ErrorCategory.AUTH_REQUIRED and on_auth_required is not None:
+                    meta = self._run_metadata_attempt(url, use_cookies=True)
+                elif e.translated.category == ErrorCategory.AUTH_REQUIRED and on_auth_required is not None:
                     if not on_auth_required() or not self.config.check_environment().cookies_ok:
                         raise UserCancelledError(t("err.cancelled_by_user"))
                     if on_log:
                         on_log(t("log.auth_loaded_retry"))
-                    return self._run_metadata_attempt(url, use_cookies=True)
-            raise
+                    meta = self._run_metadata_attempt(url, use_cookies=True)
+                else:
+                    raise
+            else:
+                raise
+        if localize_title:
+            localized = self.localize_metadata(meta, target_lang=target_lang, on_log=on_log)
+            meta.title = localized.title
+            meta.thumbnail_url = localized.thumbnail_url
+        return meta
 
     # ------------------------------------------------------------------- update
     def update_engine(self, on_output: Callable[[str], None] | None = None) -> tuple[bool, str]:
@@ -1108,6 +1138,11 @@ class YTDLPEngine:
         stage = staging_dir if staging_dir is not None else get_job_staging_dir(job.job_id)
         stage_temp = stage / "tmp"
         stage_out = stage / "out"
+        out_tmpl = "%(title)s.%(ext)s"
+        if job.localize_title and (job.title or "").strip():
+            safe_title = sanitize_windows_filename(job.title)
+            if safe_title:
+                out_tmpl = f"{safe_title.replace('%', '%%')}.%(ext)s"
         cmd = self._base_cmd(use_cookies=effective_cookies) + [
             "--newline", "--progress", "--no-playlist", "--windows-filenames",
             "--force-overwrites",
@@ -1116,7 +1151,7 @@ class YTDLPEngine:
             "-S", "proto:https",
             "-P", f"temp:{stage_temp}",
             "-P", f"home:{stage_out}",
-            "-o", "%(title)s.%(ext)s",
+            "-o", out_tmpl,
         ]
         if env.aria2c_ok and self.config.aria2c_path is not None:
             cmd += [

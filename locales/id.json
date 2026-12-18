@@ -53,6 +53,8 @@
   "media.multiselect.clear": "Hapus",
   "media.multiselect.filter": "Cari bahasa…",
   "media.compat_mode": "Buat kompatibel dengan perangkat non-PC",
+  "media.localize_title": "Lokalkan judul",
+  "media.localizing_title": "Melokalkan...",
   "media.remove_ads": "Hapus iklan tertanam (akurasi bergantung pada komunitas SponsorBlock)",
   "media.btn.download": "Unduh",
   "media.fetching": "Mengambil metadata…",
@@ -269,5 +271,6 @@
   "dialog.missing_deps.title": "Komponen Wajib Hilang",
   "dialog.missing_deps.header": "Komponen Diperlukan Tidak Ada",
   "dialog.missing_deps.message": "Tidak dapat melanjutkan karena komponen wajib berikut hilang: {missing}.\n\nBuka Alat & Cookies untuk menginstalnya.",
-  "dialog.missing_deps.btn_open_tools": "Buka Alat & Cookies"
+  "dialog.missing_deps.btn_open_tools": "Buka Alat & Cookies",
+  "log.title_localize_failed": "[localize] Gagal melokalkan judul: {reason}"
 }

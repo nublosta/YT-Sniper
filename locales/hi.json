@@ -53,6 +53,8 @@
   "media.multiselect.clear": "साफ़",
   "media.multiselect.filter": "भाषाएं खोजें…",
   "media.compat_mode": "गैर-PC उपकरणों के साथ संगत बनाएं",
+  "media.localize_title": "शीर्षक अनुवाद करें",
+  "media.localizing_title": "स्थानीयकरण...",
   "media.remove_ads": "एम्बेडेड विज्ञापन हटाएं (सटीकता SponsorBlock समुदाय पर निर्भर करती है)",
   "media.btn.download": "डाउनलोड",
   "media.fetching": "मेटाडेटा लाया जा रहा है…",
@@ -269,5 +271,6 @@
   "dialog.missing_deps.title": "आवश्यक घटक अनुपस्थित हैं",
   "dialog.missing_deps.header": "जरूरी घटक नहीं मिले",
   "dialog.missing_deps.message": "आगे नहीं बढ़ सकते क्योंकि ये आवश्यक घटक अनुपस्थित हैं: {missing}।\n\nउन्हें इंस्टॉल करने के लिए टूल और Cookies खोलें।",
-  "dialog.missing_deps.btn_open_tools": "टूल और Cookies पर जाएं"
+  "dialog.missing_deps.btn_open_tools": "टूल और Cookies पर जाएं",
+  "log.title_localize_failed": "[localize] शीर्षक का अनुवाद नहीं हो सका: {reason}"
 }

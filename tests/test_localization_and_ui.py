@@ -4027,6 +4027,422 @@ class LocalizationAndUITests(unittest.TestCase):
                 except Exception:
                     pass
 
+    def test_localize_title_toggle_two_tier_live_preview_cache_and_download_filename(self) -> None:
+        import sys
+        import threading
+        import time as _t
+        import types
+
+        locales_dir = get_locales_dir()
+        for code, _ in SUPPORTED_LANGUAGES:
+            data = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+            self.assertTrue(str(data.get("media.localize_title", "")).strip(), f"Missing media.localize_title in {code}")
+            self.assertTrue(
+                str(data.get("log.title_localize_failed", "")).strip(),
+                f"Missing log.title_localize_failed in {code}",
+            )
+        self.assertEqual(
+            json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))["media.localize_title"],
+            "Localize title",
+        )
+        self.assertEqual(
+            json.loads((locales_dir / "uk.json").read_text(encoding="utf-8"))["media.localize_title"],
+            "Локалізувати назву",
+        )
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.set_language("uk")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+
+                # Layout check: localize_title_switch sits horizontally to the right of mkv_switch (same row)
+                mc = app.media_card
+                self.assertEqual(mc.localize_title_switch.get(), 0)
+                self.assertGreater(
+                    mc.localize_title_switch.winfo_rootx(),
+                    mc.mkv_switch.winfo_rootx() + mc.mkv_switch.winfo_width() - 2,
+                )
+                self.assertLessEqual(
+                    abs(mc.localize_title_switch.winfo_rooty() - mc.mkv_switch.winfo_rooty()),
+                    2,
+                )
+                self.assertGreaterEqual(
+                    mc.add_btn.winfo_rootx(),
+                    mc._switches_frame.winfo_rootx() + mc._switches_frame.winfo_width(),
+                )
+
+                raw_json = {
+                    "id": "loc123",
+                    "title": "Original English Video Title",
+                    "uploader": "Channel",
+                    "duration": 90,
+                    "language": "en",
+                    "thumbnail": "https://i.ytimg.com/vi/orig/hqdefault.jpg",
+                    "formats": [
+                        {"format_id": "137", "vcodec": "avc1", "acodec": "none", "ext": "mp4", "height": 1080, "fps": 30},
+                        {"format_id": "140", "vcodec": "none", "acodec": "mp4a", "ext": "m4a", "language": "en", "abr": 128},
+                    ],
+                }
+                engine = app.engine
+                fake_proc_ok = types.SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps(raw_json).encode("utf-8"),
+                    stderr=b"",
+                )
+                env_no_cookies = EnvironmentStatus(
+                    yt_dlp_ok=True, ffmpeg_ok=True, ffprobe_ok=True,
+                    cookies_ok=False, cookies_path=tmp_path / "cookies.txt", base_dir=tmp_path,
+                )
+                cookies_file = tmp_path / "cookies.txt"
+                cookies_file.write_text(".youtube.com\tTRUE\t/\tTRUE\t2147483647\tSID\tabc\n", encoding="utf-8")
+                env_with_cookies = EnvironmentStatus(
+                    yt_dlp_ok=True, ffmpeg_ok=True, ffprobe_ok=True,
+                    cookies_ok=True, cookies_path=cookies_file, base_dir=tmp_path,
+                )
+
+                # 1) Toggle OFF: original yt-dlp title/thumb untouched; neither Tier 1 HTTP nor Tier 2 runs
+                with patch.object(cfg, "check_environment", return_value=env_with_cookies):
+                    with patch("yt_sniper.engine.subprocess.run", return_value=fake_proc_ok):
+                        with patch("yt_sniper.title_localizer.requests.get") as mock_get:
+                            with patch("yt_sniper.title_localizer.translate_title_tier2") as mock_t2:
+                                meta_off = engine.fetch_metadata("https://youtu.be/loc123", localize_title=False, target_lang="uk")
+                                mock_get.assert_not_called()
+                                mock_t2.assert_not_called()
+                self.assertEqual(meta_off.title, "Original English Video Title")
+                self.assertEqual(meta_off.original_title, "Original English Video Title")
+                self.assertEqual(meta_off.thumbnail_url, "https://i.ytimg.com/vi/orig/hqdefault.jpg")
+
+                # Load metadata into MediaCard with toggle OFF, verify default output filename template
+                tok = mc.begin_loading(meta_off.url)
+                with patch.object(mc, "_load_thumb"):
+                    mc.show_metadata(tok, meta_off)
+                    app.update()
+                job_off = mc.build_current_job()
+                assert job_off is not None
+                self.assertFalse(job_off.localize_title)
+                with patch.object(cfg, "check_environment", return_value=env_no_cookies):
+                    cmd_off = engine.build_download_command(job_off, has_separate_audio=True)
+                self.assertEqual(cmd_off[cmd_off.index("-o") + 1], "%(title)s.%(ext)s")
+
+                # 2) Toggle ON WITH active cookies.txt -> Tier 1 HTTP GET og:title & og:image + live preview + cache + toggle OFF restore
+                html_uk = (
+                    '<html><head>'
+                    '<meta property="og:title" content="Локалізована назва: Тест!">'
+                    '<meta property="og:image" content="https://i.ytimg.com/vi/loc_uk/hqdefault.jpg">'
+                    '</head></html>'
+                )
+                with patch.object(cfg, "check_environment", return_value=env_with_cookies):
+                    with patch("yt_sniper.title_localizer.requests.get") as mock_http:
+                        mock_http.return_value = types.SimpleNamespace(status_code=200, text=html_uk)
+                        with patch.object(mc, "_load_thumb"):
+                            mc.localize_title_switch.select()
+                            deadline = _t.monotonic() + 2.0
+                            while _t.monotonic() < deadline and mc.title_lbl.cget("text") != "Локалізована назва: Тест!":
+                                app.update()
+                                _t.sleep(0.01)
+                            mock_http.assert_called_once()
+                            _call_args, call_kwargs = mock_http.call_args
+                            self.assertTrue(call_kwargs["headers"]["Accept-Language"].startswith("uk"))
+                            self.assertEqual(call_kwargs["cookies"].get("SID", domain=".youtube.com"), "abc")
+
+                self.assertEqual(mc.title_lbl.cget("text"), "Локалізована назва: Тест!")
+                self.assertEqual(mc.meta.title, "Локалізована назва: Тест!")
+                self.assertEqual(mc.meta.original_title, "Original English Video Title")
+                self.assertEqual(mc.meta.thumbnail_url, "https://i.ytimg.com/vi/loc_uk/hqdefault.jpg")
+                self.assertEqual(mc.meta.original_thumbnail_url, "https://i.ytimg.com/vi/orig/hqdefault.jpg")
+
+                # Build job while localized -> download command uses sanitized localized title
+                job_loc = mc.build_current_job()
+                assert job_loc is not None
+                self.assertTrue(job_loc.localize_title)
+                self.assertEqual(job_loc.title, "Локалізована назва: Тест!")
+                with patch.object(cfg, "check_environment", return_value=env_with_cookies):
+                    cmd_loc = engine.build_download_command(job_loc, has_separate_audio=True)
+                self.assertEqual(cmd_loc[cmd_loc.index("-o") + 1], "Локалізована назва_ Тест!.%(ext)s")
+
+                # Toggle OFF -> immediate restore without re-running yt-dlp
+                with patch.object(mc, "_load_thumb"):
+                    mc.localize_title_switch.deselect()
+                    app.update()
+                self.assertEqual(mc.title_lbl.cget("text"), "Original English Video Title")
+                self.assertEqual(mc.meta.title, "Original English Video Title")
+                self.assertEqual(mc.meta.thumbnail_url, "https://i.ytimg.com/vi/orig/hqdefault.jpg")
+
+                # Toggle ON again for same (url, uk) -> hits cache with zero extra HTTP or translator calls
+                with patch("yt_sniper.title_localizer.requests.get") as mock_http_cached:
+                    with patch("yt_sniper.title_localizer.translate_title_tier2") as mock_t2_cached:
+                        with patch.object(mc, "_load_thumb"):
+                            mc.localize_title_switch.select()
+                            app.update()
+                        mock_http_cached.assert_not_called()
+                        mock_t2_cached.assert_not_called()
+                self.assertEqual(mc.title_lbl.cget("text"), "Локалізована назва: Тест!")
+                with patch.object(mc, "_load_thumb"):
+                    mc.localize_title_switch.deselect()
+                    app.update()
+
+                # 3) Tier 2 (no cookies OR Tier 1 failure): deep_translator mocked; preserves original thumbnail
+                translator_calls: list[tuple[str, str, str]] = []
+
+                class _FakeTranslator:
+                    def __init__(self, source: str = "auto", target: str = "en") -> None:
+                        self.source = source
+                        self.target = target
+
+                    def translate(self, text: str) -> str:
+                        translator_calls.append((self.source, self.target, text))
+                        return "Назва через перекладач"
+
+                fake_dt_mod = types.SimpleNamespace(GoogleTranslator=_FakeTranslator)
+                mc._localized_cache.clear()
+                with patch.dict(sys.modules, {"deep_translator": fake_dt_mod}):
+                    with patch.object(cfg, "check_environment", return_value=env_no_cookies):
+                        with patch.object(mc, "_load_thumb"):
+                            mc.localize_title_switch.select()
+                            deadline = _t.monotonic() + 2.0
+                            while _t.monotonic() < deadline and mc.title_lbl.cget("text") != "Назва через перекладач":
+                                app.update()
+                                _t.sleep(0.01)
+                self.assertEqual(translator_calls, [("auto", "uk", "Original English Video Title")])
+                self.assertEqual(mc.meta.title, "Назва через перекладач")
+                self.assertEqual(mc.meta.thumbnail_url, "https://i.ytimg.com/vi/orig/hqdefault.jpg")
+
+                # Tier 1 HTTP failure with cookies falls back cleanly to Tier 2 preserving original thumbnail
+                translator_calls.clear()
+                mc._localized_cache.clear()
+                mc.localize_title_switch.deselect()
+                app.update()
+                with patch.dict(sys.modules, {"deep_translator": fake_dt_mod}):
+                    with patch.object(cfg, "check_environment", return_value=env_with_cookies):
+                        with patch("yt_sniper.title_localizer.requests.get", side_effect=TimeoutError("timeout")):
+                            res_fallback = engine.localize_metadata(meta_off, target_lang="uk")
+                self.assertEqual(res_fallback.tier_used, "tier2")
+                self.assertEqual(res_fallback.title, "Назва через перекладач")
+                self.assertEqual(res_fallback.thumbnail_url, "https://i.ytimg.com/vi/orig/hqdefault.jpg")
+
+                # Missing deep_translator or exception falls back silently to original title and logs warning
+                logged_warnings: list[str] = []
+                with patch.dict(sys.modules, {"deep_translator": None}):
+                    with patch.object(cfg, "check_environment", return_value=env_no_cookies):
+                        res_missing = engine.localize_metadata(
+                            meta_off, target_lang="uk", on_log=logged_warnings.append
+                        )
+                self.assertEqual(res_missing.tier_used, "original")
+                self.assertEqual(res_missing.title, "Original English Video Title")
+                self.assertEqual(res_missing.thumbnail_url, "https://i.ytimg.com/vi/orig/hqdefault.jpg")
+                self.assertEqual(len(logged_warnings), 1)
+
+                # 4) Tier 1 returning identical/unchanged og:title with cookies.txt MUST fall through
+                # to Tier 2, and GoogleTranslator 429 falls back cleanly to Google gtx JSON endpoint,
+                # flushing [localize] logs into app._log_buffer and updating -o filename.
+                raw_putin = dict(raw_json)
+                raw_putin["id"] = "a6tjrduJl-c"
+                raw_putin["title"] = "Putin\u2019s MOVES 40.000 Troops West"
+                fake_proc_putin = types.SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps(raw_putin).encode("utf-8"),
+                    stderr=b"",
+                )
+                with patch.object(cfg, "check_environment", return_value=env_no_cookies):
+                    with patch("yt_sniper.engine.subprocess.run", return_value=fake_proc_putin):
+                        meta_putin = engine.fetch_metadata("https://youtu.be/a6tjrduJl-c")
+
+                class _RateLimitedTranslator:
+                    def __init__(self, source: str = "auto", target: str = "en") -> None:
+                        pass
+
+                    def translate(self, text: str) -> str:
+                        raise RuntimeError("TooManyRequests: 429 from google /m")
+
+                html_unchanged = (
+                    '<html><head>'
+                    '<meta property="og:title" content="Putin&#39;s MOVES  40.000 Troops West">'
+                    '<meta property="og:image" content="https://i.ytimg.com/vi/orig/hqdefault.jpg">'
+                    '</head></html>'
+                )
+                gtx_payload = [
+                    [
+                        ["Путін ПЕРЕМІЩАЄ 40 000 військ на Захід", "Putin\u2019s MOVES 40.000 Troops West", None, None, 10]
+                    ],
+                    None,
+                    "en",
+                ]
+
+                def _mock_requests_get(req_url: str, **_kw):
+                    if "translate.googleapis.com/translate_a/single" in req_url:
+                        return types.SimpleNamespace(status_code=200, json=lambda: gtx_payload)
+                    return types.SimpleNamespace(status_code=200, text=html_unchanged)
+
+                fake_dt_429 = types.SimpleNamespace(GoogleTranslator=_RateLimitedTranslator)
+                app._log_buffer.clear()
+                mc.localize_title_switch.deselect()
+                mc._localized_cache.clear()
+                tok2 = mc.begin_loading(meta_putin.url)
+                with patch.object(mc, "_load_thumb"):
+                    mc.show_metadata(tok2, meta_putin)
+                    app.update()
+
+                with patch.dict(sys.modules, {"deep_translator": fake_dt_429}):
+                    with patch.object(cfg, "check_environment", return_value=env_with_cookies):
+                        with patch("yt_sniper.title_localizer.requests.get", side_effect=_mock_requests_get) as mock_get_429:
+                            with patch.object(mc, "_load_thumb"):
+                                mc.localize_title_switch.select()
+                                deadline = _t.monotonic() + 2.0
+                                while (
+                                    _t.monotonic() < deadline
+                                    and mc.title_lbl.cget("text") != "Путін ПЕРЕМІЩАЄ 40 000 військ на Захід"
+                                ):
+                                    app.update()
+                                    _t.sleep(0.01)
+                self.assertEqual(mock_get_429.call_count, 2)
+                self.assertEqual(mc.title_lbl.cget("text"), "Путін ПЕРЕМІЩАЄ 40 000 військ на Захід")
+                self.assertEqual(mc.meta.title, "Путін ПЕРЕМІЩАЄ 40 000 військ на Захід")
+                job_putin = mc.build_current_job()
+                assert job_putin is not None
+                with patch.object(cfg, "check_environment", return_value=env_with_cookies):
+                    cmd_putin = engine.build_download_command(job_putin, has_separate_audio=True)
+                self.assertEqual(cmd_putin[cmd_putin.index("-o") + 1], "Путін ПЕРЕМІЩАЄ 40 000 військ на Захід.%(ext)s")
+                self.assertTrue(any("[localize]" in line and "unchanged title" in line for line in app._log_buffer))
+                self.assertTrue(any("[localize]" in line and "gtx" in line for line in app._log_buffer))
+
+                # 5) Failed translation (tier_used="original") is NOT cached so next toggle retries
+                mc.localize_title_switch.deselect()
+                app.update()
+                mc._localized_cache.clear()
+                with patch.dict(sys.modules, {"deep_translator": None}):
+                    with patch.object(cfg, "check_environment", return_value=env_no_cookies):
+                        with patch.object(mc, "_load_thumb"):
+                            mc.localize_title_switch.select()
+                            deadline = _t.monotonic() + 2.0
+                            while _t.monotonic() < deadline and mc._localize_poll_after_id is not None:
+                                app.update()
+                                _t.sleep(0.01)
+                self.assertNotIn((meta_putin.url, "uk"), mc._localized_cache)
+
+                # 6) _normalize_caps_for_translation preserves short acronyms (NATO, USA, USSR, FPV, USB, AI, UK)
+                # and lowercases >4-char ALL-CAPS words before Tier 2 translation without altering original_title
+                from yt_sniper.title_localizer import (
+                    LocalizedMetadataResult,
+                    _normalize_caps_for_translation,
+                    translate_title_tier2,
+                )
+
+                self.assertEqual(
+                    _normalize_caps_for_translation("NATO Will CRUSH Russia WITHOUT Firing a SINGLE Shot!"),
+                    "NATO Will crush Russia without Firing a single Shot!",
+                )
+                self.assertEqual(
+                    _normalize_caps_for_translation(
+                        "Putin\u2019s MOVES 40.000 Troops West (USA, USSR, FPV, USB, AI, UK, Navy)"
+                    ),
+                    "Putin\u2019s moves 40.000 Troops West (USA, USSR, FPV, USB, AI, UK, Navy)",
+                )
+
+                tier2_queries: list[str] = []
+
+                class _CaptureNormalizedTranslator:
+                    def __init__(self, source: str = "auto", target: str = "en") -> None:
+                        pass
+
+                    def translate(self, text: str) -> str:
+                        tier2_queries.append(text)
+                        return "NATO розгромить росію без жодного пострілу!"
+
+                with patch.dict(sys.modules, {"deep_translator": types.SimpleNamespace(GoogleTranslator=_CaptureNormalizedTranslator)}):
+                    t2_norm = translate_title_tier2("NATO Will CRUSH Russia WITHOUT Firing a SINGLE Shot!", "uk")
+                self.assertEqual(tier2_queries, ["NATO Will crush Russia without Firing a single Shot!"])
+                self.assertEqual(t2_norm, "NATO розгромить росію без жодного пострілу!")
+
+                # 7) All 9 locale files define non-empty media.localizing_title
+                for loc_code, _ in SUPPORTED_LANGUAGES:
+                    loc_data = json.loads((locales_dir / f"{loc_code}.json").read_text(encoding="utf-8"))
+                    self.assertTrue(loc_data.get("media.localizing_title", "").strip(), f"Missing in {loc_code}")
+                self.assertEqual(t("media.localizing_title"), "Локалізую...")
+                set_language("en")
+                self.assertEqual(t("media.localizing_title"), "Localizing...")
+                set_language("uk")
+
+                # 8) download_btn is disabled with media.localizing_title while localization is in flight,
+                # blocks _add(), and re-enables cleanly on completion AND on mid-flight toggle OFF
+                mc.localize_title_switch.deselect()
+                app.update()
+                mc._localized_cache.clear()
+                added_jobs: list[DownloadJob] = []
+                orig_on_add = mc.on_add
+                mc.on_add = lambda job, has_sep: added_jobs.append(job)
+
+                gate_started = threading.Event()
+                gate_release = threading.Event()
+
+                def _gated_localizer(_meta: VideoMetadata, _lang: str) -> LocalizedMetadataResult:
+                    gate_started.set()
+                    gate_release.wait(timeout=2.0)
+                    return LocalizedMetadataResult(
+                        "Локалізовано після очікування",
+                        meta_putin.original_thumbnail_url,
+                        "tier2",
+                    )
+
+                mc.set_title_localizer(_gated_localizer)
+                try:
+                    with patch.object(mc, "_load_thumb"):
+                        mc.localize_title_switch.select()
+                        self.assertTrue(gate_started.wait(timeout=1.0))
+                        self.assertEqual(mc.download_btn.cget("state"), "disabled")
+                        self.assertEqual(mc.download_btn.cget("text"), t("media.localizing_title"))
+                        mc._add()
+                        self.assertEqual(added_jobs, [])
+
+                        gate_release.set()
+                        deadline = _t.monotonic() + 2.0
+                        while _t.monotonic() < deadline and mc.is_localizing:
+                            app.update()
+                            _t.sleep(0.01)
+
+                    self.assertFalse(mc.is_localizing)
+                    self.assertEqual(mc.download_btn.cget("state"), "normal")
+                    self.assertEqual(mc.download_btn.cget("text"), t("media.btn.download"))
+                    self.assertEqual(mc.title_lbl.cget("text"), "Локалізовано після очікування")
+
+                    # Mid-flight toggle OFF immediately restores button and ignores stale result
+                    mc.localize_title_switch.deselect()
+                    app.update()
+                    mc._localized_cache.clear()
+                    gate_started.clear()
+                    gate_release.clear()
+                    with patch.object(mc, "_load_thumb"):
+                        mc.localize_title_switch.select()
+                        self.assertTrue(gate_started.wait(timeout=1.0))
+                        self.assertEqual(mc.download_btn.cget("state"), "disabled")
+                        self.assertEqual(mc.download_btn.cget("text"), t("media.localizing_title"))
+
+                        mc.localize_title_switch.deselect()
+                        app.update()
+                        self.assertFalse(mc.is_localizing)
+                        self.assertEqual(mc.download_btn.cget("state"), "normal")
+                        self.assertEqual(mc.download_btn.cget("text"), t("media.btn.download"))
+
+                        gate_release.set()
+                        _t.sleep(0.05)
+                        app.update()
+                    self.assertEqual(mc.title_lbl.cget("text"), "Putin\u2019s MOVES 40.000 Troops West")
+                    self.assertEqual(mc.download_btn.cget("state"), "normal")
+                    self.assertEqual(mc.download_btn.cget("text"), t("media.btn.download"))
+                finally:
+                    mc.set_title_localizer(None)
+                    mc.on_add = orig_on_add
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
 
 if __name__ == "__main__":
     unittest.main()

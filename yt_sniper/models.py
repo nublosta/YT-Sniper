@@ -84,6 +84,14 @@ class VideoMetadata:
     has_separate_audio: bool
     subtitles: list[SubtitleTrackOption] = field(default_factory=list)
     original_language: str = ""
+    original_title: str = ""
+    original_thumbnail_url: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.original_title:
+            self.original_title = self.title
+        if self.original_thumbnail_url is None and self.thumbnail_url is not None:
+            self.original_thumbnail_url = self.thumbnail_url
 
 
 class JobStatus(str, Enum):
@@ -126,3 +134,4 @@ class DownloadJob:
     force_cookies: bool = False
     raw_error_log: str = ""
     remove_sponsors: bool = False
+    localize_title: bool = False

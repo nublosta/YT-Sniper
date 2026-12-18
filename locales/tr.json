@@ -53,6 +53,8 @@
   "media.multiselect.clear": "Temizle",
   "media.multiselect.filter": "Dilleri filtrele…",
   "media.compat_mode": "PC dışı cihazlarla uyumlu yap",
+  "media.localize_title": "Başlığı yerelleştir",
+  "media.localizing_title": "Yerelleştiriliyor...",
   "media.remove_ads": "Gömülü reklamları kaldır (doğruluk SponsorBlock topluluğuna bağlıdır)",
   "media.btn.download": "İndir",
   "media.fetching": "Meta veriler alınıyor…",
@@ -269,5 +271,6 @@
   "dialog.missing_deps.title": "Zorunlu Bileşenler Eksik",
   "dialog.missing_deps.header": "Gerekli Bileşenler Eksik",
   "dialog.missing_deps.message": "Aşağıdaki zorunlu bileşenler eksik olduğu için devam edilemiyor: {missing}.\n\nYüklemek için Araçlar ve Cookies penceresini açın.",
-  "dialog.missing_deps.btn_open_tools": "Araçlar ve Cookies'e Git"
+  "dialog.missing_deps.btn_open_tools": "Araçlar ve Cookies'e Git",
+  "log.title_localize_failed": "[localize] Başlık yerelleştirilemedi: {reason}"
 }

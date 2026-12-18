@@ -53,6 +53,8 @@
   "media.multiselect.clear": "Очистити",
   "media.multiselect.filter": "Фільтр мов…",
   "media.compat_mode": "Зробити сумісним із не-ПК пристроями",
+  "media.localize_title": "Локалізувати назву",
+  "media.localizing_title": "Локалізую...",
   "media.remove_ads": "Прибрати вбудовану рекламу (якість залежить від спільноти SponsorBlock)",
   "media.btn.download": "Завантажити",
   "media.fetching": "Отримання метаданих…",
@@ -269,5 +271,6 @@
   "dialog.missing_deps.title": "Відсутні обов'язкові компоненти",
   "dialog.missing_deps.header": "Не вистачає обов'язкових компонентів",
   "dialog.missing_deps.message": "Неможливо продовжити, оскільки відсутні такі обов'язкові компоненти: {missing}.\n\nВідкрийте «Інструменти та куки», щоб встановити їх.",
-  "dialog.missing_deps.btn_open_tools": "Перейти у Інструменти та куки"
+  "dialog.missing_deps.btn_open_tools": "Перейти у Інструменти та куки",
+  "log.title_localize_failed": "[localize] Не вдалося локалізувати назву: {reason}"
 }

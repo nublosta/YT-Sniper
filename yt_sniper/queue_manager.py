@@ -63,6 +63,7 @@ def job_config_signature(job: DownloadJob) -> tuple:
         sub_sig,
         bool(job.keep_mkv),
         bool(job.remove_sponsors),
+        bool(job.localize_title),
     )
 
 

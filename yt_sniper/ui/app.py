@@ -20,7 +20,7 @@ from ..engine import (
     estimate_job_size_bytes,
     purge_stale_temp_dirs,
 )
-from ..i18n import detect_system_locale, set_language, t
+from ..i18n import detect_system_locale, get_language, set_language, t
 from ..models import (
     AudioTrackOption,
     DownloadJob,
@@ -624,6 +624,8 @@ class YTSniperApp(ctk.CTk):
         self.url_bar.set_busy(True)
         token = self.media_card.begin_loading(url)
         self.log(t("log.fetching", url=url))
+        localize_on = bool(self.media_card.localize_title_switch.get())
+        target_lang = get_language()
 
         def work() -> None:
             try:
@@ -631,6 +633,8 @@ class YTSniperApp(ctk.CTk):
                     url,
                     on_log=lambda l: self.ui_call(lambda line=l: self.log(line)),
                     on_auth_required=self._ask_auth_required,
+                    localize_title=localize_on,
+                    target_lang=target_lang,
                 )
             except UserCancelledError:
                 self.ui_call(lambda: (
@@ -747,6 +751,7 @@ class YTSniperApp(ctk.CTk):
                         keep_mkv=bool(preset["keep_mkv"]),
                         has_separate_audio=meta.has_separate_audio,
                         remove_sponsors=bool(preset.get("remove_sponsors", False)),
+                        localize_title=bool(preset.get("localize_title", False)),
                     )
                 )
             else:

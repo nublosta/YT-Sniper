@@ -24,6 +24,7 @@ class UrlBar(ctk.CTkFrame):
         self.on_add_batch = on_add_batch
         self._queue_mode: bool = False
         self._is_fetching: bool = False
+        self._busy_source: str | None = None
         self._validation_error_key: str = ""
         self._validation_after_id: str | None = None
         self.watcher = ClipboardWatcher(self, self._on_clipboard_url)
@@ -63,11 +64,18 @@ class UrlBar(ctk.CTkFrame):
 
     def _refresh_action_labels(self) -> None:
         if self._queue_mode:
-            self.fetch_btn.configure(text=t("url.btn.schedule"))
-            self.paste_btn.configure(text=t("url.btn.paste_schedule"))
+            fetch_text = t("url.btn.schedule")
+            paste_text = t("url.btn.paste_schedule")
         else:
-            self.fetch_btn.configure(text=t("url.btn.fetch"))
-            self.paste_btn.configure(text=t("url.btn.paste_fetch"))
+            fetch_text = t("url.btn.fetch")
+            paste_text = t("url.btn.paste_fetch")
+        if self._is_fetching:
+            if self._busy_source == "fetch":
+                fetch_text = t("url.btn.searching")
+            elif self._busy_source == "paste":
+                paste_text = t("url.btn.searching")
+        self.fetch_btn.configure(text=fetch_text)
+        self.paste_btn.configure(text=paste_text)
 
     def set_queue_mode(self, busy: bool) -> None:
         """Switch button labels between Fetch/Paste & Fetch and Schedule/Paste & Schedule."""
@@ -277,9 +285,11 @@ class UrlBar(ctk.CTkFrame):
     def is_fetching(self) -> bool:
         return self._is_fetching
 
-    def set_busy(self, busy: bool) -> None:
+    def set_busy(self, busy: bool, source: str | None = None) -> None:
         self._is_fetching = bool(busy)
         if self._is_fetching:
+            if source is not None:
+                self._busy_source = source
             self.fetch_btn.configure(
                 state="disabled",
                 fg_color=THEME["secondary"],
@@ -293,6 +303,7 @@ class UrlBar(ctk.CTkFrame):
                 text_color_disabled=THEME["text_muted"],
             )
         else:
+            self._busy_source = None
             self.fetch_btn.configure(
                 state="normal",
                 fg_color=THEME["secondary"],
@@ -305,6 +316,7 @@ class UrlBar(ctk.CTkFrame):
                 hover_color=THEME["accent_hover"],
                 text_color="#FFFFFF",
             )
+        self._refresh_action_labels()
 
     def mark_urls_seen(self, urls: list[str] | None = None) -> None:
         self.watcher.mark_seen(urls)
@@ -313,7 +325,7 @@ class UrlBar(ctk.CTkFrame):
         self.clear(show_placeholder=False)
         self.entry.insert(0, text)
 
-    def fetch(self) -> None:
+    def fetch(self, _source: str = "fetch") -> None:
         if self._is_fetching:
             return
         text = self.entry.get().strip()
@@ -330,7 +342,10 @@ class UrlBar(ctk.CTkFrame):
         else:
             if urls[0] != text:
                 self._set_text(urls[0])
+            self._busy_source = _source
             self.on_fetch(urls[0])
+            if not self._is_fetching:
+                self._busy_source = None
 
     def paste_and_fetch(self) -> None:
         if self._is_fetching:
@@ -347,9 +362,12 @@ class UrlBar(ctk.CTkFrame):
                 self.on_add_batch(urls)
                 return
             self._set_text(urls[0])
+            self._busy_source = "paste"
             self.on_fetch(urls[0])
+            if not self._is_fetching:
+                self._busy_source = None
             return
-        self.fetch()
+        self.fetch(_source="paste")
 
     def add_to_queue(self) -> None:
         text = self.entry.get().strip()
@@ -383,6 +401,7 @@ class UrlBar(ctk.CTkFrame):
         if self._is_fetching:
             return
         self._set_text(url)
+        self._busy_source = None
         self.on_fetch(url)
 
     def shutdown(self) -> None:

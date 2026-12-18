@@ -31,6 +31,7 @@ from ..models import (
     VideoFormatOption,
 )
 from ..queue_manager import DownloadQueueManager
+from ..title_localizer import get_tier2_cooldown_state, is_title_in_locale
 from .console_window import ConsoleLogWindow
 from .dialogs import (
     AuthRequiredDialog,
@@ -93,6 +94,7 @@ class YTSniperApp(ctk.CTk):
             self.after(250, lambda p=icon_str: self._apply_icon(p))
 
         self.engine = YTDLPEngine(self.config_)
+        self._fetch_gen = 0
         self._pending_prompts: list[threading.Event] = []
         self._prompt_lock = threading.Lock()
         self._reported_failed_jobs: set[str] = set()
@@ -120,9 +122,11 @@ class YTSniperApp(ctk.CTk):
             self.ui_call,
             self.add_job,
             on_reset=self.url_bar.clear,
+            on_cancel_fetch=self.cancel_fetch,
             is_duplicate_job=self._is_duplicate_active_or_queued,
         )
         self.media_card.grid(row=2, column=0, sticky="ew", padx=14, pady=6)
+        self.bind("<Escape>", self._on_escape_key, add="+")
 
         self.queue = DownloadQueueManager(
             self.engine,
@@ -590,10 +594,28 @@ class YTSniperApp(ctk.CTk):
         return self._ask_on_ui_thread(prompt, default=False)
 
     # ------------------------------------------------------------------ actions
-    def _finish_fetch(self, token: int) -> None:
+    def _on_escape_key(self, _event=None) -> None:
+        if self._is_fetching:
+            self.cancel_fetch()
+
+    def _finish_fetch(self, token: int, gen: int | None = None) -> None:
+        if gen is not None and gen != self._fetch_gen:
+            return
         if token == self.media_card._token:
             self._is_fetching = False
             self.url_bar.set_busy(False)
+
+    def cancel_fetch(self) -> bool:
+        """Cancel the active metadata fetch, kill yt-dlp subprocess, and reset UI immediately."""
+        if not self._is_fetching:
+            return False
+        self._fetch_gen += 1
+        self._is_fetching = False
+        self.engine.cancel_fetch()
+        self.url_bar.set_busy(False)
+        self.media_card.reset_preview(clear_url=False)
+        self.log("[fetch] Cancelled by user")
+        return True
 
     def _get_missing_critical_deps(self, env: EnvironmentStatus | None = None) -> list[str]:
         status = env if env is not None else self.config_.check_environment()
@@ -620,6 +642,8 @@ class YTSniperApp(ctk.CTk):
         if not self._ensure_critical_deps_or_prompt():
             return
 
+        self._fetch_gen += 1
+        gen = self._fetch_gen
         self._is_fetching = True
         self.url_bar.set_busy(True)
         token = self.media_card.begin_loading(url)
@@ -627,28 +651,54 @@ class YTSniperApp(ctk.CTk):
         localize_on = bool(self.media_card.localize_title_switch.get())
         target_lang = get_language()
 
+        def _is_stale() -> bool:
+            return self._closing or gen != self._fetch_gen or token != self.media_card._token
+
         def work() -> None:
+            tier1_probe_result: tuple[str | None, str | None] | None = None
+            tier1_checked = False
             try:
                 meta = self.engine.fetch_metadata(
                     url,
-                    on_log=lambda l: self.ui_call(lambda line=l: self.log(line)),
-                    on_auth_required=self._ask_auth_required,
+                    on_log=lambda l: self.ui_call(lambda line=l: None if _is_stale() else self.log(line)),
+                    on_auth_required=lambda: False if _is_stale() else self._ask_auth_required(),
                     localize_title=localize_on,
                     target_lang=target_lang,
+                    is_cancelled=lambda: self._closing or gen != self._fetch_gen,
                 )
+                if _is_stale():
+                    return
+                orig_title = meta.original_title or meta.title
+                if not is_title_in_locale(orig_title, target_lang):
+                    if localize_on:
+                        tier1_checked = True
+                        if meta.title != orig_title or meta.thumbnail_url != meta.original_thumbnail_url:
+                            tier1_probe_result = (meta.title, meta.thumbnail_url)
+                    elif get_tier2_cooldown_state()[0]:
+                        tier1_probe_result = self.engine.check_tier1_localization(
+                            meta, target_lang=target_lang
+                        )
+                        tier1_checked = True
+                if _is_stale():
+                    return
             except UserCancelledError:
-                self.ui_call(lambda: (
-                    self.media_card.show_cancelled(token),
-                    self._finish_fetch(token),
-                    self.log(t("log.fetch_cancelled")),
-                ))
+                def on_cancelled() -> None:
+                    if _is_stale():
+                        return
+                    self.media_card.show_cancelled(token)
+                    self._finish_fetch(token, gen)
+                    self.log("[fetch] Cancelled by user")
+
+                self.ui_call(on_cancelled)
                 return
             except EngineError as e:
                 translated = e.translated
 
                 def show_err() -> None:
+                    if _is_stale():
+                        return
                     self.media_card.show_error(token, translated.reason)
-                    self._finish_fetch(token)
+                    self._finish_fetch(token, gen)
                     self.log(t("log.fetch_failed", reason=translated.reason), is_error=True)
                     if translated.category == ErrorCategory.DEPENDENCY_MISSING:
                         self._ensure_critical_deps_or_prompt(fallback_missing=["yt-dlp"])
@@ -660,19 +710,31 @@ class YTSniperApp(ctk.CTk):
             except Exception as e:  # noqa: BLE001
                 msg = str(e)
                 translated = TranslatedError(ErrorCategory.UNKNOWN, msg, msg)
-                self.ui_call(lambda: (
-                    self.media_card.show_error(token, msg),
-                    self._finish_fetch(token),
-                    self.log(t("log.fetch_failed", reason=msg), is_error=True),
-                    ErrorDialog(self, translated).show(),
-                ))
+
+                def show_unexpected() -> None:
+                    if _is_stale():
+                        return
+                    self.media_card.show_error(token, msg)
+                    self._finish_fetch(token, gen)
+                    self.log(t("log.fetch_failed", reason=msg), is_error=True)
+                    ErrorDialog(self, translated).show()
+
+                self.ui_call(show_unexpected)
                 return
 
-            self.ui_call(lambda: (
-                self.media_card.show_metadata(token, meta),
-                self._finish_fetch(token),
-                self.log(t("log.loaded", title=meta.title)),
-            ))
+            def show_ok() -> None:
+                if _is_stale():
+                    return
+                self.media_card.show_metadata(
+                    token,
+                    meta,
+                    tier1_probe_result=tier1_probe_result,
+                    tier1_checked=tier1_checked,
+                )
+                self._finish_fetch(token, gen)
+                self.log(t("log.loaded", title=meta.title))
+
+            self.ui_call(show_ok)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -833,6 +895,8 @@ class YTSniperApp(ctk.CTk):
             if not should_exit:
                 return
         self._closing = True
+        self._fetch_gen += 1
+        self.engine.cancel_fetch()
         if self._reveal_after_id is not None:
             try:
                 self.after_cancel(self._reveal_after_id)

@@ -15,7 +15,12 @@ from ..config import THEME
 from ..engine import format_audio_track_label, format_subtitle_track_label, sort_subtitle_options
 from ..i18n import get_language, t
 from ..models import DownloadJob, VideoMetadata
-from ..title_localizer import LocalizedMetadataResult
+from ..title_localizer import (
+    LocalizedMetadataResult,
+    _titles_equivalent,
+    get_tier2_cooldown_state,
+    is_title_in_locale,
+)
 from .top_bar import _HoverTooltip
 
 THUMB_SIZE = (256, 144)
@@ -630,6 +635,7 @@ class MediaCard(ctk.CTkFrame):
         ui_call: Callable[[Callable], None],
         on_add: Callable[[DownloadJob, bool], None],
         on_reset: Callable[[], None] | None = None,
+        on_cancel_fetch: Callable[[], None] | None = None,
         is_duplicate_job: Callable[[DownloadJob], bool] | None = None,
     ) -> None:
         super().__init__(master, fg_color=THEME["surface"], corner_radius=12,
@@ -637,6 +643,7 @@ class MediaCard(ctk.CTkFrame):
         self.ui_call = ui_call
         self.on_add = on_add
         self.on_reset = on_reset
+        self.on_cancel_fetch = on_cancel_fetch
         self._is_duplicate_job = is_duplicate_job
         self.meta: VideoMetadata | None = None
         self._token = 0
@@ -657,6 +664,14 @@ class MediaCard(ctk.CTkFrame):
         self._localize_poll_after_id: str | None = None
         self._localize_toggled_while_loading: bool = False
         self._is_localizing: bool = False
+        self._suppress_localize_trace: bool = False
+        self._tier1_checker: Callable[[VideoMetadata, str], tuple[str | None, str | None]] | None = None
+        self._tier1_probe_gen = 0
+        self._tier1_probe_queue: queue.Queue[
+            tuple[int, int, VideoMetadata, str, str, tuple[str | None, str | None]]
+        ] = queue.Queue()
+        self._tier1_probe_after_id: str | None = None
+        self._is_probing_tier1: bool = False
 
         self.columnconfigure(1, weight=1)
         placeholder = Image.new("RGB", THUMB_SIZE, THEME["surface_alt"])
@@ -681,7 +696,7 @@ class MediaCard(ctk.CTkFrame):
             hover_color=THEME["secondary_hover"],
             text_color=THEME["text_muted"],
             font=ctk.CTkFont(size=13, weight="bold"),
-            command=self.reset_preview,
+            command=self._on_close_or_reset_clicked,
         )
         self.reset_btn.grid(row=0, column=1, sticky="ne", padx=(8, 0))
         self.reset_btn.grid_remove()
@@ -773,6 +788,15 @@ class MediaCard(ctk.CTkFrame):
             progress_color=THEME["accent"],
         )
         self.localize_title_switch.grid(row=0, column=1, sticky="w", padx=(16, 0), pady=(0, 4))
+        self.localize_hint_lbl = ctk.CTkLabel(
+            switches,
+            text="",
+            text_color=THEME["text_muted"],
+            font=ctk.CTkFont(size=11),
+            anchor="w",
+        )
+        self.localize_hint_lbl.grid(row=0, column=2, sticky="w", padx=(10, 0), pady=(0, 4))
+        self.localize_hint_lbl.grid_remove()
         self.sponsorblock_switch = ctk.CTkSwitch(
             switches,
             text=t("media.remove_ads"),
@@ -782,7 +806,7 @@ class MediaCard(ctk.CTkFrame):
             command=self._on_options_changed,
             progress_color=THEME["accent"],
         )
-        self.sponsorblock_switch.grid(row=1, column=0, columnspan=2, sticky="w")
+        self.sponsorblock_switch.grid(row=1, column=0, columnspan=3, sticky="w")
         self._opts_frame = opts
         lbl = getattr(self.sponsorblock_switch, "_text_label", None)
         if lbl is not None:
@@ -804,6 +828,7 @@ class MediaCard(ctk.CTkFrame):
         )
         self.add_btn.grid(row=1, column=3, rowspan=2, sticky="nsew", padx=(14, 0), pady=(2, 0))
         self.download_btn = self.add_btn
+        self._refresh_localize_availability()
 
     # ------------------------------------------------------------------ state
     def set_queue_mode(self, busy: bool) -> None:
@@ -821,6 +846,213 @@ class MediaCard(ctk.CTkFrame):
         self, localizer: Callable[[VideoMetadata, str], LocalizedMetadataResult] | None
     ) -> None:
         self._title_localizer = localizer
+
+    def set_tier1_checker(
+        self, checker: Callable[[VideoMetadata, str], tuple[str | None, str | None]] | None
+    ) -> None:
+        self._tier1_checker = checker
+
+    def _get_tier1_checker(self) -> tuple[Callable[[VideoMetadata, str], tuple[str | None, str | None]] | None, bool]:
+        if self._tier1_checker is not None:
+            return self._tier1_checker, True
+        master = getattr(self, "master", None)
+        engine = getattr(master, "engine", None)
+        if engine is not None and hasattr(engine, "check_tier1_localization"):
+            return (lambda meta, lang: engine.check_tier1_localization(meta, target_lang=lang)), True
+        return None, False
+
+    def _cancel_tier1_probe(self) -> None:
+        self._is_probing_tier1 = False
+        if self._tier1_probe_after_id is not None:
+            try:
+                self.after_cancel(self._tier1_probe_after_id)
+            except Exception:
+                pass
+            self._tier1_probe_after_id = None
+
+    def _set_localize_switch_state(
+        self,
+        *,
+        enabled: bool,
+        checked: bool | None = None,
+        hint: str = "",
+    ) -> None:
+        if checked is not None:
+            target_val = 1 if checked else 0
+            if self._localize_title_var.get() != target_val:
+                self._suppress_localize_trace = True
+                try:
+                    self._localize_title_var.set(target_val)
+                finally:
+                    self._suppress_localize_trace = False
+        self.localize_title_switch.configure(state="normal" if enabled else "disabled")
+        if hint:
+            self.localize_hint_lbl.configure(text=hint)
+            self.localize_hint_lbl.grid()
+        else:
+            self.localize_hint_lbl.configure(text="")
+            self.localize_hint_lbl.grid_remove()
+
+    def _restore_original_title_ui(self, token: int, meta: VideoMetadata) -> None:
+        meta.title = meta.original_title or meta.title
+        meta.thumbnail_url = meta.original_thumbnail_url
+        self.title_lbl.configure(text=meta.title)
+        self._apply_thumb_url(token, meta.thumbnail_url)
+
+    def _poll_tier1_probe(self) -> None:
+        self._tier1_probe_after_id = None
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        matched: tuple[int, int, VideoMetadata, str, str, tuple[str | None, str | None]] | None = None
+        while True:
+            try:
+                item = self._tier1_probe_queue.get_nowait()
+            except queue.Empty:
+                break
+            token, probe_gen, _meta, _lang, _cd_time, _res = item
+            if token == self._token and probe_gen == self._tier1_probe_gen:
+                matched = item
+        if matched is not None:
+            self._is_probing_tier1 = False
+            token, probe_gen, meta, lang, cd_time, (t1_title, t1_thumb) = matched
+            if (
+                token != self._token
+                or probe_gen != self._tier1_probe_gen
+                or self._state != "loaded"
+                or self.meta is not meta
+                or get_language() != lang
+            ):
+                return
+            orig_title = meta.original_title or meta.title
+            if t1_title and not _titles_equivalent(t1_title, orig_title):
+                resolved_thumb = t1_thumb or meta.original_thumbnail_url
+                self._localized_cache[(meta.url, lang)] = (t1_title, resolved_thumb)
+                self._set_localize_switch_state(enabled=True, hint="")
+                if bool(self.localize_title_switch.get()):
+                    meta.title = t1_title
+                    meta.thumbnail_url = resolved_thumb
+                    self.title_lbl.configure(text=meta.title)
+                    self._apply_thumb_url(token, meta.thumbnail_url)
+            else:
+                self._restore_original_title_ui(token, meta)
+                self._set_localize_switch_state(
+                    enabled=False,
+                    checked=False,
+                    hint=t("media.localize_try_tomorrow", time=cd_time),
+                )
+            self._update_add_state()
+            return
+        if self._is_probing_tier1 and self._state == "loaded" and self.meta is not None:
+            self._tier1_probe_after_id = self.after(15, self._poll_tier1_probe)
+        else:
+            self._is_probing_tier1 = False
+
+    def _refresh_localize_availability(
+        self,
+        *,
+        trigger_localize_if_on: bool = False,
+        tier1_probe_result: tuple[str | None, str | None] | None = None,
+        tier1_checked: bool = False,
+    ) -> None:
+        self._tier1_probe_gen += 1
+        self._cancel_tier1_probe()
+        lang = get_language()
+
+        if self._state != "loaded" or self.meta is None:
+            cd_active, cd_time = get_tier2_cooldown_state()
+            if cd_active and cd_time:
+                self._set_localize_switch_state(
+                    enabled=False,
+                    checked=False,
+                    hint=t("media.localize_try_tomorrow", time=cd_time),
+                )
+            else:
+                self._set_localize_switch_state(enabled=True, hint="")
+            return
+
+        meta = self.meta
+        orig_title = meta.original_title or meta.title
+
+        # 1) Title already matches UI language -> disable & turn off with NO hint text.
+        if is_title_in_locale(orig_title, lang):
+            self._localize_gen += 1
+            self._cancel_localize_poll()
+            self._is_localizing = False
+            self._restore_original_title_ui(self._token, meta)
+            self._set_localize_switch_state(enabled=False, checked=False, hint="")
+            self._update_add_state()
+            return
+
+        # 2) Cooldown inactive -> toggle enabled, empty hint text.
+        cd_active, cd_time = get_tier2_cooldown_state()
+        if not cd_active or not cd_time:
+            self._set_localize_switch_state(enabled=True, hint="")
+            if trigger_localize_if_on and bool(self.localize_title_switch.get()):
+                self._on_localize_toggled()
+            return
+
+        # 3) Cooldown active -> allow if already cached or quiet Tier 1 finds an official title.
+        if (meta.url, lang) in self._localized_cache:
+            self._set_localize_switch_state(enabled=True, hint="")
+            if trigger_localize_if_on and bool(self.localize_title_switch.get()):
+                self._on_localize_toggled()
+            return
+
+        if tier1_checked:
+            t1_title, t1_thumb = tier1_probe_result if tier1_probe_result is not None else (None, None)
+            if t1_title and not _titles_equivalent(t1_title, orig_title):
+                resolved_thumb = t1_thumb or meta.original_thumbnail_url
+                self._localized_cache[(meta.url, lang)] = (t1_title, resolved_thumb)
+                self._set_localize_switch_state(enabled=True, hint="")
+                if bool(self.localize_title_switch.get()):
+                    meta.title = t1_title
+                    meta.thumbnail_url = resolved_thumb
+                    self.title_lbl.configure(text=meta.title)
+                    self._apply_thumb_url(self._token, meta.thumbnail_url)
+            else:
+                self._localize_gen += 1
+                self._cancel_localize_poll()
+                self._is_localizing = False
+                self._restore_original_title_ui(self._token, meta)
+                self._set_localize_switch_state(
+                    enabled=False,
+                    checked=False,
+                    hint=t("media.localize_try_tomorrow", time=cd_time),
+                )
+            self._update_add_state()
+            return
+
+        checker, can_probe = self._get_tier1_checker()
+        if checker is None or not can_probe:
+            self._localize_gen += 1
+            self._cancel_localize_poll()
+            self._is_localizing = False
+            self._restore_original_title_ui(self._token, meta)
+            self._set_localize_switch_state(
+                enabled=False,
+                checked=False,
+                hint=t("media.localize_try_tomorrow", time=cd_time),
+            )
+            self._update_add_state()
+            return
+
+        probe_gen = self._tier1_probe_gen
+        token = self._token
+        self._is_probing_tier1 = True
+        self._set_localize_switch_state(enabled=False, hint="")
+
+        def probe_work() -> None:
+            try:
+                res = checker(meta, lang)
+            except Exception:
+                res = (None, None)
+            self._tier1_probe_queue.put((token, probe_gen, meta, lang, cd_time, res))
+
+        threading.Thread(target=probe_work, name="tier1-probe", daemon=True).start()
+        self._tier1_probe_after_id = self.after(15, self._poll_tier1_probe)
 
     def _get_title_localizer(self) -> Callable[[VideoMetadata, str], LocalizedMetadataResult] | None:
         if self._title_localizer is not None:
@@ -902,10 +1134,23 @@ class MediaCard(ctk.CTkFrame):
         self._is_localizing = False
         if res.tier_used != "original":
             self._localized_cache[(meta.url, lang)] = (res.title, res.thumbnail_url)
+            self._set_localize_switch_state(enabled=True, hint="")
         meta.title = res.title
         meta.thumbnail_url = res.thumbnail_url
         self.title_lbl.configure(text=meta.title)
         self._apply_thumb_url(token, meta.thumbnail_url)
+        if res.tier_used == "original":
+            rl_time = res.rate_limited_until
+            if not rl_time:
+                cd_active, cd_time = get_tier2_cooldown_state()
+                if cd_active and cd_time:
+                    rl_time = cd_time
+            if rl_time:
+                self._set_localize_switch_state(
+                    enabled=False,
+                    checked=False,
+                    hint=t("media.localize_try_tomorrow", time=rl_time),
+                )
         self._update_add_state()
 
     def _poll_localize_result(self) -> None:
@@ -940,6 +1185,8 @@ class MediaCard(ctk.CTkFrame):
             self._update_add_state()
 
     def _on_localize_toggled(self) -> None:
+        if self._suppress_localize_trace:
+            return
         if self._state == "loading":
             self._localize_toggled_while_loading = bool(self.localize_title_switch.get())
             self._update_add_state()
@@ -956,14 +1203,17 @@ class MediaCard(ctk.CTkFrame):
 
         if not bool(self.localize_title_switch.get()):
             self._is_localizing = False
-            meta.title = meta.original_title or meta.title
-            meta.thumbnail_url = meta.original_thumbnail_url
-            self.title_lbl.configure(text=meta.title)
-            self._apply_thumb_url(token, meta.thumbnail_url)
+            self._restore_original_title_ui(token, meta)
             self._update_add_state()
             return
 
         lang = get_language()
+        if is_title_in_locale(meta.original_title or meta.title, lang):
+            self._is_localizing = False
+            self._restore_original_title_ui(token, meta)
+            self._set_localize_switch_state(enabled=False, checked=False, hint="")
+            self._update_add_state()
+            return
         cache_key = (meta.url, lang)
         cached = self._localized_cache.get(cache_key)
         if cached is not None:
@@ -1010,7 +1260,9 @@ class MediaCard(ctk.CTkFrame):
         self.localize_title_switch.configure(text=t("media.localize_title"))
         self.sponsorblock_switch.configure(text=t("media.remove_ads"))
         self._update_add_state()
-        self._reset_tooltip.set_text(t("media.tooltip.reset"))
+        self._reset_tooltip.set_text(
+            t("queue.btn.cancel") if self.is_fetching else t("media.tooltip.reset")
+        )
 
         if self._state == "idle":
             self.title_lbl.configure(text=t("media.no_video"))
@@ -1060,8 +1312,7 @@ class MediaCard(ctk.CTkFrame):
             labels=s_labels,
             search_keys=s_keys,
         )
-        if self._state == "loaded" and self.meta is not None and bool(self.localize_title_switch.get()):
-            self._on_localize_toggled()
+        self._refresh_localize_availability(trigger_localize_if_on=True)
 
     def set_engine_ready(self, ready: bool) -> None:
         self._engine_ready = ready
@@ -1119,7 +1370,7 @@ class MediaCard(ctk.CTkFrame):
                 ok = False
         btn_text = (
             t("media.localizing_title")
-            if self._is_localizing
+            if (self._is_localizing and not self.is_fetching)
             else t("media.btn.add_queue" if self._queue_mode else "media.btn.download")
         )
         if ok:
@@ -1140,10 +1391,18 @@ class MediaCard(ctk.CTkFrame):
                 text_color_disabled=THEME["text_muted"],
             )
 
+    def _on_close_or_reset_clicked(self) -> None:
+        if self.is_fetching and self.on_cancel_fetch is not None:
+            self.on_cancel_fetch()
+            return
+        self.reset_preview()
+
     def begin_loading(self, url: str) -> int:
         self._token += 1
         self._localize_gen += 1
+        self._tier1_probe_gen += 1
         self._cancel_localize_poll()
+        self._cancel_tier1_probe()
         self._is_localizing = False
         self._localize_toggled_while_loading = False
         self._state = "loading"
@@ -1151,8 +1410,9 @@ class MediaCard(ctk.CTkFrame):
         self._last_error = ""
         self.meta = None
         self._current_thumb_url = None
-        self.reset_btn.grid_remove()
-        self._reset_tooltip.hide()
+        self.reset_btn.configure(state="normal")
+        self.reset_btn.grid()
+        self._reset_tooltip.set_text(t("queue.btn.cancel"))
         self.video_menu.set_options([])
         self.audio_picker.set_options([], [], [])
         self.sub_picker.set_options([], [], [])
@@ -1170,11 +1430,13 @@ class MediaCard(ctk.CTkFrame):
         self.loading.stop()
         self.loading.grid_remove()
 
-    def reset_preview(self) -> None:
-        """Reset loaded video preview back to the idle state and clear URL entry."""
+    def reset_preview(self, *, clear_url: bool = True) -> None:
+        """Reset loaded video preview back to the idle state and optionally clear URL entry."""
         self._token += 1
         self._localize_gen += 1
+        self._tier1_probe_gen += 1
         self._cancel_localize_poll()
+        self._cancel_tier1_probe()
         self._is_localizing = False
         self._localize_toggled_while_loading = False
         self._stop_loading()
@@ -1185,6 +1447,7 @@ class MediaCard(ctk.CTkFrame):
         self._current_thumb_url = None
         self.reset_btn.grid_remove()
         self._reset_tooltip.hide()
+        self._reset_tooltip.set_text(t("media.tooltip.reset"))
         self.title_lbl.configure(text=t("media.no_video"))
         self.channel_lbl.configure(text=t("media.paste_begin"))
         self.duration_lbl.configure(text="")
@@ -1193,15 +1456,18 @@ class MediaCard(ctk.CTkFrame):
         self.video_menu.set_options([])
         self.audio_picker.set_options([], [], [])
         self.sub_picker.set_options([], [], [])
+        self._refresh_localize_availability()
         self._update_add_state()
-        if self.on_reset is not None:
+        if clear_url and self.on_reset is not None:
             self.on_reset()
 
     def show_error(self, token: int, message: str) -> None:
         if token != self._token:
             return
         self._stop_loading()
+        self._tier1_probe_gen += 1
         self._cancel_localize_poll()
+        self._cancel_tier1_probe()
         self._is_localizing = False
         self._state = "error"
         self._last_error = message
@@ -1215,7 +1481,9 @@ class MediaCard(ctk.CTkFrame):
         if token != self._token:
             return
         self._stop_loading()
+        self._tier1_probe_gen += 1
         self._cancel_localize_poll()
+        self._cancel_tier1_probe()
         self._is_localizing = False
         self._state = "cancelled"
         self.reset_btn.grid_remove()
@@ -1224,15 +1492,26 @@ class MediaCard(ctk.CTkFrame):
         self.status_lbl.configure(text="", text_color=THEME["text_muted"])
         self._update_add_state()
 
-    def show_metadata(self, token: int, meta: VideoMetadata) -> None:
+    def show_metadata(
+        self,
+        token: int,
+        meta: VideoMetadata,
+        *,
+        tier1_probe_result: tuple[str | None, str | None] | None = None,
+        tier1_checked: bool = False,
+    ) -> None:
         if token != self._token:
             return
         self._stop_loading()
+        self._tier1_probe_gen += 1
         self._cancel_localize_poll()
+        self._cancel_tier1_probe()
         self._is_localizing = False
         self._state = "loaded"
         self.meta = meta
+        self.reset_btn.configure(state="normal")
         self.reset_btn.grid()
+        self._reset_tooltip.set_text(t("media.tooltip.reset"))
         self.title_lbl.configure(text=meta.title)
         self.channel_lbl.configure(text=t("media.channel_prefix", channel=meta.channel))
         dur = t("media.duration_live") if not meta.duration_seconds else meta.duration_text
@@ -1259,6 +1538,7 @@ class MediaCard(ctk.CTkFrame):
         self._update_add_state()
         toggled_during_load = self._localize_toggled_while_loading
         self._localize_toggled_while_loading = False
+        should_trigger_after_refresh = False
         if bool(self.localize_title_switch.get()):
             if (
                 meta.title != (meta.original_title or meta.title)
@@ -1266,9 +1546,14 @@ class MediaCard(ctk.CTkFrame):
             ):
                 self._localized_cache[(meta.url, get_language())] = (meta.title, meta.thumbnail_url)
             elif toggled_during_load:
-                self._on_localize_toggled()
+                should_trigger_after_refresh = True
         self._current_thumb_url = None
         self._apply_thumb_url(token, meta.thumbnail_url)
+        self._refresh_localize_availability(
+            trigger_localize_if_on=should_trigger_after_refresh,
+            tier1_probe_result=tier1_probe_result,
+            tier1_checked=tier1_checked,
+        )
 
     def _on_audio_selection_changed(self) -> None:
         if not self.meta or not self.meta.subtitles:
@@ -1374,8 +1659,10 @@ class MediaCard(ctk.CTkFrame):
 
     def shutdown(self) -> None:
         self._localize_gen += 1
+        self._tier1_probe_gen += 1
         self._is_localizing = False
         self._cancel_localize_poll()
+        self._cancel_tier1_probe()
         self._reset_tooltip.hide()
         self.video_menu._destroy_popup()
         self.audio_picker._destroy_popup()

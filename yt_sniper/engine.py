@@ -26,7 +26,12 @@ from .models import (
     VideoFormatOption,
     VideoMetadata,
 )
-from .title_localizer import LocalizedMetadataResult, localize_video_metadata
+from .title_localizer import (
+    LocalizedMetadataResult,
+    fetch_localized_meta_tier1,
+    is_title_in_locale,
+    localize_video_metadata,
+)
 
 DEFAULT_PLAYER_CLIENT = "tv,visionos"
 
@@ -966,6 +971,9 @@ class YTDLPEngine:
         self._lock = threading.Lock()
         self._active_proc: subprocess.Popen | None = None
         self._cancelled = False
+        self._fetch_lock = threading.Lock()
+        self._active_fetch_proc: subprocess.Popen | None = None
+        self._fetch_cancelled = False
 
     # ------------------------------------------------------------------ helpers
     def _env(self) -> dict:
@@ -1006,22 +1014,101 @@ class YTDLPEngine:
         return cmd
 
     # ----------------------------------------------------------------- metadata
+    @staticmethod
+    def _terminate_proc(proc: subprocess.Popen) -> None:
+        try:
+            if isinstance(proc, subprocess.Popen) and os.name == "nt" and getattr(proc, "pid", None) is not None:
+                subprocess.run(
+                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                    creationflags=CREATE_NO_WINDOW,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+                return
+        except Exception:
+            pass
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except Exception:
+            pass
+
+    def cancel_fetch(self) -> bool:
+        """Terminate the active metadata-fetch yt-dlp subprocess cleanly."""
+        with self._fetch_lock:
+            self._fetch_cancelled = True
+            proc = self._active_fetch_proc
+        if proc is None:
+            return False
+        try:
+            if proc.poll() is not None:
+                return False
+        except Exception:
+            pass
+        self._terminate_proc(proc)
+        return True
+
     def _run_metadata_attempt(self, url: str, use_cookies: bool) -> VideoMetadata:
+        with self._fetch_lock:
+            if self._fetch_cancelled:
+                raise UserCancelledError(t("err.cancelled_by_user"))
         cmd = self._base_cmd(use_cookies=use_cookies) + [
             "--dump-single-json", "--no-playlist", "--no-warnings", url
         ]
         try:
-            proc = subprocess.run(
-                cmd, capture_output=True,
-                creationflags=CREATE_NO_WINDOW, env=self._env(), timeout=120,
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=CREATE_NO_WINDOW,
+                env=self._env(),
             )
         except FileNotFoundError as e:
             raw = f"yt-dlp.exe not found at {self.config.yt_dlp_path}: {e}"
             raise EngineError(translate_error(raw, used_cookies=use_cookies))
+
+        with self._fetch_lock:
+            self._active_fetch_proc = proc
+            cancelled_early = self._fetch_cancelled
+        if cancelled_early:
+            self._terminate_proc(proc)
+            try:
+                proc.communicate(timeout=2)
+            except Exception:
+                pass
+            with self._fetch_lock:
+                if self._active_fetch_proc is proc:
+                    self._active_fetch_proc = None
+            raise UserCancelledError(t("err.cancelled_by_user"))
+
+        try:
+            stdout_bytes, stderr_bytes = proc.communicate(timeout=120)
         except subprocess.TimeoutExpired:
+            self._terminate_proc(proc)
+            try:
+                proc.communicate(timeout=2)
+            except Exception:
+                pass
+            with self._fetch_lock:
+                if self._fetch_cancelled:
+                    raise UserCancelledError(t("err.cancelled_by_user"))
             raise EngineError(translate_error("Timed out while fetching video metadata.", used_cookies=use_cookies))
-        out_text = _decode_console_bytes(proc.stdout or b"")
-        err_text = _decode_console_bytes(proc.stderr or b"")
+        finally:
+            with self._fetch_lock:
+                if self._active_fetch_proc is proc:
+                    self._active_fetch_proc = None
+
+        with self._fetch_lock:
+            if self._fetch_cancelled:
+                raise UserCancelledError(t("err.cancelled_by_user"))
+
+        out_text = _decode_console_bytes(stdout_bytes or b"")
+        err_text = _decode_console_bytes(stderr_bytes or b"")
         if proc.returncode != 0 or not out_text.strip():
             raw = err_text.strip() or f"yt-dlp exited with code {proc.returncode}"
             raise EngineError(translate_error(raw, used_cookies=use_cookies))
@@ -1032,6 +1119,27 @@ class YTDLPEngine:
                 TranslatedError(ErrorCategory.UNKNOWN, t("err.parse_metadata", err=e), out_text[:1000])
             )
         return parse_metadata(url, data)
+
+    def check_tier1_localization(
+        self,
+        meta: VideoMetadata,
+        target_lang: str | None = None,
+    ) -> tuple[str | None, str | None]:
+        """Run a quiet Tier 1 official-translation check (cookies.txt optional)."""
+        env = self.config.check_environment()
+        cookies_path = (
+            env.cookies_path
+            if (env.cookies_ok and env.cookies_path and env.cookies_path.is_file())
+            else None
+        )
+        orig_title = meta.original_title or meta.title
+        return fetch_localized_meta_tier1(
+            meta.url,
+            target_lang or get_language(),
+            cookies_path=cookies_path,
+            original_title=orig_title,
+            on_log=None,
+        )
 
     def localize_metadata(
         self,
@@ -1060,10 +1168,21 @@ class YTDLPEngine:
         on_auth_required: Callable[[], bool] | None = None,
         localize_title: bool = False,
         target_lang: str | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
     ) -> VideoMetadata:
+        with self._fetch_lock:
+            self._fetch_cancelled = False
+
+        def _check_cancelled() -> None:
+            with self._fetch_lock:
+                engine_cancelled = self._fetch_cancelled
+            if engine_cancelled or (is_cancelled is not None and is_cancelled()):
+                raise UserCancelledError(t("err.cancelled_by_user"))
+
         try:
             meta = self._run_metadata_attempt(url, use_cookies=force_cookies)
         except EngineError as e:
+            _check_cancelled()
             is_auth_or_block = (
                 e.translated.category in (ErrorCategory.AUTH_REQUIRED, ErrorCategory.HTTP_BLOCKED)
                 or _is_auth_restricted_error(e.translated.raw_log)
@@ -1076,6 +1195,7 @@ class YTDLPEngine:
                 elif e.translated.category == ErrorCategory.AUTH_REQUIRED and on_auth_required is not None:
                     if not on_auth_required() or not self.config.check_environment().cookies_ok:
                         raise UserCancelledError(t("err.cancelled_by_user"))
+                    _check_cancelled()
                     if on_log:
                         on_log(t("log.auth_loaded_retry"))
                     meta = self._run_metadata_attempt(url, use_cookies=True)
@@ -1083,10 +1203,14 @@ class YTDLPEngine:
                     raise
             else:
                 raise
+        _check_cancelled()
         if localize_title:
-            localized = self.localize_metadata(meta, target_lang=target_lang, on_log=on_log)
-            meta.title = localized.title
-            meta.thumbnail_url = localized.thumbnail_url
+            lang = target_lang or get_language()
+            if not is_title_in_locale(meta.original_title or meta.title, lang):
+                localized = self.localize_metadata(meta, target_lang=lang, on_log=on_log)
+                _check_cancelled()
+                meta.title = localized.title
+                meta.thumbnail_url = localized.thumbnail_url
         return meta
 
     # ------------------------------------------------------------------- update

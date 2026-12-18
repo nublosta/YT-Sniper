@@ -32,7 +32,14 @@ from ..models import (
 )
 from ..queue_manager import DownloadQueueManager
 from .console_window import ConsoleLogWindow
-from .dialogs import AuthRequiredDialog, ConfirmExitDialog, DependencyGuideDialog, ErrorDialog, ToolsAndCookiesDialog
+from .dialogs import (
+    AuthRequiredDialog,
+    ConfirmExitDialog,
+    DependencyGuideDialog,
+    ErrorDialog,
+    MissingDependenciesDialog,
+    ToolsAndCookiesDialog,
+)
 from .media_card import MediaCard
 from .queue_panel import QueuePanel
 from .top_bar import TopBar
@@ -588,14 +595,30 @@ class YTSniperApp(ctk.CTk):
             self._is_fetching = False
             self.url_bar.set_busy(False)
 
+    def _get_missing_critical_deps(self, env: EnvironmentStatus | None = None) -> list[str]:
+        status = env if env is not None else self.config_.check_environment()
+        missing: list[str] = []
+        if not status.yt_dlp_ok:
+            missing.append("yt-dlp")
+        if not (status.ffmpeg_ok and status.ffprobe_ok):
+            missing.append("ffmpeg / ffprobe")
+        return missing
+
+    def _ensure_critical_deps_or_prompt(self, fallback_missing: list[str] | None = None) -> bool:
+        missing = self._get_missing_critical_deps()
+        if not missing and fallback_missing:
+            missing = list(fallback_missing)
+        if not missing:
+            return True
+        if MissingDependenciesDialog(self, missing).show() == "open_tools":
+            self.open_tools_dialog()
+        return False
+
     def fetch_metadata(self, url: str) -> None:
         if self._is_fetching:
             return
-        env = self.config_.check_environment()
-        if not env.yt_dlp_ok:
-            res = self.show_dependency_guide("yt-dlp")
-            if res != "reloaded" or not self.config_.check_environment().yt_dlp_ok:
-                return
+        if not self._ensure_critical_deps_or_prompt():
+            return
 
         self._is_fetching = True
         self.url_bar.set_busy(True)
@@ -624,7 +647,7 @@ class YTSniperApp(ctk.CTk):
                     self._finish_fetch(token)
                     self.log(t("log.fetch_failed", reason=translated.reason), is_error=True)
                     if translated.category == ErrorCategory.DEPENDENCY_MISSING:
-                        self.show_dependency_guide("yt-dlp")
+                        self._ensure_critical_deps_or_prompt(fallback_missing=["yt-dlp"])
                     else:
                         ErrorDialog(self, translated).show()
 
@@ -667,18 +690,7 @@ class YTSniperApp(ctk.CTk):
             self._sync_queue_mode()
 
     def _ensure_download_deps(self) -> bool:
-        env = self.config_.check_environment()
-        if not env.yt_dlp_ok:
-            res = self.show_dependency_guide("yt-dlp")
-            if res != "reloaded" or not self.config_.check_environment().yt_dlp_ok:
-                return False
-        env = self.config_.check_environment()
-        if not (env.ffmpeg_ok and env.ffprobe_ok):
-            res = self.show_dependency_guide("ffmpeg")
-            env = self.config_.check_environment()
-            if res != "reloaded" or not (env.ffmpeg_ok and env.ffprobe_ok):
-                return False
-        return True
+        return self._ensure_critical_deps_or_prompt()
 
     def add_job(self, job: DownloadJob, has_separate_audio: bool) -> None:
         if self._is_fetching or self.media_card.is_fetching or job.video_option is None:

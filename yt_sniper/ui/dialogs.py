@@ -3,6 +3,8 @@ from __future__ import annotations
 import ctypes
 import os
 import queue
+import shutil
+import subprocess
 import threading
 import time
 import tkinter as tk
@@ -18,21 +20,53 @@ from ..models import EnvironmentStatus, TranslatedError
 
 DEPENDENCY_SPECS: dict[str, dict[str, str]] = {
     "yt-dlp": {
+        "display_name": "yt-dlp",
+        "winget_id": "yt-dlp.yt-dlp",
+        "purpose_key": "dialog.install.purpose.ytdlp",
         "i18n_prefix": "dialog.dep.ytdlp",
         "url": "https://github.com/yt-dlp/yt-dlp/releases/latest",
         "file_mask": "yt-dlp.exe",
     },
     "ffmpeg": {
+        "display_name": "ffmpeg / ffprobe",
+        "winget_id": "Gyan.FFmpeg",
+        "purpose_key": "dialog.install.purpose.ffmpeg",
         "i18n_prefix": "dialog.dep.ffmpeg",
         "url": "https://github.com/BtbN/FFmpeg-Builds/releases/latest",
         "file_mask": "ffmpeg-master-latest-win64-gpl.zip",
     },
     "aria2c": {
+        "display_name": "aria2c",
+        "winget_id": "aria2.aria2",
+        "purpose_key": "dialog.install.purpose.aria2c",
         "i18n_prefix": "dialog.dep.aria2c",
         "url": "https://github.com/aria2/aria2/releases/latest",
         "file_mask": "aria2-*-win-64bit-build1.zip",
     },
+    "deno": {
+        "display_name": "deno",
+        "winget_id": "DenoLand.Deno",
+        "purpose_key": "dialog.install.purpose.deno",
+        "i18n_prefix": "dialog.dep.deno",
+        "url": "https://github.com/denoland/deno/releases/latest",
+        "file_mask": "deno-x86_64-pc-windows-msvc.zip",
+    },
 }
+
+
+def is_winget_available() -> bool:
+    return bool(shutil.which("winget"))
+
+
+def build_winget_command(winget_id: str) -> list[str]:
+    return ["cmd.exe", "/c", "winget", "install", "--id", winget_id, "-e"]
+
+
+def launch_winget_install(winget_id: str) -> subprocess.Popen | None:
+    if not winget_id or not is_winget_available():
+        return None
+    creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    return subprocess.Popen(build_winget_command(winget_id), creationflags=creationflags)
 
 
 class DarkModal(ctk.CTkToplevel):
@@ -270,6 +304,8 @@ class DependencyGuideDialog(DarkModal):
             return env.ffmpeg_ok and env.ffprobe_ok
         if dep_key == "aria2c":
             return env.aria2c_ok
+        if dep_key == "deno":
+            return env.deno_ok
         return False
 
     def _check_again(self) -> None:
@@ -333,11 +369,11 @@ class AuthRequiredDialog(DarkModal):
         self.cancel_btn.pack(side="right", padx=(0, 8))
 
 
-class ConfirmExitDialog(DarkModal):
-    """Modal confirmation prompt when closing while downloads are active or queued."""
+class _RevealDarkModal(DarkModal):
+    """DarkModal subclass using build-then-reveal to prevent white flash on Windows."""
 
-    def __init__(self, master) -> None:
-        super().__init__(master, title=t("dialog.exit.title"), width=520, height=225)
+    def __init__(self, master, title: str, width: int = 520, height: int = 240) -> None:
+        super().__init__(master, title=title, width=width, height=height)
         self._deactivate_windows_window_header_manipulation = True
         try:
             self.attributes("-alpha", 0.0)
@@ -348,49 +384,6 @@ class ConfirmExitDialog(DarkModal):
         self._reveal_gen = 0
         self._reveal_after_id: str | None = None
         self._failsafe_reveal_after_id: str | None = None
-
-        self.header_lbl = ctk.CTkLabel(
-            self.card,
-            text=t("dialog.exit.header"),
-            font=ctk.CTkFont(size=15, weight="bold"),
-            text_color=THEME["warning"],
-            anchor="w",
-        )
-        self.header_lbl.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 6))
-
-        self.message_lbl = ctk.CTkLabel(
-            self.card,
-            text=t("dialog.exit.message"),
-            font=ctk.CTkFont(size=13),
-            text_color=THEME["text"],
-            anchor="w",
-            justify="left",
-            wraplength=470,
-        )
-        self.message_lbl.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 14))
-
-        self.card.rowconfigure(2, weight=1)
-        btns = ctk.CTkFrame(self.card, fg_color="transparent")
-        btns.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 16))
-        self.exit_btn = ctk.CTkButton(
-            btns,
-            text=t("dialog.exit.btn_confirm"),
-            height=34,
-            fg_color=THEME["accent"],
-            hover_color=THEME["accent_hover"],
-            font=ctk.CTkFont(weight="bold"),
-            command=lambda: self._finish("exit"),
-        )
-        self.exit_btn.pack(side="right")
-        self.stay_btn = ctk.CTkButton(
-            btns,
-            text=t("dialog.exit.btn_stay"),
-            height=34,
-            fg_color=THEME["secondary"],
-            hover_color=THEME["secondary_hover"],
-            command=lambda: self._finish("cancel"),
-        )
-        self.stay_btn.pack(side="right", padx=(0, 8))
 
     def _windows_set_titlebar_color(self, color_mode: str) -> None:
         if str(color_mode).lower() == "dark":
@@ -505,6 +498,268 @@ class ConfirmExitDialog(DarkModal):
         self._reveal_gen += 1
         self._cancel_reveal_timers()
         super().destroy()
+
+
+class ConfirmExitDialog(_RevealDarkModal):
+    """Modal confirmation prompt when closing while downloads are active or queued."""
+
+    def __init__(self, master) -> None:
+        super().__init__(master, title=t("dialog.exit.title"), width=520, height=225)
+
+        self.header_lbl = ctk.CTkLabel(
+            self.card,
+            text=t("dialog.exit.header"),
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=THEME["warning"],
+            anchor="w",
+        )
+        self.header_lbl.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 6))
+
+        self.message_lbl = ctk.CTkLabel(
+            self.card,
+            text=t("dialog.exit.message"),
+            font=ctk.CTkFont(size=13),
+            text_color=THEME["text"],
+            anchor="w",
+            justify="left",
+            wraplength=470,
+        )
+        self.message_lbl.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 14))
+
+        self.card.rowconfigure(2, weight=1)
+        btns = ctk.CTkFrame(self.card, fg_color="transparent")
+        btns.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 16))
+        self.exit_btn = ctk.CTkButton(
+            btns,
+            text=t("dialog.exit.btn_confirm"),
+            height=34,
+            fg_color=THEME["accent"],
+            hover_color=THEME["accent_hover"],
+            font=ctk.CTkFont(weight="bold"),
+            command=lambda: self._finish("exit"),
+        )
+        self.exit_btn.pack(side="right")
+        self.stay_btn = ctk.CTkButton(
+            btns,
+            text=t("dialog.exit.btn_stay"),
+            height=34,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            command=lambda: self._finish("cancel"),
+        )
+        self.stay_btn.pack(side="right", padx=(0, 8))
+
+
+class InstallComponentDialog(_RevealDarkModal):
+    """Modal prompt to install a missing/optional component via winget or manual instructions."""
+
+    def __init__(
+        self,
+        master,
+        dep_key: str,
+        on_complete: Callable[[], None] | None = None,
+    ) -> None:
+        spec = DEPENDENCY_SPECS[dep_key]
+        component_name = spec["display_name"]
+        super().__init__(master, title=t("dialog.install.title", component=component_name), width=660, height=225)
+        self.dep_key = dep_key
+        self.winget_id = spec.get("winget_id", "")
+        self.has_winget_auto = bool(self.winget_id) and is_winget_available()
+        self._on_complete = on_complete
+        self._installing = False
+        self._install_proc: subprocess.Popen | None = None
+        self._install_done = threading.Event()
+        self._complete_after_id: str | None = None
+
+        self.message_lbl = ctk.CTkLabel(
+            self.card,
+            text=t("dialog.install.message", component=component_name),
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+            justify="left",
+            wraplength=600,
+        )
+        self.message_lbl.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 6))
+
+        self.purpose_lbl = ctk.CTkLabel(
+            self.card,
+            text=t("dialog.install.purpose_line", purpose=t(spec["purpose_key"])),
+            font=ctk.CTkFont(size=13),
+            text_color=THEME["text_muted"],
+            anchor="w",
+            justify="left",
+            wraplength=600,
+        )
+        self.purpose_lbl.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 14))
+
+        self.card.rowconfigure(2, weight=1)
+        btns = ctk.CTkFrame(self.card, fg_color="transparent")
+        btns.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 16))
+
+        self.cancel_btn = ctk.CTkButton(
+            btns,
+            text=t("dialog.btn.cancel"),
+            height=34,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            text_color="#FFFFFF",
+            command=lambda: self._finish("cancel"),
+        )
+        self.cancel_btn.pack(side="left")
+
+        self.auto_btn = ctk.CTkButton(
+            btns,
+            text=t("dialog.install.btn_auto"),
+            height=34,
+            fg_color=THEME["accent"],
+            hover_color=THEME["accent_hover"],
+            text_color="#FFFFFF",
+            text_color_disabled=THEME["text_muted"],
+            font=ctk.CTkFont(weight="bold"),
+            command=self._install_automatically,
+        )
+        if self.has_winget_auto:
+            self.auto_btn.pack(side="right")
+
+        self.manual_btn = ctk.CTkButton(
+            btns,
+            text=t("dialog.install.btn_manual"),
+            height=34,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            text_color="#FFFFFF",
+            command=lambda: self._finish("manual"),
+        )
+        self.manual_btn.pack(side="right", padx=(0, 8) if self.has_winget_auto else (0, 0))
+
+    def _install_automatically(self) -> None:
+        if self._installing or self._destroyed:
+            return
+        try:
+            proc = launch_winget_install(self.winget_id)
+        except OSError:
+            proc = None
+        if proc is None:
+            return
+        self._installing = True
+        self._install_proc = proc
+        self._install_done = threading.Event()
+        self.auto_btn.configure(
+            state="disabled",
+            text=t("dialog.install.btn_waiting"),
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary"],
+            text_color="#FFFFFF",
+            text_color_disabled=THEME["text_muted"],
+        )
+
+        done_ev = self._install_done
+
+        def _wait_for_install() -> None:
+            try:
+                proc.wait()
+            except Exception:
+                pass
+            finally:
+                done_ev.set()
+
+        threading.Thread(
+            target=_wait_for_install,
+            name=f"winget-wait-{self.dep_key}",
+            daemon=True,
+        ).start()
+        self._complete_after_id = self.after(20, self._poll_install_status)
+
+    def _poll_install_status(self) -> None:
+        self._complete_after_id = None
+        if self._destroyed or not self.winfo_exists():
+            return
+        if self._install_done.is_set():
+            self._on_install_complete()
+            return
+        self._complete_after_id = self.after(20, self._poll_install_status)
+
+    def _on_install_complete(self) -> None:
+        self._complete_after_id = None
+        self._installing = False
+        if self._destroyed or not self.winfo_exists():
+            return
+        cb = self._on_complete
+        self._on_complete = None
+        self._finish("auto")
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def destroy(self) -> None:
+        self._destroyed = True
+        self._installing = False
+        self._on_complete = None
+        if self._complete_after_id is not None:
+            try:
+                self.after_cancel(self._complete_after_id)
+            except Exception:
+                pass
+            self._complete_after_id = None
+        super().destroy()
+
+
+class MissingDependenciesDialog(_RevealDarkModal):
+    """Modal prompt shown when critical tools are missing during URL fetch or download."""
+
+    def __init__(self, master, missing_components: list[str]) -> None:
+        super().__init__(master, title=t("dialog.missing_deps.title"), width=540, height=225)
+        self.missing_components = list(missing_components)
+
+        self.header_lbl = ctk.CTkLabel(
+            self.card,
+            text=t("dialog.missing_deps.header"),
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=THEME["error"],
+            anchor="w",
+        )
+        self.header_lbl.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 6))
+
+        self.message_lbl = ctk.CTkLabel(
+            self.card,
+            text=t("dialog.missing_deps.message", missing=", ".join(self.missing_components)),
+            font=ctk.CTkFont(size=13),
+            text_color=THEME["text"],
+            anchor="w",
+            justify="left",
+            wraplength=490,
+        )
+        self.message_lbl.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 14))
+
+        self.card.rowconfigure(2, weight=1)
+        btns = ctk.CTkFrame(self.card, fg_color="transparent")
+        btns.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 16))
+
+        self.open_tools_btn = ctk.CTkButton(
+            btns,
+            text=t("dialog.missing_deps.btn_open_tools"),
+            height=34,
+            fg_color=THEME["accent"],
+            hover_color=THEME["accent_hover"],
+            text_color="#FFFFFF",
+            font=ctk.CTkFont(weight="bold"),
+            command=lambda: self._finish("open_tools"),
+        )
+        self.open_tools_btn.pack(side="right")
+
+        self.close_btn = ctk.CTkButton(
+            btns,
+            text=t("dialog.btn.close"),
+            height=34,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            text_color="#FFFFFF",
+            command=lambda: self._finish("close"),
+        )
+        self.close_btn.pack(side="right", padx=(0, 8))
 
 
 class ErrorDialog(DarkModal):
@@ -649,7 +904,7 @@ class ToolsAndCookiesDialog(DarkModal):
             ("yt-dlp", "yt-dlp", True),
             ("ffmpeg", "ffmpeg / ffprobe", True),
             ("aria2c", "aria2c", True),
-            ("deno", "deno", False),
+            ("deno", "deno", True),
         )
         for idx, (key, display_name, has_guide) in enumerate(tool_defs, start=1):
             ctk.CTkLabel(
@@ -681,7 +936,7 @@ class ToolsAndCookiesDialog(DarkModal):
                     fg_color=THEME["secondary"],
                     hover_color=THEME["secondary_hover"],
                     font=ctk.CTkFont(size=11),
-                    command=lambda k=key: self._open_guide(k),
+                    command=lambda k=key: self._open_install(k),
                 )
                 guide_btn.grid(row=idx, column=2, padx=(4, 12), pady=5, sticky="e")
             self._tool_widgets[key] = (pill, guide_btn)
@@ -1084,10 +1339,12 @@ class ToolsAndCookiesDialog(DarkModal):
             except Exception:
                 pass
 
-    def _open_guide(self, dep_key: str) -> None:
+    def _open_install(self, dep_key: str) -> None:
         self._suspend_outside_close = True
         try:
-            self.on_open_dep_guide(dep_key)
+            choice = InstallComponentDialog(self, dep_key).show()
+            if choice == "manual" and self.winfo_exists():
+                self.on_open_dep_guide(dep_key)
         finally:
             self._suspend_outside_close = False
         if self.winfo_exists():
@@ -1097,6 +1354,8 @@ class ToolsAndCookiesDialog(DarkModal):
                 self.focus_force()
             except Exception:
                 pass
+
+    _open_guide = _open_install
 
     def _select_cookies(self) -> None:
         self._suspend_outside_close = True

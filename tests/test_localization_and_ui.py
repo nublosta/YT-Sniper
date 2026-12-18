@@ -52,11 +52,16 @@ from yt_sniper.models import (
 )
 from yt_sniper.ui.app import MIN_WIDTH, YTSniperApp
 from yt_sniper.ui.dialogs import (
+    DEPENDENCY_SPECS,
     AuthRequiredDialog,
     ConfirmExitDialog,
     DependencyGuideDialog,
     ErrorDialog,
+    InstallComponentDialog,
+    MissingDependenciesDialog,
     ToolsAndCookiesDialog,
+    build_winget_command,
+    launch_winget_install,
 )
 from yt_sniper.ui.media_card import SingleSelectButton, _MediaDropdownBase
 from yt_sniper.ui.queue_panel import QueuePanel
@@ -3623,6 +3628,397 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertTrue(app._closing)
                 with self.assertRaises(tk.TclError):
                     app.winfo_exists()
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
+    def test_guided_component_install_flow_and_missing_deps_dialog(self) -> None:
+        import subprocess
+        import time as _t
+
+        locales_dir = get_locales_dir()
+        required_new_keys = (
+            "dialog.tools.btn_install",
+            "dialog.dep.deno.title",
+            "dialog.dep.deno.summary",
+            "dialog.dep.deno.btn",
+            "dialog.dep.deno.instructions",
+            "dialog.install.title",
+            "dialog.install.message",
+            "dialog.install.purpose_line",
+            "dialog.install.purpose.ytdlp",
+            "dialog.install.purpose.ffmpeg",
+            "dialog.install.purpose.aria2c",
+            "dialog.install.purpose.deno",
+            "dialog.install.btn_manual",
+            "dialog.install.btn_auto",
+            "dialog.install.btn_waiting",
+            "dialog.missing_deps.title",
+            "dialog.missing_deps.header",
+            "dialog.missing_deps.message",
+            "dialog.missing_deps.btn_open_tools",
+        )
+        for code, _ in SUPPORTED_LANGUAGES:
+            data = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+            for key in required_new_keys:
+                self.assertIn(key, data, f"Missing {key} in {code}.json")
+                self.assertTrue(str(data[key]).strip(), f"Empty {key} in {code}.json")
+        self.assertEqual(
+            json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))["dialog.tools.btn_install"],
+            "Install",
+        )
+        self.assertEqual(
+            json.loads((locales_dir / "uk.json").read_text(encoding="utf-8"))["dialog.tools.btn_install"],
+            "Встановити",
+        )
+        self.assertEqual(
+            json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))["dialog.install.btn_waiting"],
+            "Waiting to finish...",
+        )
+        self.assertEqual(
+            json.loads((locales_dir / "uk.json").read_text(encoding="utf-8"))["dialog.install.btn_waiting"],
+            "Очікую завершення...",
+        )
+
+        # Verify winget IDs and command construction for all 4 components
+        expected_ids = {
+            "yt-dlp": "yt-dlp.yt-dlp",
+            "ffmpeg": "Gyan.FFmpeg",
+            "aria2c": "aria2.aria2",
+            "deno": "DenoLand.Deno",
+        }
+        for key, pkg_id in expected_ids.items():
+            self.assertEqual(DEPENDENCY_SPECS[key]["winget_id"], pkg_id)
+            self.assertEqual(
+                build_winget_command(pkg_id),
+                ["cmd.exe", "/c", "winget", "install", "--id", pkg_id, "-e"],
+            )
+
+        fake_proc_sentinel = object()
+        with patch("yt_sniper.ui.dialogs.shutil.which", return_value=r"C:\Windows\System32\winget.exe"):
+            with patch("yt_sniper.ui.dialogs.subprocess.Popen", return_value=fake_proc_sentinel) as mock_popen:
+                self.assertIs(launch_winget_install("Gyan.FFmpeg"), fake_proc_sentinel)
+                mock_popen.assert_called_once_with(
+                    ["cmd.exe", "/c", "winget", "install", "--id", "Gyan.FFmpeg", "-e"],
+                    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+                )
+        with patch("yt_sniper.ui.dialogs.shutil.which", return_value=None):
+            with patch("yt_sniper.ui.dialogs.subprocess.Popen") as mock_popen:
+                self.assertIsNone(launch_winget_install("Gyan.FFmpeg"))
+                mock_popen.assert_not_called()
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.set_language("en")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+
+                # 1) ToolsAndCookiesDialog: green -> hidden button; red/yellow -> "Install" / "Встановити"
+                opened_guides: list[str] = []
+                tools_dlg = ToolsAndCookiesDialog(
+                    app,
+                    cfg,
+                    YTDLPEngine(cfg),
+                    app.ui_call,
+                    app.log,
+                    lambda: cfg.check_environment(),
+                    lambda: False,
+                    lambda k: (opened_guides.append(k), "cancel")[1],
+                )
+                self.assertEqual(set(tools_dlg._tool_widgets.keys()), {"yt-dlp", "ffmpeg", "aria2c", "deno"})
+                for _k, (_pill, btn) in tools_dlg._tool_widgets.items():
+                    self.assertIsNotNone(btn)
+                    self.assertEqual(btn.cget("text"), "Install")
+
+                env_mixed = EnvironmentStatus(
+                    yt_dlp_ok=True,
+                    ffmpeg_ok=False,
+                    ffprobe_ok=False,
+                    cookies_ok=False,
+                    cookies_path=tmp_path / "cookies.txt",
+                    base_dir=tmp_path,
+                    aria2c_ok=True,
+                    deno_ok=False,
+                )
+                tools_dlg._apply_env_status(env_mixed)
+                tools_dlg.update_idletasks()
+                self.assertEqual(tools_dlg._tool_widgets["yt-dlp"][1].winfo_manager(), "")
+                self.assertEqual(tools_dlg._tool_widgets["aria2c"][1].winfo_manager(), "")
+                self.assertEqual(tools_dlg._tool_widgets["ffmpeg"][1].winfo_manager(), "grid")
+                self.assertEqual(tools_dlg._tool_widgets["deno"][1].winfo_manager(), "grid")
+
+                # Clicking Install opens InstallComponentDialog; manual choice triggers manual guide callback
+                with patch("yt_sniper.ui.dialogs.InstallComponentDialog") as mock_inst_cls:
+                    mock_inst_cls.return_value.show.return_value = "manual"
+                    with patch.object(tools_dlg, "refresh_view"):
+                        tools_dlg._tool_widgets["deno"][1].invoke()
+                    mock_inst_cls.assert_called_once_with(tools_dlg, "deno")
+                    self.assertEqual(opened_guides, ["deno"])
+
+                with patch("yt_sniper.ui.dialogs.InstallComponentDialog") as mock_inst_cls:
+                    mock_inst_cls.return_value.show.return_value = "auto"
+                    with patch.object(tools_dlg, "refresh_view"):
+                        tools_dlg._tool_widgets["ffmpeg"][1].invoke()
+                    mock_inst_cls.assert_called_once_with(tools_dlg, "ffmpeg")
+                    self.assertEqual(opened_guides, ["deno"])
+
+                tools_dlg._finish("close")
+                app.update()
+
+                # 2) InstallComponentDialog: muted purpose line, 3 buttons with winget & 9-locale fit, 2 without winget
+                with patch("yt_sniper.ui.dialogs.shutil.which", return_value=r"C:\Windows\System32\winget.exe"):
+                    for dep_key in ("yt-dlp", "ffmpeg", "aria2c", "deno"):
+                        d_dep = InstallComponentDialog(app, dep_key)
+                        self.assertEqual(d_dep.state(), "withdrawn")
+                        self.assertAlmostEqual(float(d_dep.attributes("-alpha")), 0.0, places=2)
+                        self.assertEqual(d_dep.purpose_lbl.cget("text_color"), THEME["text_muted"])
+                        self.assertIn(DEPENDENCY_SPECS[dep_key]["display_name"], d_dep.message_lbl.cget("text"))
+                        d_dep.update_idletasks()
+                        self.assertEqual(d_dep.cancel_btn.winfo_manager(), "pack")
+                        self.assertEqual(d_dep.manual_btn.winfo_manager(), "pack")
+                        self.assertEqual(d_dep.auto_btn.winfo_manager(), "pack")
+                        d_dep._finish("cancel")
+
+                    for code, _ in SUPPORTED_LANGUAGES:
+                        app._on_language_changed(code)
+                        d_loc = InstallComponentDialog(app, "ffmpeg")
+                        d_loc.update_idletasks()
+                        total_btn_w = (
+                            d_loc.cancel_btn.winfo_reqwidth()
+                            + d_loc.manual_btn.winfo_reqwidth()
+                            + d_loc.auto_btn.winfo_reqwidth()
+                            + 16
+                        )
+                        self.assertLessEqual(
+                            total_btn_w,
+                            d_loc._modal_w - 64,
+                            f"Buttons clipped in InstallComponentDialog for {code}",
+                        )
+                        d_loc._finish("cancel")
+
+                    app._on_language_changed("en")
+                    import threading
+
+                    class _FakeWingetProc:
+                        def __init__(self, release_ev: threading.Event) -> None:
+                            self._release_ev = release_ev
+
+                        def wait(self) -> int:
+                            self._release_ev.wait(timeout=2.0)
+                            return 0
+
+                    release_ev = threading.Event()
+                    fake_proc = _FakeWingetProc(release_ev)
+                    completed_callbacks: list[bool] = []
+                    d_auto = InstallComponentDialog(
+                        app,
+                        "aria2c",
+                        on_complete=lambda: completed_callbacks.append(True),
+                    )
+                    d_auto.update_idletasks()
+                    with patch("yt_sniper.ui.dialogs.subprocess.Popen", return_value=fake_proc) as mock_popen:
+                        d_auto.auto_btn.invoke()
+                        mock_popen.assert_called_once_with(
+                            ["cmd.exe", "/c", "winget", "install", "--id", "aria2.aria2", "-e"],
+                            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+                        )
+                        # Dialog stays open in disabled muted-gray Waiting state & guards double-click
+                        self.assertTrue(bool(d_auto.winfo_exists()))
+                        self.assertTrue(d_auto._installing)
+                        self.assertEqual(d_auto.auto_btn.cget("state"), "disabled")
+                        self.assertEqual(d_auto.auto_btn.cget("text"), "Waiting to finish...")
+                        self.assertEqual(d_auto.auto_btn.cget("fg_color"), THEME["secondary"])
+                        self.assertEqual(d_auto.auto_btn.cget("hover_color"), THEME["secondary"])
+                        self.assertEqual(d_auto.auto_btn.cget("text_color_disabled"), THEME["text_muted"])
+
+                        d_auto._install_automatically()
+                        self.assertEqual(mock_popen.call_count, 1)
+
+                    release_ev.set()
+                    deadline = _t.monotonic() + 2.0
+                    while _t.monotonic() < deadline and bool(d_auto.winfo_exists()):
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertFalse(bool(d_auto.winfo_exists()))
+                    self.assertEqual(d_auto.result, "auto")
+                    self.assertEqual(completed_callbacks, [True])
+
+                    # Verify UK waiting text and early manual close safety while process runs
+                    app._on_language_changed("uk")
+                    early_ev = threading.Event()
+                    early_proc = _FakeWingetProc(early_ev)
+                    early_cb: list[bool] = []
+                    d_early = InstallComponentDialog(
+                        app,
+                        "ffmpeg",
+                        on_complete=lambda: early_cb.append(True),
+                    )
+                    d_early.update_idletasks()
+                    with patch("yt_sniper.ui.dialogs.subprocess.Popen", return_value=early_proc):
+                        d_early.auto_btn.invoke()
+                        self.assertEqual(d_early.auto_btn.cget("text"), "Очікую завершення...")
+                        d_early.cancel_btn.invoke()
+                    self.assertFalse(bool(d_early.winfo_exists()))
+                    early_ev.set()
+                    end_pump = _t.monotonic() + 0.08
+                    while _t.monotonic() < end_pump:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertEqual(early_cb, [])
+
+                    # End-to-end: ToolsAndCookiesDialog refreshes automatically once tracked winget finishes
+                    app._on_language_changed("en")
+                    tools_e2e = ToolsAndCookiesDialog(
+                        app,
+                        cfg,
+                        YTDLPEngine(cfg),
+                        app.ui_call,
+                        app.log,
+                        lambda: cfg.check_environment(),
+                        lambda: False,
+                        lambda _k: "cancel",
+                    )
+                    tools_e2e._apply_env_status(env_mixed)
+                    tools_e2e.update_idletasks()
+                    e2e_ev = threading.Event()
+                    e2e_proc = _FakeWingetProc(e2e_ev)
+                    with patch("yt_sniper.ui.dialogs.subprocess.Popen", return_value=e2e_proc):
+                        with patch.object(tools_e2e, "refresh_view") as mock_refresh:
+                            orig_wait_window = InstallComponentDialog.wait_window
+
+                            def _drive_e2e_modal(dlg_self, *_a) -> None:
+                                dlg_self.auto_btn.invoke()
+                                e2e_ev.set()
+                                deadline2 = _t.monotonic() + 2.0
+                                while _t.monotonic() < deadline2 and bool(dlg_self.winfo_exists()):
+                                    app.update()
+                                    _t.sleep(0.01)
+
+                            with patch.object(InstallComponentDialog, "wait_window", autospec=True, side_effect=_drive_e2e_modal):
+                                tools_e2e._tool_widgets["ffmpeg"][1].invoke()
+                            mock_refresh.assert_called_once_with()
+                    tools_e2e._finish("close")
+                    app.update()
+
+                with patch("yt_sniper.ui.dialogs.shutil.which", return_value=None):
+                    d_no_winget = InstallComponentDialog(app, "yt-dlp")
+                    d_no_winget.update_idletasks()
+                    self.assertEqual(d_no_winget.cancel_btn.winfo_manager(), "pack")
+                    self.assertEqual(d_no_winget.manual_btn.winfo_manager(), "pack")
+                    self.assertEqual(d_no_winget.auto_btn.winfo_manager(), "")
+                    d_no_winget.manual_btn.invoke()
+                    self.assertEqual(d_no_winget.result, "manual")
+
+                # Verify deno guide dialog builds and _is_satisfied checks deno_ok
+                deno_guide = DependencyGuideDialog(app, "deno", cfg, cfg.check_environment)
+                deno_guide.update_idletasks()
+                self.assertFalse(DependencyGuideDialog._is_satisfied("deno", env_mixed))
+                self.assertTrue(
+                    DependencyGuideDialog._is_satisfied(
+                        "deno",
+                        EnvironmentStatus(True, True, True, False, tmp_path / "cookies.txt", tmp_path, True, True),
+                    )
+                )
+                deno_guide._finish("cancel")
+
+                # 3) MissingDependenciesDialog + URL submit navigation to ToolsAndCookiesDialog
+                missing_env = EnvironmentStatus(
+                    yt_dlp_ok=False,
+                    ffmpeg_ok=False,
+                    ffprobe_ok=False,
+                    cookies_ok=False,
+                    cookies_path=tmp_path / "cookies.txt",
+                    base_dir=tmp_path,
+                    aria2c_ok=False,
+                    deno_ok=False,
+                )
+                with patch.object(cfg, "check_environment", return_value=missing_env):
+                    with patch("yt_sniper.ui.app.MissingDependenciesDialog") as mock_md_cls:
+                        mock_md_cls.return_value.show.return_value = "close"
+                        with patch.object(app, "open_tools_dialog") as mock_open_tools:
+                            app.fetch_metadata("https://youtu.be/dQw4w9WgXcQ")
+                            mock_md_cls.assert_called_once_with(app, ["yt-dlp", "ffmpeg / ffprobe"])
+                            mock_open_tools.assert_not_called()
+
+                    with patch("yt_sniper.ui.app.MissingDependenciesDialog") as mock_md_cls:
+                        mock_md_cls.return_value.show.return_value = "open_tools"
+                        with patch.object(app, "open_tools_dialog") as mock_open_tools:
+                            app.fetch_metadata("https://youtu.be/dQw4w9WgXcQ")
+                            mock_md_cls.assert_called_once_with(app, ["yt-dlp", "ffmpeg / ffprobe"])
+                            mock_open_tools.assert_called_once_with()
+
+                    with patch("yt_sniper.ui.app.MissingDependenciesDialog") as mock_md_cls:
+                        mock_md_cls.return_value.show.return_value = "open_tools"
+                        with patch.object(app, "open_tools_dialog") as mock_open_tools:
+                            self.assertFalse(app._ensure_download_deps())
+                            mock_md_cls.assert_called_once_with(app, ["yt-dlp", "ffmpeg / ffprobe"])
+                            mock_open_tools.assert_called_once_with()
+
+                # 4) Anti-flash reveal & rapid-close cleanup on InstallComponentDialog and MissingDependenciesDialog
+                def _offscreen_modal(modal) -> None:
+                    modal.geometry(f"{modal._modal_w}x{modal._modal_h}+-32000+-32000")
+
+                app._start_hidden = False
+                try:
+                    for factory in (
+                        lambda: InstallComponentDialog(app, "yt-dlp"),
+                        lambda: MissingDependenciesDialog(app, ["yt-dlp", "ffmpeg / ffprobe"]),
+                    ):
+                        dlg_rev = factory()
+                        probe = {}
+
+                        def _drive_rev(_w, d=dlg_rev, p=probe) -> None:
+                            p["state"] = d.state()
+                            p["alpha"] = float(d.attributes("-alpha"))
+                            p["timer"] = d._reveal_after_id
+                            deadline = _t.monotonic() + 0.5
+                            while _t.monotonic() < deadline and d._reveal_after_id is not None:
+                                d.update()
+                                _t.sleep(0.01)
+                            p["post_alpha"] = float(d.attributes("-alpha"))
+                            p["post_timer"] = d._reveal_after_id
+                            p["post_failsafe"] = d._failsafe_reveal_after_id
+                            d._finish("cancel")
+
+                        with patch.object(dlg_rev, "_center_over_master", side_effect=lambda d=dlg_rev: _offscreen_modal(d)):
+                            with patch.object(dlg_rev, "wait_window", side_effect=_drive_rev):
+                                dlg_rev.show()
+                        self.assertEqual(probe.get("state"), "normal")
+                        self.assertAlmostEqual(probe.get("alpha", -1.0), 0.0, places=2)
+                        self.assertIsNotNone(probe.get("timer"))
+                        self.assertAlmostEqual(probe.get("post_alpha", -1.0), 1.0, places=2)
+                        self.assertIsNone(probe.get("post_timer"))
+                        self.assertIsNone(probe.get("post_failsafe"))
+
+                        dlg_rapid = factory()
+                        rapid = {}
+
+                        def _drive_rapid(_w, d=dlg_rapid, r=rapid) -> None:
+                            r["timer"] = d._reveal_after_id
+                            r["failsafe"] = d._failsafe_reveal_after_id
+                            d._finish("cancel")
+
+                        with patch.object(dlg_rapid, "_center_over_master", side_effect=lambda d=dlg_rapid: _offscreen_modal(d)):
+                            with patch.object(dlg_rapid, "wait_window", side_effect=_drive_rapid):
+                                dlg_rapid.show()
+                        self.assertIsNotNone(rapid.get("timer"))
+                        self.assertIsNotNone(rapid.get("failsafe"))
+                        self.assertIsNone(dlg_rapid._reveal_after_id)
+                        self.assertIsNone(dlg_rapid._failsafe_reveal_after_id)
+
+                    end_pump = _t.monotonic() + 0.08
+                    while _t.monotonic() < end_pump:
+                        app.update()
+                        _t.sleep(0.01)
+                finally:
+                    app._start_hidden = True
             finally:
                 set_language(prev_lang)
                 try:

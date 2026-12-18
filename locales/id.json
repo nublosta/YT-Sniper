@@ -53,7 +53,7 @@
   "media.multiselect.clear": "Hapus",
   "media.multiselect.filter": "Cari bahasa…",
   "media.compat_mode": "Buat kompatibel dengan perangkat non-PC",
-  "media.remove_ads": "Hapus iklan tertanam",
+  "media.remove_ads": "Hapus iklan tertanam (akurasi bergantung pada komunitas SponsorBlock)",
   "media.btn.download": "Unduh",
   "media.fetching": "Mengambil metadata…",
   "media.load_error": "Gagal memuat video",

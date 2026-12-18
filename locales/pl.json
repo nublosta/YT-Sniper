@@ -53,7 +53,7 @@
   "media.multiselect.clear": "Wyczyść",
   "media.multiselect.filter": "Filtruj języki…",
   "media.compat_mode": "Zapewnij zgodność z urządzeniami innymi niż PC",
-  "media.remove_ads": "Usuń wbudowane reklamy",
+  "media.remove_ads": "Usuń wbudowane reklamy (dokładność zależy od społeczności SponsorBlock)",
   "media.btn.download": "Pobierz",
   "media.fetching": "Pobieranie metadanych…",
   "media.load_error": "Nie udało się wczytać wideo",

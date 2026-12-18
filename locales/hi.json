@@ -53,7 +53,7 @@
   "media.multiselect.clear": "साफ़",
   "media.multiselect.filter": "भाषाएं खोजें…",
   "media.compat_mode": "गैर-PC उपकरणों के साथ संगत बनाएं",
-  "media.remove_ads": "एम्बेडेड विज्ञापन हटाएं",
+  "media.remove_ads": "एम्बेडेड विज्ञापन हटाएं (सटीकता SponsorBlock समुदाय पर निर्भर करती है)",
   "media.btn.download": "डाउनलोड",
   "media.fetching": "मेटाडेटा लाया जा रहा है…",
   "media.load_error": "वीडियो लोड नहीं हो सका",

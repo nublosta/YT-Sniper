@@ -1234,7 +1234,7 @@ class YTDLPEngine:
                 cmd += ["--sub-format", "srt"]
 
         if job.remove_sponsors:
-            cmd += ["--sponsorblock-remove", "sponsor"]
+            cmd += ["--sponsorblock-remove", "sponsor,selfpromo"]
 
         cmd.append(job.url)
         return cmd

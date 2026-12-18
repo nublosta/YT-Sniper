@@ -374,20 +374,24 @@ class LocalizationAndUITests(unittest.TestCase):
                             app.queue_panel.winfo_rooty(),
                         )
 
-                # Narrow/snapped width must also keep controls separated cleanly without clipping or squeezing queue
+                # Narrow/snapped width must also keep controls separated cleanly across all 9 locales
                 saved_geom = app.geometry()
                 app.geometry(f"{MIN_WIDTH}x{app.winfo_height()}")
-                app.update()
-                self.assertGreaterEqual(add_btn.winfo_rootx(), s_picker.winfo_rootx() + s_picker.winfo_width())
-                self.assertGreaterEqual(
-                    add_btn.winfo_rootx(),
-                    switches_frame.winfo_rootx() + switches_frame.winfo_width(),
-                )
-                self.assertLessEqual(add_btn.winfo_reqwidth(), add_btn.winfo_width())
-                self.assertLessEqual(
-                    app.media_card.winfo_rooty() + app.media_card.winfo_height(),
-                    app.queue_panel.winfo_rooty(),
-                )
+                for code, _ in SUPPORTED_LANGUAGES:
+                    app._on_language_changed(code)
+                    app.update()
+                    self.assertGreaterEqual(add_btn.winfo_rootx(), s_picker.winfo_rootx() + s_picker.winfo_width())
+                    self.assertGreaterEqual(
+                        add_btn.winfo_rootx(),
+                        switches_frame.winfo_rootx() + switches_frame.winfo_width(),
+                        f"Switches overlapped add_btn at MIN_WIDTH for {code}",
+                    )
+                    self.assertLessEqual(app.media_card.winfo_reqwidth(), MIN_WIDTH)
+                    self.assertLessEqual(add_btn.winfo_reqwidth(), add_btn.winfo_width())
+                    self.assertLessEqual(
+                        app.media_card.winfo_rooty() + app.media_card.winfo_height(),
+                        app.queue_panel.winfo_rooty(),
+                    )
                 app.geometry(saved_geom)
                 app.media_card.set_queue_mode(False)
                 app._on_language_changed("en")
@@ -2484,8 +2488,17 @@ class LocalizationAndUITests(unittest.TestCase):
         locales_dir = get_locales_dir()
         en_data = json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))
         uk_data = json.loads((locales_dir / "uk.json").read_text(encoding="utf-8"))
-        self.assertEqual(en_data["media.remove_ads"], "Remove embedded ads")
-        self.assertEqual(uk_data["media.remove_ads"], "Прибрати вбудовану рекламу")
+        self.assertEqual(
+            en_data["media.remove_ads"],
+            "Remove embedded ads (accuracy depends on the SponsorBlock community)",
+        )
+        self.assertEqual(
+            uk_data["media.remove_ads"],
+            "Прибрати вбудовану рекламу (якість залежить від спільноти SponsorBlock)",
+        )
+        for code, _ in SUPPORTED_LANGUAGES:
+            loc_data = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+            self.assertIn("SponsorBlock", loc_data["media.remove_ads"], f"Missing SponsorBlock note in {code}.json")
 
         parsed = parse_progress_line("[ModifyChapters] Removing chapters from video.mkv")
         self.assertIsNotNone(parsed)
@@ -2521,15 +2534,24 @@ class LocalizationAndUITests(unittest.TestCase):
             try:
                 # Default OFF state and runtime localization switch
                 self.assertEqual(app.media_card.sponsorblock_switch.get(), 0)
-                self.assertEqual(app.media_card.sponsorblock_switch.cget("text"), "Remove embedded ads")
+                self.assertEqual(
+                    app.media_card.sponsorblock_switch.cget("text"),
+                    "Remove embedded ads (accuracy depends on the SponsorBlock community)",
+                )
                 self.assertFalse(app.media_card.get_batch_preset()["remove_sponsors"])
 
                 app._on_language_changed("uk")
                 app.update()
-                self.assertEqual(app.media_card.sponsorblock_switch.cget("text"), "Прибрати вбудовану рекламу")
+                self.assertEqual(
+                    app.media_card.sponsorblock_switch.cget("text"),
+                    "Прибрати вбудовану рекламу (якість залежить від спільноти SponsorBlock)",
+                )
                 app._on_language_changed("en")
                 app.update()
-                self.assertEqual(app.media_card.sponsorblock_switch.cget("text"), "Remove embedded ads")
+                self.assertEqual(
+                    app.media_card.sponsorblock_switch.cget("text"),
+                    "Remove embedded ads (accuracy depends on the SponsorBlock community)",
+                )
 
                 tok = app.media_card.begin_loading("https://youtu.be/sb-test")
                 app.media_card.show_metadata(tok, parse_metadata("https://youtu.be/sb-test", sample_info))
@@ -2551,7 +2573,7 @@ class LocalizationAndUITests(unittest.TestCase):
                     cmd_off = engine.build_download_command(job_off, has_separate_audio=sep_off)
                 self.assertNotIn("--sponsorblock-remove", cmd_off)
 
-                # Switch ON + MKV (compat OFF): appends --sponsorblock-remove sponsor cleanly
+                # Switch ON + MKV (compat OFF): appends --sponsorblock-remove sponsor,selfpromo cleanly
                 app.media_card.sponsorblock_switch.select()
                 self.assertTrue(app.media_card.get_batch_preset()["remove_sponsors"])
                 app.media_card._add()
@@ -2561,7 +2583,7 @@ class LocalizationAndUITests(unittest.TestCase):
                     cmd_mkv = engine.build_download_command(job_mkv, has_separate_audio=sep_mkv)
                 self.assertIn("--sponsorblock-remove", cmd_mkv)
                 idx = cmd_mkv.index("--sponsorblock-remove")
-                self.assertEqual(cmd_mkv[idx + 1], "sponsor")
+                self.assertEqual(cmd_mkv[idx + 1], "sponsor,selfpromo")
                 self.assertEqual(cmd_mkv[cmd_mkv.index("--merge-output-format") + 1], "mkv")
 
                 # Switch ON + MP4 compat mode + subtitles
@@ -2574,7 +2596,7 @@ class LocalizationAndUITests(unittest.TestCase):
                     cmd_mp4 = engine.build_download_command(job_mp4, has_separate_audio=sep_mp4)
                 self.assertIn("--sponsorblock-remove", cmd_mp4)
                 idx_mp4 = cmd_mp4.index("--sponsorblock-remove")
-                self.assertEqual(cmd_mp4[idx_mp4 + 1], "sponsor")
+                self.assertEqual(cmd_mp4[idx_mp4 + 1], "sponsor,selfpromo")
                 self.assertEqual(cmd_mp4[cmd_mp4.index("--merge-output-format") + 1], "mp4")
                 self.assertEqual(cmd_mp4[cmd_mp4.index("--sub-format") + 1], "srt")
 
@@ -2587,7 +2609,7 @@ class LocalizationAndUITests(unittest.TestCase):
                 with patch.object(cfg, "check_environment", return_value=fake_env):
                     cmd_audio = engine.build_download_command(job_audio, has_separate_audio=sep_audio)
                 self.assertIn("--sponsorblock-remove", cmd_audio)
-                self.assertEqual(cmd_audio[cmd_audio.index("--sponsorblock-remove") + 1], "sponsor")
+                self.assertEqual(cmd_audio[cmd_audio.index("--sponsorblock-remove") + 1], "sponsor,selfpromo")
 
                 # Batch enqueue propagates remove_sponsors=True
                 queued_jobs: list[DownloadJob] = []

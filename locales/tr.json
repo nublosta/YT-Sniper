@@ -53,7 +53,7 @@
   "media.multiselect.clear": "Temizle",
   "media.multiselect.filter": "Dilleri filtrele…",
   "media.compat_mode": "PC dışı cihazlarla uyumlu yap",
-  "media.remove_ads": "Gömülü reklamları kaldır",
+  "media.remove_ads": "Gömülü reklamları kaldır (doğruluk SponsorBlock topluluğuna bağlıdır)",
   "media.btn.download": "İndir",
   "media.fetching": "Meta veriler alınıyor…",
   "media.load_error": "Video yüklenemedi",

@@ -760,6 +760,12 @@ class MediaCard(ctk.CTkFrame):
             progress_color=THEME["accent"],
         )
         self.sponsorblock_switch.grid(row=1, column=0, sticky="w")
+        self._opts_frame = opts
+        for sw in (self.mkv_switch, self.sponsorblock_switch):
+            lbl = getattr(sw, "_text_label", None)
+            if lbl is not None:
+                lbl.configure(wraplength=530)
+        opts.bind("<Configure>", self._sync_switch_wraplength, add="+")
         self.add_btn = ctk.CTkButton(
             opts,
             text=t("media.btn.download"),
@@ -788,6 +794,20 @@ class MediaCard(ctk.CTkFrame):
 
     def refresh_action_state(self) -> None:
         self._update_add_state()
+
+    def _sync_switch_wraplength(self, event=None) -> None:
+        try:
+            opts_w = int(getattr(event, "width", 0) or self._opts_frame.winfo_width())
+            if opts_w <= 1:
+                return
+            scale = float(self._get_widget_scaling()) if hasattr(self, "_get_widget_scaling") else 1.0
+            wrap_px = max(220, opts_w - int(round(274 * (scale or 1.0))))
+            for sw in (self.mkv_switch, self.sponsorblock_switch):
+                lbl = getattr(sw, "_text_label", None)
+                if lbl is not None:
+                    lbl.configure(wraplength=wrap_px)
+        except Exception:
+            pass
 
     def _on_options_changed(self) -> None:
         self._update_add_state()

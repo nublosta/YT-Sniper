@@ -53,7 +53,7 @@
   "media.multiselect.clear": "Leeren",
   "media.multiselect.filter": "Sprachen filtern…",
   "media.compat_mode": "Mit Nicht-PC-Geräten kompatibel machen",
-  "media.remove_ads": "Eingebettete Werbung entfernen",
+  "media.remove_ads": "Eingebettete Werbung entfernen (Genauigkeit hängt von der SponsorBlock-Community ab)",
   "media.btn.download": "Herunterladen",
   "media.fetching": "Rufe Metadaten ab…",
   "media.load_error": "Video konnte nicht geladen werden",

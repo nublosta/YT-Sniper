@@ -53,7 +53,7 @@
   "media.multiselect.clear": "Clear",
   "media.multiselect.filter": "Filter languages…",
   "media.compat_mode": "Make compatible with non-PC devices",
-  "media.remove_ads": "Remove embedded ads",
+  "media.remove_ads": "Remove embedded ads (accuracy depends on the SponsorBlock community)",
   "media.btn.download": "Download",
   "media.fetching": "Fetching metadata…",
   "media.load_error": "Could not load video",

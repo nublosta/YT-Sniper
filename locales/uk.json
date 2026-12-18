@@ -53,7 +53,7 @@
   "media.multiselect.clear": "Очистити",
   "media.multiselect.filter": "Фільтр мов…",
   "media.compat_mode": "Зробити сумісним із не-ПК пристроями",
-  "media.remove_ads": "Прибрати вбудовану рекламу",
+  "media.remove_ads": "Прибрати вбудовану рекламу (якість залежить від спільноти SponsorBlock)",
   "media.btn.download": "Завантажити",
   "media.fetching": "Отримання метаданих…",
   "media.load_error": "Не вдалося завантажити відео",

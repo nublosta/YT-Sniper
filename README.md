@@ -2,6 +2,21 @@
 
 A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`ffmpeg`](https://ffmpeg.org/) (with optional [`aria2c`](https://aria2.github.io/) acceleration), built with Python and `CustomTkinter`.
 
+![YT-Sniper main window](docs/screenshots/main-window.png)
+
+*Preview rendered with demo metadata.*
+
+<details>
+<summary>More screenshots</summary>
+
+### Multi-Track Audio Selector
+![Audio tracks dropdown with search, Original marker, and AI badges](docs/screenshots/audio-dropdown.png)
+
+### Tools & Cookies
+![Tools and Cookies dialog](docs/screenshots/tools-dialog.png)
+
+</details>
+
 ## Overview & Features
 
 - **Dark Modern UI**: Built with `CustomTkinter`, featuring embedded custom dark rounded dropdown menus, a PyInstaller splash screen (`assets/splash.png`), and a Windows single-instance guard.
@@ -33,7 +48,7 @@ A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-d
 - **Human-Readable Error Diagnostics**: Translates raw `yt-dlp`, `ffmpeg`, and `aria2c` errors (missing/expired cookies, HTTP 403 / PO-token blocks, SABR format restrictions, unavailable formats/tracks, geo-locks, live streams, network timeouts) into clear plain-English modal dialogs with a **Copy Raw Log** button. Modal and error dialogs are clamped to the visible screen work area (staying clear of the taskbar) and cleanly release focus (`grab_release()`) on `Escape` or window close to prevent off-screen soft-locks.
 - **Guided Component Installation Flow**:
   - Attempting to fetch or download while critical tools (`yt-dlp`, `ffmpeg / ffprobe`) are missing opens a dark **Missing Required Components** dialog (`MissingDependenciesDialog`) with a direct **Go to Tools & Cookies** button.
-  - Inside **Tools & Cookies** (`ToolsAndCookiesDialog`), ready components hide their action button while missing or optional components (`yt-dlp`, `ffmpeg / ffprobe`, `aria2c`, `deno`) show an **Install** button.
+  - Inside **Tools & Cookies** (`ToolsAndCookiesDialog`), ready components (`yt-dlp`, `ffmpeg / ffprobe`, `aria2c`, `deno`) that support auto-updating (local installs or `PATH` installs managed by `winget`, `choco`, `pipx`, or `pip`) display an **Auto-update** toggle (**`✓ Auto-update`** when enabled, **`Auto-update`** when disabled), while unmanaged `PATH` binaries hide the toggle for manual updates. Missing required and missing optional components display an **Install** button. Each row also includes a `?` hover tooltip explaining the tool's purpose, and a dynamic summary subtitle updates immediately as toggles change.
   - Clicking **Install** opens `InstallComponentDialog` with **Cancel**, **Manual instructions** (official GitHub release links, expected filenames/archives, **Open YT-Sniper Folder**, and **Reload & Check Again**), and **Install automatically** (when `winget` is available on the system) — launching `cmd.exe /c winget install --id <ID> -e` in a tracked console window (`Waiting to finish...`) and automatically refreshing tool statuses when installation exits.
 - **Optional `aria2c` Acceleration**: Automatically detects `aria2c.exe` (local folder or `PATH`) to split direct HTTPS streams across 8/16 parallel connections.
 - **Isolated `%TEMP%` Staging, Queue Controls & Disk-Space Checks**: Stages intermediate files in `%TEMP%\YT-Sniper\<job_id>` and places finished outputs into your chosen folder (`%USERPROFILE%\Downloads` by default, customizable via **Change Folder**), verifying free disk space before queueing. Includes soft **Pause / Resume** (preserving `.part` files and holding queued jobs while paused), **Download Now** (preempting an active download without deleting `.part` files and resuming it afterward), **Cancel**, **Cancel All**, **Retry (`↻`)** on cancelled/failed jobs, a unified **Clear ▾** menu (**All**, **Clear Finished**, **Clear Cancelled & Failed**, **Clear Pending**, **Clear Log**), duplicate-config button guarding on the media card, and a confirmation prompt when closing the app while downloads are active or queued.
@@ -99,7 +114,7 @@ Place `YT-Sniper.exe` alongside `yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe` (and o
 
 ## Usage
 
-1. Check the top status pill to confirm tools show **Ready** (hover for tool breakdown, or click **Tools & Cookies** to inspect `yt-dlp`, `ffmpeg`, `aria2c`, `deno`, install missing tools, update `yt-dlp`, or configure `cookies.txt`).
+1. Check the top status pill to confirm tools show **Ready** (hover for tool breakdown, or click **Tools & Cookies** to inspect `yt-dlp`, `ffmpeg`, `aria2c`, `deno`, install missing tools, toggle per-tool **Auto-update**, update `yt-dlp`, or configure `cookies.txt`).
 2. Paste a YouTube video, live stream, premiere, playlist (`/playlist?list=...`), or show (`/show/VL...`) URL and click **Paste & Fetch** (or enable **Auto-detect URL from Clipboard**). For playlists and shows, choose **One by one** (or **One for all** for `/show/` series) and pick the episodes to download.
 3. Choose **Video Quality**, **Audio Tracks** (multi-select), **Subtitles** (multi-select), and optional toggles: **Make compatible with non-PC devices**, **Localize title**, and **Remove embedded ads**.
 4. Click **Download** (or **Add to Queue** when busy, **Next** in one-by-one playlist mode, or **Download when finished** for active live streams and upcoming premieres) to queue the job. Finished files are saved to your configured destination folder (`Downloads` by default, changeable via **Change Folder**).
@@ -119,11 +134,15 @@ If you also want seamless fallback for **members-only**, **private**, or **age-r
 
 > **Security note:** Never commit or share your `cookies.txt` file—it grants access to your session. `.gitignore` excludes `*cookies*` and `*.txt` (except `requirements.txt` and `example.cookies.txt`).
 
-## Keeping `yt-dlp` Updated
+## Keeping Tools & `yt-dlp` Updated
 
-YouTube frequently updates its player scripts, so keeping `yt-dlp` up to date prevents extraction errors:
+YouTube frequently updates its player scripts, so keeping `yt-dlp` and supporting tools up to date prevents extraction and merging issues:
 
-- **In-app:** Open **Tools & Cookies** in the top bar and click **Update yt-dlp** (runs `yt-dlp -U` in the background; works with portable binaries or self-updating installs).
+- **Automatic background updates (`Tools & Cookies`):** Per-tool **Auto-update** toggles run silently in a background thread on startup without modal popups (shown only for tools YT-Sniper can update automatically):
+  - **Defaults & check intervals:** `yt-dlp` is enabled by default and checked on every launch; `ffmpeg / ffprobe` is enabled by default and checked every 10 days; `aria2c` and `deno` are disabled by default and checked every 30 days when enabled.
+  - **Update methods:** `local` installs run `yt-dlp -U` for `yt-dlp` and download/replace official GitHub Release binaries for `ffmpeg / ffprobe`, `aria2c`, and `deno`. `PATH` installs managed by `winget`, `choco`, `pipx`, or `pip` run their respective silent upgrade commands; unmanaged `PATH` binaries hide the toggle for manual updates.
+  - **Logging & error counter:** Benign `winget` "no available upgrade", "up to date", and "not installed via winget" responses are logged cleanly and do **not** increment the Log button's critical error counter, while real update failures or environment-probe errors are logged and increment the counter without blocking startup.
+- **In-app (`Update yt-dlp`):** Open **Tools & Cookies** in the top bar and click **Update yt-dlp** (runs `yt-dlp -U` in the background; works with portable binaries or self-updating installs).
 - **Via `winget`:**
   ```powershell
   winget upgrade yt-dlp.yt-dlp

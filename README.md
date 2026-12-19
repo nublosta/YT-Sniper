@@ -22,17 +22,22 @@ A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-d
 - **Anonymous-First Downloading (16 Threads) with Automatic Cookie Fallback (8 Threads)**:
   - Uses the `tv,visionos` extractor strategy (with `deno` JS runtime when available) for complete format, audio, and subtitle tracks.
   - Downloads public videos anonymously first at up to **16 threads**, preferring direct HTTPS streams (`-S proto:https`) for full-speed `aria2c` acceleration.
-  - If a video is age-restricted, members-only, private, or requires bot verification:
-    - When `cookies.txt` is loaded (`Cookies: Auto-Fallback`), cleans partial temp files and automatically retries at **8 threads**.
+  - On anonymous `aria2c` HTTP `403` / exit `22` errors during resumed or restarted transfers, lowers `aria2c` resume connections from `16` to `4` and retries anonymously with `yt-dlp`'s native downloader first (preserving `.part` files, removing stale `.aria2` sidecars, and retrying fresh on HTTP `416` range errors) before falling back to `cookies.txt`.
+  - If a video is age-restricted, members-only, private, or requires bot verification (or anonymous retries still fail with HTTP `403`):
+    - When `cookies.txt` is loaded (`Cookies: Auto-Fallback`), cleans partial temp files and automatically retries at **8 threads** with strict quality/audio constraints — reporting an explicit error if YouTube's SABR experiment blocks the requested formats instead of silently downgrading to 360p (format `18`).
     - When `cookies.txt` is not configured, prompts you directly with a dark **Select cookies.txt** dialog.
-- **Human-Readable Error Diagnostics**: Translates raw `yt-dlp`, `ffmpeg`, and `aria2c` errors (missing/expired cookies, HTTP 403 / PO-token blocks, unavailable formats/tracks, geo-locks, live streams, network timeouts) into clear plain-English modal dialogs with a **Copy Raw Log** button.
+- **Live Streams & Premieres**: Supports active live streams and upcoming premieres (`/live/...` and `/watch?v=...` with `is_live` / `is_upcoming`). Changes the primary button to **Download when finished**, polls `live_status` in the background without blocking other queued jobs until the broadcast finishes (`post_live` / `was_live`), automatically starts downloading with your selected settings, and strips the trailing `YYYY-MM-DD HH:MM` timestamp that `yt-dlp` appends to active stream and premiere titles.
+- **Playlist & YouTube Show Support**: Recognizes both standard `/playlist?list=...` and `/show/VL...` URLs via fast `--flat-playlist` discovery, then opens a mode selector (`PlaylistModeDialog`) and scrollable checklist (`PlaylistSelectDialog` with **Select All** / **Deselect All**):
+  - **One by one** (all playlists and shows): steps through selected videos individually inside the media card (`1 / N`) with background prefetching, queueing each via **Next**, skipping only the current item with `🗑`, or cancelling the remaining flow with `×`.
+  - **One for all** (batch mode for `/show/` series): keeps the loading card visible while probing the first selected episode for real audio tracks and subtitles, then enqueues all selected episodes with shared settings (including batch title localization and safe default-audio fallback).
+- **Human-Readable Error Diagnostics**: Translates raw `yt-dlp`, `ffmpeg`, and `aria2c` errors (missing/expired cookies, HTTP 403 / PO-token blocks, SABR format restrictions, unavailable formats/tracks, geo-locks, live streams, network timeouts) into clear plain-English modal dialogs with a **Copy Raw Log** button. Modal and error dialogs are clamped to the visible screen work area (staying clear of the taskbar) and cleanly release focus (`grab_release()`) on `Escape` or window close to prevent off-screen soft-locks.
 - **Guided Component Installation Flow**:
   - Attempting to fetch or download while critical tools (`yt-dlp`, `ffmpeg / ffprobe`) are missing opens a dark **Missing Required Components** dialog (`MissingDependenciesDialog`) with a direct **Go to Tools & Cookies** button.
   - Inside **Tools & Cookies** (`ToolsAndCookiesDialog`), ready components hide their action button while missing or optional components (`yt-dlp`, `ffmpeg / ffprobe`, `aria2c`, `deno`) show an **Install** button.
   - Clicking **Install** opens `InstallComponentDialog` with **Cancel**, **Manual instructions** (official GitHub release links, expected filenames/archives, **Open YT-Sniper Folder**, and **Reload & Check Again**), and **Install automatically** (when `winget` is available on the system) — launching `cmd.exe /c winget install --id <ID> -e` in a tracked console window (`Waiting to finish...`) and automatically refreshing tool statuses when installation exits.
 - **Optional `aria2c` Acceleration**: Automatically detects `aria2c.exe` (local folder or `PATH`) to split direct HTTPS streams across 8/16 parallel connections.
-- **Isolated `%TEMP%` Staging, Queue Controls & Disk-Space Checks**: Stages intermediate files in `%TEMP%\YT-Sniper\<job_id>` and places finished outputs into your chosen folder (`%USERPROFILE%\Downloads` by default, customizable via **Change Folder**), verifying free disk space before queueing. Includes **Cancel**, **Cancel All**, **Retry (`↻`)** on cancelled/failed jobs, a unified **Clear ▾** menu (**All**, **Clear Finished**, **Clear Cancelled & Failed**, **Clear Pending**, **Clear Log**), duplicate-config button guarding on the media card, and a confirmation prompt when closing the app while downloads are active or queued.
-- **Standalone Log Window**: Open a dedicated resizable **Log** window from the top header bar (reusing an open window without duplicates), streaming live buffered output with `Ctrl+C` / `Ctrl+A`, right-click copy options, and **Clear Logs**.
+- **Isolated `%TEMP%` Staging, Queue Controls & Disk-Space Checks**: Stages intermediate files in `%TEMP%\YT-Sniper\<job_id>` and places finished outputs into your chosen folder (`%USERPROFILE%\Downloads` by default, customizable via **Change Folder**), verifying free disk space before queueing. Includes soft **Pause / Resume** (preserving `.part` files and holding queued jobs while paused), **Download Now** (preempting an active download without deleting `.part` files and resuming it afterward), **Cancel**, **Cancel All**, **Retry (`↻`)** on cancelled/failed jobs, a unified **Clear ▾** menu (**All**, **Clear Finished**, **Clear Cancelled & Failed**, **Clear Pending**, **Clear Log**), duplicate-config button guarding on the media card, and a confirmation prompt when closing the app while downloads are active or queued.
+- **Standalone Log Window**: Open a dedicated resizable **Log** window from the top header bar (reusing an open window without duplicates), streaming live buffered output with `Ctrl+C` / `Ctrl+A`, right-click copy options, and **Clear Logs**. When unrecovered critical errors occur, the header button replaces `"Log"` with a red error counter (`Errors: N` / localized) matching the error border color (with a matching badge in the Log window header); recoverable fallback errors and benign `winget` no-update responses do not increment it, and clearing the log resets it to `0`.
 - **Multi-Language Runtime UI Localization (9 Languages)**: Switch live without restarting via the top header dropdown (`English`, `Українська`, `Español`, `Português (BR)`, `हिन्दी`, `Bahasa Indonesia`, `Türkçe`, `Polski`, `Deutsch`). Auto-detects your OS language on first launch and saves preferences cleanly across launches.
 
 ## Prerequisites
@@ -61,7 +66,7 @@ You can install the CLI tools automatically from **Tools & Cookies → Install**
 
 1. Clone the repository and enter the project directory:
    ```powershell
-   git clone https://github.com/<your-username>/YT-Sniper.git
+   git clone https://github.com/nublosta/YT-Sniper.git
    cd YT-Sniper
    ```
 2. Create a local virtual environment and install Python dependencies:
@@ -76,7 +81,7 @@ You can install the CLI tools automatically from **Tools & Cookies → Install**
 
 ### Running Tests
 
-Run the unit and UI test suite with:
+Run the unit and UI test suite (41 unit tests) with:
 
 ```powershell
 .venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -95,10 +100,11 @@ Place `YT-Sniper.exe` alongside `yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe` (and o
 ## Usage
 
 1. Check the top status pill to confirm tools show **Ready** (hover for tool breakdown, or click **Tools & Cookies** to inspect `yt-dlp`, `ffmpeg`, `aria2c`, `deno`, install missing tools, update `yt-dlp`, or configure `cookies.txt`).
-2. Paste a YouTube URL and click **Paste & Fetch** (or enable **Auto-detect URL from Clipboard**).
+2. Paste a YouTube video, live stream, premiere, playlist (`/playlist?list=...`), or show (`/show/VL...`) URL and click **Paste & Fetch** (or enable **Auto-detect URL from Clipboard**). For playlists and shows, choose **One by one** (or **One for all** for `/show/` series) and pick the episodes to download.
 3. Choose **Video Quality**, **Audio Tracks** (multi-select), **Subtitles** (multi-select), and optional toggles: **Make compatible with non-PC devices**, **Localize title**, and **Remove embedded ads**.
-4. Click **Download** (or **Add to Queue** when busy) to queue the job. Finished files are saved to your configured destination folder (`Downloads` by default, changeable via **Change Folder**); use **Open Folder**, **Cancel All**, or **Clear ▾** to manage the queue, and click **Log** in the top bar to inspect live logs.
-5. Click **Cancel** at any time to terminate child processes and delete the job's temporary staging files immediately.
+4. Click **Download** (or **Add to Queue** when busy, **Next** in one-by-one playlist mode, or **Download when finished** for active live streams and upcoming premieres) to queue the job. Finished files are saved to your configured destination folder (`Downloads` by default, changeable via **Change Folder**).
+5. Manage queued and active jobs with **Pause / Resume** (preserving `.part` files), **Download Now** (preempting the active job cleanly), **Open Folder**, **Cancel All**, or **Clear ▾**, and click **Log** (or its red **Errors: N** counter) in the top bar to inspect live logs.
+6. Click **Cancel** at any time to terminate child processes and delete the job's temporary staging files immediately.
 
 ## Optional Cookies Configuration
 

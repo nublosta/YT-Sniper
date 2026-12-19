@@ -22,7 +22,7 @@ _YT_ID_TOKEN_RE = re.compile(r"^[\w-]{4,}$")
 
 URL_REGEX = re.compile(
     r"(?<!\w)(?:https?://)?(?:www\.|m\.|music\.|gaming\.)?"
-    r"(?:youtube(?:-nocookie)?\.com/(?:watch\?[^\s,]*(?:v|list)=[\w-]+|playlist\?[^\s,]*list=[\w-]+|(?:shorts|live|embed|v|clip)/[\w-]+)"
+    r"(?:youtube(?:-nocookie)?\.com/(?:watch\?[^\s,]*(?:v|list)=[\w-]+|playlist\?[^\s,]*list=[\w-]+|show/[\w-]+|(?:shorts|live|embed|v|clip)/[\w-]+)"
     r"|youtu\.be/[\w-]+)[^\s,]*",
     re.IGNORECASE,
 )
@@ -111,11 +111,96 @@ def normalize_youtube_url(text: str | None) -> str | None:
         if any(v.strip() for v in params.get("list", [])):
             return candidate
         return None
+    if head == "show":
+        if len(segments) >= 2 and _YT_ID_TOKEN_RE.match(segments[1]):
+            return candidate
+        return None
     if head in ("shorts", "live", "embed", "v", "clip"):
         if len(segments) >= 2 and _YT_ID_TOKEN_RE.match(segments[1]):
             return candidate
         return None
     return None
+
+
+def extract_playlist_id(text: str | None) -> str | None:
+    """Return the playlist ID from a YouTube playlist or show URL, or None otherwise."""
+    raw = str(text or "").strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return None
+    if "://" in raw:
+        candidate = raw
+    else:
+        if _SCHEME_PREFIX_RE.match(raw):
+            return None
+        candidate = f"https://{raw}"
+    try:
+        parsed = urlsplit(candidate)
+        _ = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https"):
+        return None
+    host = (parsed.hostname or "").lower()
+    if host not in YOUTUBE_HOSTS:
+        return None
+    segments = [seg for seg in (parsed.path or "").split("/") if seg]
+    if not segments:
+        return None
+    head = segments[0].lower()
+    params = parse_qs(parsed.query or "", keep_blank_values=False)
+    if head == "playlist":
+        return next((v.strip() for v in params.get("list", []) if v.strip()), None)
+    if head == "show":
+        if len(segments) >= 2 and _YT_ID_TOKEN_RE.match(segments[1]):
+            tok = segments[1]
+            if len(tok) > 2 and tok[:2].upper() == "VL":
+                return tok[2:]
+            return tok
+        return None
+    if head == "watch":
+        if not any(v.strip() for v in params.get("v", [])):
+            return next((v.strip() for v in params.get("list", []) if v.strip()), None)
+    return None
+
+
+def is_show_url(text: str | None) -> bool:
+    """Return True if text is a YouTube /show/... series URL."""
+    raw = str(text or "").strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return False
+    if "://" in raw:
+        candidate = raw
+    else:
+        if _SCHEME_PREFIX_RE.match(raw):
+            return False
+        candidate = f"https://{raw}"
+    try:
+        parsed = urlsplit(candidate)
+        _ = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower()
+    if host not in YOUTUBE_HOSTS:
+        return False
+    segments = [seg for seg in (parsed.path or "").split("/") if seg]
+    return len(segments) >= 2 and segments[0].lower() == "show" and bool(_YT_ID_TOKEN_RE.match(segments[1]))
+
+
+def to_ytdlp_playlist_url(text: str) -> str:
+    """Convert /show/VL... URLs to canonical /playlist?list=... for yt-dlp while keeping others intact."""
+    raw = str(text or "").strip()
+    if is_show_url(raw):
+        pid = extract_playlist_id(raw)
+        if pid:
+            return f"https://www.youtube.com/playlist?list={pid}"
+    return normalize_youtube_url(raw) or raw
+
+
+def is_playlist_url(text: str | None) -> bool:
+    """Return True if text is a YouTube playlist or show URL."""
+    return extract_playlist_id(text) is not None
 
 
 def is_valid_youtube_url(text: str | None) -> bool:

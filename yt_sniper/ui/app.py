@@ -16,6 +16,7 @@ from ..engine import (
     EngineError,
     UserCancelledError,
     YTDLPEngine,
+    build_playlist_batch_video_options,
     check_disk_space,
     estimate_job_size_bytes,
     purge_stale_temp_dirs,
@@ -27,8 +28,10 @@ from ..models import (
     EnvironmentStatus,
     ErrorCategory,
     JobStatus,
+    PlaylistEntry,
     TranslatedError,
     VideoFormatOption,
+    VideoMetadata,
 )
 from ..queue_manager import DownloadQueueManager
 from ..title_localizer import get_tier2_cooldown_state, is_title_in_locale
@@ -40,6 +43,8 @@ from .dialogs import (
     DependencyGuideDialog,
     ErrorDialog,
     MissingDependenciesDialog,
+    PlaylistModeDialog,
+    PlaylistSelectDialog,
     ToolsAndCookiesDialog,
 )
 from .media_card import MediaCard
@@ -101,6 +106,15 @@ class YTSniperApp(ctk.CTk):
 
         self.engine = YTDLPEngine(self.config_)
         self._fetch_gen = 0
+        self._playlist_wizard_active: bool = False
+        self._playlist_wizard_entries: list[PlaylistEntry] = []
+        self._playlist_wizard_index: int = 0
+        self._playlist_prefetch_gen: int = 0
+        self._show_probe_gen: int = 0
+        self._playlist_prefetch_lock = threading.Lock()
+        self._playlist_prefetch_cache: dict[
+            str, tuple[VideoMetadata, tuple[str | None, str | None] | None, bool]
+        ] = {}
         self._pending_prompts: list[threading.Event] = []
         self._prompt_lock = threading.Lock()
         self._reported_failed_jobs: set[str] = set()
@@ -130,6 +144,9 @@ class YTSniperApp(ctk.CTk):
             on_reset=self.url_bar.clear,
             on_cancel_fetch=self.cancel_fetch,
             is_duplicate_job=self._is_duplicate_active_or_queued,
+            on_add_playlist_batch=self.add_playlist_batch_jobs,
+            on_skip_playlist_item=self.skip_playlist_wizard_current,
+            on_exit_playlist=self.exit_playlist_wizard,
         )
         self.media_card.grid(row=2, column=0, sticky="ew", padx=14, pady=6)
         self.bind("<Escape>", self._on_escape_key, add="+")
@@ -696,7 +713,11 @@ class YTSniperApp(ctk.CTk):
             return
         if not self._ensure_critical_deps_or_prompt():
             return
+        if self._playlist_wizard_active:
+            self.exit_playlist_wizard(cancelled=False, reset_card=False)
+        self._start_metadata_fetch(url)
 
+    def _start_metadata_fetch(self, url: str, *, allow_playlist_flow: bool = True) -> None:
         self._fetch_gen += 1
         gen = self._fetch_gen
         self._is_fetching = True
@@ -723,17 +744,18 @@ class YTSniperApp(ctk.CTk):
                 )
                 if _is_stale():
                     return
-                orig_title = meta.original_title or meta.title
-                if not is_title_in_locale(orig_title, target_lang):
-                    if localize_on:
-                        tier1_checked = True
-                        if meta.title != orig_title or meta.thumbnail_url != meta.original_thumbnail_url:
-                            tier1_probe_result = (meta.title, meta.thumbnail_url)
-                    elif get_tier2_cooldown_state()[0]:
-                        tier1_probe_result = self.engine.check_tier1_localization(
-                            meta, target_lang=target_lang
-                        )
-                        tier1_checked = True
+                if not meta.is_playlist:
+                    orig_title = meta.original_title or meta.title
+                    if not is_title_in_locale(orig_title, target_lang):
+                        if localize_on:
+                            tier1_checked = True
+                            if meta.title != orig_title or meta.thumbnail_url != meta.original_thumbnail_url:
+                                tier1_probe_result = (meta.title, meta.thumbnail_url)
+                        elif get_tier2_cooldown_state()[0]:
+                            tier1_probe_result = self.engine.check_tier1_localization(
+                                meta, target_lang=target_lang
+                            )
+                            tier1_checked = True
                 if _is_stale():
                     return
             except UserCancelledError:
@@ -780,6 +802,10 @@ class YTSniperApp(ctk.CTk):
             def show_ok() -> None:
                 if _is_stale():
                     return
+                if allow_playlist_flow and meta.is_playlist:
+                    self._finish_fetch(token, gen)
+                    self._handle_playlist_loaded(meta)
+                    return
                 self.media_card.show_metadata(
                     token,
                     meta,
@@ -788,10 +814,303 @@ class YTSniperApp(ctk.CTk):
                 )
                 self._finish_fetch(token, gen)
                 self.log(t("log.loaded", title=meta.title))
+                if self._playlist_wizard_active:
+                    self._schedule_next_playlist_prefetch()
 
             self.ui_call(show_ok)
 
         threading.Thread(target=work, daemon=True).start()
+
+    # ---------------------------------------------------------------- playlists
+    def _prompt_playlist_mode(self, meta: VideoMetadata) -> str:
+        return PlaylistModeDialog(self, meta).show()
+
+    def _prompt_playlist_selection(self, meta: VideoMetadata, mode: str) -> list[PlaylistEntry] | None:
+        dlg = PlaylistSelectDialog(self, meta, mode=mode)
+        if dlg.show() != "ok":
+            return None
+        return list(dlg.selected_entries)
+
+    def _handle_playlist_loaded(self, meta: VideoMetadata) -> None:
+        count = meta.entry_count or len(meta.entries)
+        self.log(t("log.playlist_loaded", title=meta.title, count=count))
+        if not meta.entries:
+            self.media_card.reset_preview(clear_url=False)
+            return
+        mode = self._prompt_playlist_mode(meta)
+        if mode not in ("batch", "individual"):
+            self.media_card.reset_preview(clear_url=False)
+            self.log(t("log.playlist_cancelled"))
+            return
+        selected = self._prompt_playlist_selection(meta, mode)
+        if not selected:
+            self.media_card.reset_preview(clear_url=False)
+            self.log(t("log.playlist_cancelled"))
+            return
+        if mode == "batch" and not (meta.is_show or meta.playlist_kind == "show"):
+            mode = "individual"
+        if mode == "batch":
+            total_dur = sum(e.duration_seconds for e in selected if e.duration_seconds) or None
+            batch_meta = VideoMetadata(
+                url=meta.url,
+                title=meta.title,
+                channel=meta.channel,
+                duration_seconds=total_dur,
+                duration_text="",
+                thumbnail_url=meta.thumbnail_url,
+                video_options=build_playlist_batch_video_options(),
+                audio_options=[AudioTrackOption(t("media.audio_auto"), "", "", "bestaudio", "bestaudio[ext=m4a]")],
+                has_separate_audio=True,
+                subtitles=[],
+                is_playlist=True,
+                is_show=True,
+                playlist_kind="show",
+                entry_count=len(selected),
+                entries=list(selected),
+            )
+            self.media_card.set_playlist_wizard_state(None, None)
+            tok = self.media_card._token + 1
+            self.media_card._token = tok
+            self.media_card.show_metadata(tok, batch_meta)
+            self._probe_show_batch_tracks(selected[0], tok)
+            return
+        self._start_playlist_individual_wizard(selected)
+
+    def _probe_show_batch_tracks(self, first_entry: PlaylistEntry, token: int) -> None:
+        """Asynchronously probe the first selected /show/ episode for real audio & subtitle tracks."""
+        self._show_probe_gen += 1
+        probe_gen = self._show_probe_gen
+
+        def _is_stale() -> bool:
+            return self._closing or probe_gen != self._show_probe_gen or token != self.media_card._token
+
+        def _work() -> None:
+            try:
+                first_meta = self.engine.fetch_metadata(
+                    first_entry.url,
+                    localize_title=False,
+                    is_cancelled=_is_stale,
+                    track_active=False,
+                )
+            except Exception:
+                return
+            if _is_stale():
+                return
+            default_audio = AudioTrackOption(t("media.audio_auto"), "", "", "bestaudio", "bestaudio[ext=m4a]")
+            probed_audios: list[AudioTrackOption] = [default_audio]
+            seen_langs: set[str] = set()
+            for a in first_meta.audio_options:
+                lang = (a.language or "").strip()
+                if not lang or a.best_format_id == "bestaudio":
+                    continue
+                if lang.lower() in seen_langs:
+                    continue
+                seen_langs.add(lang.lower())
+                probed_audios.append(
+                    AudioTrackOption(
+                        label=a.label,
+                        language=lang,
+                        role=a.role,
+                        best_format_id=f"ba[language^={lang}]",
+                        m4a_format_id=f"ba[language^={lang}][ext=m4a]",
+                        bitrate_kbps=a.bitrate_kbps,
+                        note_label=a.note_label,
+                        is_auto_dub=a.is_auto_dub,
+                    )
+                )
+            probed_subs = list(first_meta.subtitles)
+
+            def _apply() -> None:
+                if _is_stale():
+                    return
+                self.media_card.update_playlist_batch_tracks(token, probed_audios, probed_subs)
+
+            self.ui_call(_apply)
+
+        threading.Thread(target=_work, name="show-batch-probe", daemon=True).start()
+
+    def add_playlist_batch_jobs(self, entries: list[PlaylistEntry], preset: dict) -> None:
+        """Enqueue all selected playlist entries with shared MediaCard batch settings."""
+        if self._is_fetching or self.media_card.is_fetching or not entries:
+            return
+        if not self._ensure_download_deps():
+            return
+        is_audio_only = bool(preset.get("is_audio_only", False))
+        height = preset.get("height")
+        q_label = str(preset.get("quality_label") or t("media.quality_best"))
+        if is_audio_only:
+            v_opt = VideoFormatOption(t("media.audio_only"), None, None, None, None, is_audio_only=True)
+        else:
+            sel = f"bv*[height<={height}]" if height else "bv*"
+            v_opt = VideoFormatOption(q_label, height, None, sel, sel)
+        audio_langs = list(preset.get("audio_langs") or [])
+        default_opt = AudioTrackOption(t("media.audio_auto"), "", "", "bestaudio", "bestaudio[ext=m4a]")
+        if audio_langs:
+            lang_opts = [
+                AudioTrackOption(
+                    lang.upper(),
+                    lang,
+                    "",
+                    f"ba[language^={lang}]",
+                    f"ba[language^={lang}][ext=m4a]",
+                )
+                for lang in audio_langs
+            ]
+            a_opts = ([default_opt] + lang_opts) if preset.get("include_default_audio") else lang_opts
+        else:
+            a_opts = [default_opt]
+        subs = [] if is_audio_only else list(preset.get("subtitles") or [])
+        keep_mkv = bool(preset.get("keep_mkv", False))
+        remove_sponsors = bool(preset.get("remove_sponsors", False))
+        localize_title = bool(preset.get("localize_title", False))
+
+        jobs = [
+            DownloadJob(
+                job_id=uuid.uuid4().hex[:8],
+                url=entry.url,
+                title=entry.title,
+                video_option=v_opt,
+                selected_audios=list(a_opts),
+                selected_subtitles=list(subs),
+                keep_mkv=keep_mkv,
+                has_separate_audio=True,
+                remove_sponsors=remove_sponsors,
+                localize_title=localize_title,
+            )
+            for entry in entries
+        ]
+        total_est = sum(estimate_job_size_bytes(j) for j in jobs)
+        ok, disk_err = check_disk_space(self.config_.downloads_dir, total_est)
+        if not ok and disk_err is not None:
+            self.log(f"✖ {disk_err.reason}", is_error=True)
+            ErrorDialog(self, disk_err).show()
+            return
+        for j in jobs:
+            self.queue.enqueue(j, True)
+        self.url_bar.mark_urls_seen([j.url for j in jobs])
+        self.media_card.reset_preview(clear_url=True)
+        self.log(t("log.batch_queued", count=len(jobs)))
+        self._sync_queue_mode()
+
+    def _start_playlist_individual_wizard(self, entries: list[PlaylistEntry]) -> None:
+        self._playlist_prefetch_gen += 1
+        with self._playlist_prefetch_lock:
+            self._playlist_prefetch_cache.clear()
+        self._playlist_wizard_active = True
+        self._playlist_wizard_entries = list(entries)
+        self._playlist_wizard_index = 0
+        self._load_playlist_wizard_current()
+
+    def _schedule_next_playlist_prefetch(self) -> None:
+        if not self._playlist_wizard_active:
+            return
+        next_idx = self._playlist_wizard_index + 1
+        if next_idx >= len(self._playlist_wizard_entries):
+            return
+        entry = self._playlist_wizard_entries[next_idx]
+        with self._playlist_prefetch_lock:
+            if entry.url in self._playlist_prefetch_cache:
+                return
+        prefetch_gen = self._playlist_prefetch_gen
+        localize_on = bool(self.media_card.localize_title_switch.get())
+        target_lang = get_language()
+
+        def _prefetch() -> None:
+            try:
+                if self._closing or prefetch_gen != self._playlist_prefetch_gen:
+                    return
+                meta = self.engine.fetch_metadata(
+                    entry.url,
+                    localize_title=localize_on,
+                    target_lang=target_lang,
+                    is_cancelled=lambda: self._closing or prefetch_gen != self._playlist_prefetch_gen,
+                    track_active=False,
+                )
+                if self._closing or prefetch_gen != self._playlist_prefetch_gen:
+                    return
+                t1_res: tuple[str | None, str | None] | None = None
+                t1_checked = False
+                orig_title = meta.original_title or meta.title
+                if not is_title_in_locale(orig_title, target_lang):
+                    if localize_on:
+                        t1_checked = True
+                        if meta.title != orig_title or meta.thumbnail_url != meta.original_thumbnail_url:
+                            t1_res = (meta.title, meta.thumbnail_url)
+                    elif get_tier2_cooldown_state()[0]:
+                        t1_res = self.engine.check_tier1_localization(meta, target_lang=target_lang)
+                        t1_checked = True
+                if self._closing or prefetch_gen != self._playlist_prefetch_gen:
+                    return
+                with self._playlist_prefetch_lock:
+                    if prefetch_gen == self._playlist_prefetch_gen:
+                        self._playlist_prefetch_cache[entry.url] = (meta, t1_res, t1_checked)
+            except Exception:
+                return
+
+        threading.Thread(target=_prefetch, name="playlist-prefetch", daemon=True).start()
+
+    def _load_playlist_wizard_current(self) -> None:
+        if not self._playlist_wizard_active:
+            return
+        total = len(self._playlist_wizard_entries)
+        if self._playlist_wizard_index >= total:
+            self.exit_playlist_wizard(cancelled=False)
+            return
+        entry = self._playlist_wizard_entries[self._playlist_wizard_index]
+        self.media_card.set_playlist_wizard_state(self._playlist_wizard_index + 1, total)
+        with self._playlist_prefetch_lock:
+            cached = self._playlist_prefetch_cache.pop(entry.url, None)
+        if cached is not None:
+            meta, t1_res, t1_checked = cached
+            tok = self.media_card._token + 1
+            self.media_card._token = tok
+            self.media_card.show_metadata(
+                tok,
+                meta,
+                tier1_probe_result=t1_res,
+                tier1_checked=t1_checked,
+            )
+            self.log(t("log.loaded", title=meta.title))
+            self._schedule_next_playlist_prefetch()
+            return
+        self._start_metadata_fetch(entry.url, allow_playlist_flow=False)
+
+    def skip_playlist_wizard_current(self) -> None:
+        """Remove/skip only the current video in Individual playlist mode without queuing it."""
+        if not self._playlist_wizard_active:
+            return
+        if self._is_fetching:
+            self._fetch_gen += 1
+            self._is_fetching = False
+            self.engine.cancel_fetch()
+            self.url_bar.set_busy(False)
+        if self._playlist_wizard_index < len(self._playlist_wizard_entries):
+            skipped = self._playlist_wizard_entries.pop(self._playlist_wizard_index)
+            self.log(t("log.playlist_skipped", title=skipped.title))
+        if self._playlist_wizard_index < len(self._playlist_wizard_entries):
+            self._load_playlist_wizard_current()
+        else:
+            self.exit_playlist_wizard(cancelled=False)
+
+    def exit_playlist_wizard(self, *, cancelled: bool = True, reset_card: bool = True) -> None:
+        """Exit the Individual playlist wizard and clear remaining entries."""
+        was_active = self._playlist_wizard_active
+        self._playlist_wizard_active = False
+        self._playlist_wizard_entries = []
+        self._playlist_wizard_index = 0
+        self._playlist_prefetch_gen += 1
+        with self._playlist_prefetch_lock:
+            self._playlist_prefetch_cache.clear()
+        if self._is_fetching:
+            self._fetch_gen += 1
+            self._is_fetching = False
+            self.engine.cancel_fetch()
+            self.url_bar.set_busy(False)
+        self.media_card.set_playlist_wizard_state(None, None)
+        if reset_card:
+            self.media_card.reset_preview(clear_url=not cancelled)
+        if was_active:
+            self.log(t("log.playlist_cancelled" if cancelled else "log.playlist_finished"))
 
     def retry_job(self, job_id: str) -> None:
         with self.queue._lock:
@@ -829,9 +1148,16 @@ class YTSniperApp(ctk.CTk):
             return
         self.queue.enqueue(job, has_separate_audio)
         self.url_bar.mark_urls_seen([job.url])
-        self.url_bar.clear()
         self.log(t("log.queued", title=job.title))
         self._sync_queue_mode()
+        if self._playlist_wizard_active:
+            self._playlist_wizard_index += 1
+            if self._playlist_wizard_index < len(self._playlist_wizard_entries):
+                self._load_playlist_wizard_current()
+            else:
+                self.exit_playlist_wizard(cancelled=False)
+            return
+        self.url_bar.clear()
 
     def add_batch_urls(self, urls: list[str]) -> None:
         """Queue one or more URLs using the active MediaCard quality/audio/subtitle/MKV preset."""

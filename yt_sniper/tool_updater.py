@@ -52,6 +52,8 @@ _PROBE_CACHE_LOCK = threading.Lock()
 _PROBE_TIMEOUT_SECONDS = 6.0
 _UPDATE_TIMEOUT_SECONDS = 180.0
 _HTTP_TIMEOUT_SECONDS = 25.0
+_WINGET_UP_TO_DATE_CODES = frozenset({-1978335189, 2316632107, -1978335188, 2316632108})
+_WINGET_NOT_INSTALLED_CODES = frozenset({-1978335212, 2316632084})
 
 
 def clear_updatability_cache() -> None:
@@ -309,6 +311,18 @@ def run_tool_update(
                 timeout=_UPDATE_TIMEOUT_SECONDS,
             )
             summary = out.splitlines()[-1].strip() if out else f"exit code {code}"
+            out_low = out.lower()
+            if code in _WINGET_UP_TO_DATE_CODES or any(
+                phrase in out_low
+                for phrase in (
+                    "no available upgrade found",
+                    "no newer package versions",
+                    "no applicable upgrade found",
+                )
+            ):
+                return True, "up to date"
+            if code in _WINGET_NOT_INSTALLED_CODES or "no installed package found matching input criteria" in out_low:
+                return True, "skipped (not installed via winget)"
             return code == 0, summary
 
         if update_method == "choco":

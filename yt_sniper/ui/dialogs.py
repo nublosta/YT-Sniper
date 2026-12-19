@@ -16,7 +16,7 @@ import customtkinter as ctk
 from ..config import THEME, AppConfig, get_icon_path
 from ..engine import YTDLPEngine
 from ..i18n import t
-from ..models import EnvironmentStatus, ToolUpdateInfo, TranslatedError
+from ..models import EnvironmentStatus, PlaylistEntry, ToolUpdateInfo, TranslatedError, VideoMetadata
 from .top_bar import _HoverTooltip
 
 DEPENDENCY_SPECS: dict[str, dict[str, str]] = {
@@ -1558,3 +1558,289 @@ class ToolsAndCookiesDialog(DarkModal):
             self.ui_call(done)
 
         threading.Thread(target=work, daemon=True).start()
+
+
+class PlaylistModeDialog(_RevealDarkModal):
+    """Step 1 modal asking whether to configure a playlist in batch or individual mode."""
+
+    def __init__(self, master, playlist_meta: VideoMetadata) -> None:
+        self._allow_batch = bool(playlist_meta.is_show or playlist_meta.playlist_kind == "show")
+        self._batch_tooltip: _HoverTooltip | None = None
+        super().__init__(
+            master,
+            title=t("dialog.playlist_mode.title"),
+            width=540,
+            height=215 if self._allow_batch else 245,
+        )
+
+        self.message_lbl = ctk.CTkLabel(
+            self.card,
+            text=t("dialog.playlist_mode.message"),
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+            justify="left",
+            wraplength=490,
+        )
+        self.message_lbl.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 6))
+
+        count = playlist_meta.entry_count or len(playlist_meta.entries)
+        self.summary_lbl = ctk.CTkLabel(
+            self.card,
+            text=t("dialog.playlist_mode.summary", title=playlist_meta.title, count=count),
+            font=ctk.CTkFont(size=12),
+            text_color=THEME["text_muted"],
+            anchor="w",
+            justify="left",
+            wraplength=490,
+        )
+        self.summary_lbl.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 6 if not self._allow_batch else 14))
+
+        self.mixed_playlist_note_lbl = ctk.CTkLabel(
+            self.card,
+            text=t("dialog.playlist_mode.mixed_playlist_note"),
+            font=ctk.CTkFont(size=11),
+            text_color=THEME["text_muted"],
+            anchor="w",
+            justify="left",
+            wraplength=490,
+        )
+        self.mixed_playlist_note_lbl.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 12))
+        if self._allow_batch:
+            self.mixed_playlist_note_lbl.grid_remove()
+
+        self.card.rowconfigure(3, weight=1)
+        btns = ctk.CTkFrame(self.card, fg_color="transparent")
+        btns.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 16))
+
+        self.cancel_btn = ctk.CTkButton(
+            btns,
+            text=t("dialog.btn.cancel"),
+            height=34,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            text_color="#FFFFFF",
+            command=lambda: self._finish("cancel"),
+        )
+        self.cancel_btn.pack(side="left")
+
+        if self._allow_batch:
+            self.batch_btn = ctk.CTkButton(
+                btns,
+                text=t("dialog.playlist_mode.btn_batch"),
+                height=34,
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                text_color="#FFFFFF",
+                font=ctk.CTkFont(weight="bold"),
+                command=self._choose_batch,
+            )
+            self.batch_btn.pack(side="right")
+
+            self.individual_btn = ctk.CTkButton(
+                btns,
+                text=t("dialog.playlist_mode.btn_individual"),
+                height=34,
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color="#FFFFFF",
+                command=lambda: self._finish("individual"),
+            )
+            self.individual_btn.pack(side="right", padx=(0, 8))
+        else:
+            self.batch_btn = ctk.CTkButton(
+                btns,
+                text=t("dialog.playlist_mode.btn_batch"),
+                height=34,
+                state="disabled",
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary"],
+                text_color="#FFFFFF",
+                text_color_disabled=THEME["text_muted"],
+                command=self._choose_batch,
+            )
+            self.batch_btn.pack(side="right")
+            self._batch_tooltip = _HoverTooltip(self.batch_btn, wraplength=300, bounds_widget=self)
+            self._batch_tooltip.set_text(t("dialog.playlist_mode.mixed_playlist_note"))
+
+            self.individual_btn = ctk.CTkButton(
+                btns,
+                text=t("dialog.playlist_mode.btn_individual"),
+                height=34,
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                text_color="#FFFFFF",
+                font=ctk.CTkFont(weight="bold"),
+                command=lambda: self._finish("individual"),
+            )
+            self.individual_btn.pack(side="right", padx=(0, 8))
+
+    def _choose_batch(self) -> None:
+        if not self._allow_batch:
+            return
+        self._finish("batch")
+
+    def destroy(self) -> None:
+        if self._batch_tooltip is not None:
+            self._batch_tooltip.hide()
+        super().destroy()
+
+
+class PlaylistSelectDialog(_RevealDarkModal):
+    """Step 2 scrollable modal allowing the user to pick which playlist videos to include."""
+
+    def __init__(self, master, playlist_meta: VideoMetadata, mode: str = "batch") -> None:
+        super().__init__(master, title=t("dialog.playlist_select.title"), width=620, height=520)
+        self.mode = mode
+        self.selected_entries: list[PlaylistEntry] = []
+        self._entry_vars: list[tuple[PlaylistEntry, tk.BooleanVar]] = []
+
+        self.title_lbl = ctk.CTkLabel(
+            self.card,
+            text=playlist_meta.title,
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+            justify="left",
+            wraplength=560,
+        )
+        self.title_lbl.grid(row=0, column=0, sticky="ew", padx=18, pady=(14, 8))
+
+        toolbar = ctk.CTkFrame(self.card, fg_color="transparent")
+        toolbar.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 8))
+        toolbar.columnconfigure(2, weight=1)
+
+        self.select_all_btn = ctk.CTkButton(
+            toolbar,
+            text=t("dialog.playlist_select.btn_select_all"),
+            height=28,
+            width=110,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            font=ctk.CTkFont(size=12),
+            command=self.select_all,
+        )
+        self.select_all_btn.grid(row=0, column=0, padx=(0, 6))
+
+        self.deselect_all_btn = ctk.CTkButton(
+            toolbar,
+            text=t("dialog.playlist_select.btn_deselect_all"),
+            height=28,
+            width=110,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            font=ctk.CTkFont(size=12),
+            command=self.deselect_all,
+        )
+        self.deselect_all_btn.grid(row=0, column=1)
+
+        self.selected_count_lbl = ctk.CTkLabel(
+            toolbar,
+            text="",
+            font=ctk.CTkFont(size=12),
+            text_color=THEME["text_muted"],
+            anchor="e",
+        )
+        self.selected_count_lbl.grid(row=0, column=2, sticky="e", padx=(8, 0))
+
+        self.card.rowconfigure(2, weight=1)
+        scroll = ctk.CTkScrollableFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=8)
+        scroll.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 12))
+        scroll.columnconfigure(0, weight=1)
+
+        for idx, entry in enumerate(playlist_meta.entries, start=1):
+            var = tk.BooleanVar(value=True)
+            row = ctk.CTkFrame(scroll, fg_color="transparent")
+            row.grid(row=idx - 1, column=0, sticky="ew", padx=6, pady=3)
+            row.columnconfigure(0, weight=1)
+
+            cb = ctk.CTkCheckBox(
+                row,
+                text=f"{idx}. {entry.title}",
+                variable=var,
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                command=self._refresh_selection_state,
+            )
+            cb.grid(row=0, column=0, sticky="w", padx=(2, 8))
+
+            if entry.duration_text:
+                ctk.CTkLabel(
+                    row,
+                    text=entry.duration_text,
+                    font=ctk.CTkFont(family="Consolas", size=11),
+                    text_color=THEME["text_muted"],
+                    anchor="e",
+                ).grid(row=0, column=1, sticky="e", padx=(4, 4))
+
+            self._entry_vars.append((entry, var))
+
+        footer = ctk.CTkFrame(self.card, fg_color="transparent")
+        footer.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 16))
+
+        self.cancel_btn = ctk.CTkButton(
+            footer,
+            text=t("dialog.btn.cancel"),
+            height=34,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            text_color="#FFFFFF",
+            command=lambda: self._finish("cancel"),
+        )
+        self.cancel_btn.pack(side="left")
+
+        self.continue_btn = ctk.CTkButton(
+            footer,
+            text=t("dialog.playlist_select.btn_continue"),
+            height=34,
+            fg_color=THEME["accent"],
+            hover_color=THEME["accent_hover"],
+            text_color="#FFFFFF",
+            text_color_disabled=THEME["text_muted"],
+            font=ctk.CTkFont(weight="bold"),
+            command=self._confirm,
+        )
+        self.continue_btn.pack(side="right")
+
+        self._refresh_selection_state()
+
+    def get_selected_entries(self) -> list[PlaylistEntry]:
+        return [entry for entry, var in self._entry_vars if var.get()]
+
+    def select_all(self) -> None:
+        for _entry, var in self._entry_vars:
+            var.set(True)
+        self._refresh_selection_state()
+
+    def deselect_all(self) -> None:
+        for _entry, var in self._entry_vars:
+            var.set(False)
+        self._refresh_selection_state()
+
+    def _refresh_selection_state(self) -> None:
+        total = len(self._entry_vars)
+        selected = sum(1 for _entry, var in self._entry_vars if var.get())
+        self.selected_count_lbl.configure(
+            text=t("dialog.playlist_select.selected_count", selected=selected, total=total)
+        )
+        if selected > 0:
+            self.continue_btn.configure(
+                state="normal",
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                text_color="#FFFFFF",
+            )
+        else:
+            self.continue_btn.configure(
+                state="disabled",
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary"],
+                text_color_disabled=THEME["text_muted"],
+            )
+
+    def _confirm(self) -> None:
+        chosen = self.get_selected_entries()
+        if not chosen:
+            return
+        self.selected_entries = chosen
+        self._finish("ok")

@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Callable, Iterator
 
+from .clipboard import is_playlist_url, is_show_url, to_ytdlp_playlist_url
 from .config import AppConfig
 from .i18n import get_language, get_localized_language_name, t
 from .models import (
@@ -21,6 +22,7 @@ from .models import (
     DownloadProgress,
     ErrorCategory,
     JobStatus,
+    PlaylistEntry,
     SubtitleTrackOption,
     TranslatedError,
     VideoFormatOption,
@@ -860,8 +862,96 @@ def _parse_subtitle_options(
     )
 
 
+def build_playlist_batch_video_options() -> list[VideoFormatOption]:
+    """Build portable quality-cap options for batch playlist downloads."""
+    options = [VideoFormatOption(t("media.quality_best"), None, None, "bv*", "bv*")]
+    for h in (2160, 1440, 1080, 720, 480):
+        sel = f"bv*[height<={h}]"
+        options.append(VideoFormatOption(f"{h}p", h, None, sel, sel))
+    options.append(VideoFormatOption(t("media.audio_only"), None, None, None, None, is_audio_only=True))
+    return options
+
+
+def _pick_best_thumb(data: dict) -> str | None:
+    thumb = data.get("thumbnail")
+    if thumb:
+        return str(thumb)
+    for item in reversed(data.get("thumbnails") or []):
+        if isinstance(item, dict) and item.get("url"):
+            return str(item["url"])
+    return None
+
+
+def _parse_playlist_metadata(url: str, data: dict) -> VideoMetadata:
+    raw_entries = data.get("entries") or []
+    entries: list[PlaylistEntry] = []
+    for idx, raw in enumerate(raw_entries, start=1):
+        if not isinstance(raw, dict):
+            continue
+        entry_id = str(raw.get("id") or "").strip()
+        raw_url = str(raw.get("webpage_url") or raw.get("url") or "").strip()
+        if raw_url.startswith(("http://", "https://")):
+            entry_url = raw_url
+        elif entry_id or raw_url:
+            entry_url = f"https://www.youtube.com/watch?v={entry_id or raw_url}"
+        else:
+            continue
+        title = str(raw.get("title") or "").strip() or f"Video {idx}"
+        dur = raw.get("duration")
+        dur_sec = int(dur) if isinstance(dur, (int, float)) and dur > 0 else None
+        dur_txt = format_duration(dur_sec) if dur_sec else ""
+        entry_thumb = _pick_best_thumb(raw)
+        if not entry_thumb and entry_id:
+            entry_thumb = f"https://i.ytimg.com/vi/{entry_id}/hqdefault.jpg"
+        entry_channel = str(raw.get("uploader") or raw.get("channel") or "").strip()
+        entries.append(
+            PlaylistEntry(
+                id=entry_id or str(idx),
+                title=title,
+                url=entry_url,
+                duration_seconds=dur_sec,
+                duration_text=dur_txt,
+                thumbnail_url=entry_thumb,
+                channel=entry_channel,
+            )
+        )
+
+    thumb = _pick_best_thumb(data)
+    if not thumb and entries:
+        thumb = entries[0].thumbnail_url
+    channel = (
+        str(data.get("uploader") or data.get("channel") or "").strip()
+        or (entries[0].channel if entries and entries[0].channel else "YouTube")
+    )
+    total_dur = sum(e.duration_seconds for e in entries if e.duration_seconds) or None
+    show_flag = is_show_url(url)
+    return VideoMetadata(
+        url=url,
+        title=str(data.get("title") or "").strip() or "Playlist",
+        channel=channel,
+        duration_seconds=total_dur,
+        duration_text=format_duration(total_dur) if total_dur else "",
+        thumbnail_url=thumb,
+        video_options=build_playlist_batch_video_options(),
+        audio_options=[AudioTrackOption(t("media.audio_auto"), "", "", "bestaudio", "bestaudio[ext=m4a]")],
+        has_separate_audio=True,
+        subtitles=[],
+        is_playlist=True,
+        is_show=show_flag,
+        playlist_kind="show" if show_flag else "playlist",
+        entry_count=len(entries),
+        entries=entries,
+    )
+
+
 def parse_metadata(url: str, data: dict) -> VideoMetadata:
     formats = data.get("formats") or []
+    raw_entries = data.get("entries")
+    is_pl = str(data.get("_type") or "").lower() == "playlist" or (
+        isinstance(raw_entries, list) and len(raw_entries) > 0 and not formats
+    )
+    if is_pl:
+        return _parse_playlist_metadata(url, data)
     thumb = data.get("thumbnail")
     if not thumb:
         for t in reversed(data.get("thumbnails") or []):
@@ -1053,13 +1143,26 @@ class YTDLPEngine:
         self._terminate_proc(proc)
         return True
 
-    def _run_metadata_attempt(self, url: str, use_cookies: bool) -> VideoMetadata:
-        with self._fetch_lock:
-            if self._fetch_cancelled:
-                raise UserCancelledError(t("err.cancelled_by_user"))
-        cmd = self._base_cmd(use_cookies=use_cookies) + [
-            "--dump-single-json", "--no-playlist", "--no-warnings", url
-        ]
+    def _run_metadata_attempt(
+        self,
+        url: str,
+        use_cookies: bool,
+        *,
+        track_active: bool = True,
+    ) -> VideoMetadata:
+        if track_active:
+            with self._fetch_lock:
+                if self._fetch_cancelled:
+                    raise UserCancelledError(t("err.cancelled_by_user"))
+        if is_playlist_url(url):
+            fetch_url = to_ytdlp_playlist_url(url)
+            cmd = self._base_cmd(use_cookies=use_cookies) + [
+                "--flat-playlist", "-J", "--no-warnings", fetch_url
+            ]
+        else:
+            cmd = self._base_cmd(use_cookies=use_cookies) + [
+                "--dump-single-json", "--no-playlist", "--no-warnings", url
+            ]
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -1072,19 +1175,20 @@ class YTDLPEngine:
             raw = f"yt-dlp.exe not found at {self.config.yt_dlp_path}: {e}"
             raise EngineError(translate_error(raw, used_cookies=use_cookies))
 
-        with self._fetch_lock:
-            self._active_fetch_proc = proc
-            cancelled_early = self._fetch_cancelled
-        if cancelled_early:
-            self._terminate_proc(proc)
-            try:
-                proc.communicate(timeout=2)
-            except Exception:
-                pass
+        if track_active:
             with self._fetch_lock:
-                if self._active_fetch_proc is proc:
-                    self._active_fetch_proc = None
-            raise UserCancelledError(t("err.cancelled_by_user"))
+                self._active_fetch_proc = proc
+                cancelled_early = self._fetch_cancelled
+            if cancelled_early:
+                self._terminate_proc(proc)
+                try:
+                    proc.communicate(timeout=2)
+                except Exception:
+                    pass
+                with self._fetch_lock:
+                    if self._active_fetch_proc is proc:
+                        self._active_fetch_proc = None
+                raise UserCancelledError(t("err.cancelled_by_user"))
 
         try:
             stdout_bytes, stderr_bytes = proc.communicate(timeout=120)
@@ -1094,18 +1198,21 @@ class YTDLPEngine:
                 proc.communicate(timeout=2)
             except Exception:
                 pass
+            if track_active:
+                with self._fetch_lock:
+                    if self._fetch_cancelled:
+                        raise UserCancelledError(t("err.cancelled_by_user"))
+            raise EngineError(translate_error("Timed out while fetching video metadata.", used_cookies=use_cookies))
+        finally:
+            if track_active:
+                with self._fetch_lock:
+                    if self._active_fetch_proc is proc:
+                        self._active_fetch_proc = None
+
+        if track_active:
             with self._fetch_lock:
                 if self._fetch_cancelled:
                     raise UserCancelledError(t("err.cancelled_by_user"))
-            raise EngineError(translate_error("Timed out while fetching video metadata.", used_cookies=use_cookies))
-        finally:
-            with self._fetch_lock:
-                if self._active_fetch_proc is proc:
-                    self._active_fetch_proc = None
-
-        with self._fetch_lock:
-            if self._fetch_cancelled:
-                raise UserCancelledError(t("err.cancelled_by_user"))
 
         out_text = _decode_console_bytes(stdout_bytes or b"")
         err_text = _decode_console_bytes(stderr_bytes or b"")
@@ -1169,18 +1276,22 @@ class YTDLPEngine:
         localize_title: bool = False,
         target_lang: str | None = None,
         is_cancelled: Callable[[], bool] | None = None,
+        track_active: bool = True,
     ) -> VideoMetadata:
-        with self._fetch_lock:
-            self._fetch_cancelled = False
+        if track_active:
+            with self._fetch_lock:
+                self._fetch_cancelled = False
 
         def _check_cancelled() -> None:
-            with self._fetch_lock:
-                engine_cancelled = self._fetch_cancelled
+            engine_cancelled = False
+            if track_active:
+                with self._fetch_lock:
+                    engine_cancelled = self._fetch_cancelled
             if engine_cancelled or (is_cancelled is not None and is_cancelled()):
                 raise UserCancelledError(t("err.cancelled_by_user"))
 
         try:
-            meta = self._run_metadata_attempt(url, use_cookies=force_cookies)
+            meta = self._run_metadata_attempt(url, use_cookies=force_cookies, track_active=track_active)
         except EngineError as e:
             _check_cancelled()
             is_auth_or_block = (
@@ -1191,20 +1302,20 @@ class YTDLPEngine:
                 if self.config.check_environment().cookies_ok:
                     if on_log:
                         on_log(t("log.auth_retry"))
-                    meta = self._run_metadata_attempt(url, use_cookies=True)
+                    meta = self._run_metadata_attempt(url, use_cookies=True, track_active=track_active)
                 elif e.translated.category == ErrorCategory.AUTH_REQUIRED and on_auth_required is not None:
                     if not on_auth_required() or not self.config.check_environment().cookies_ok:
                         raise UserCancelledError(t("err.cancelled_by_user"))
                     _check_cancelled()
                     if on_log:
                         on_log(t("log.auth_loaded_retry"))
-                    meta = self._run_metadata_attempt(url, use_cookies=True)
+                    meta = self._run_metadata_attempt(url, use_cookies=True, track_active=track_active)
                 else:
                     raise
             else:
                 raise
         _check_cancelled()
-        if localize_title:
+        if localize_title and not meta.is_playlist:
             lang = target_lang or get_language()
             if not is_title_in_locale(meta.original_title or meta.title, lang):
                 localized = self.localize_metadata(meta, target_lang=lang, on_log=on_log)
@@ -1292,6 +1403,8 @@ class YTDLPEngine:
                 fmt = _dedup_format_chain([
                     "+".join(audio_ids),
                     "+".join(best_audio_ids),
+                    audio_ids[0],
+                    best_audio_ids[0],
                     "bestaudio/best",
                 ])
                 cmd += ["--audio-multistreams", "-f", fmt]
@@ -1321,6 +1434,8 @@ class YTDLPEngine:
                         fmt = _dedup_format_chain([
                             f"{video_id}+" + "+".join(audio_ids),
                             f"{best_vid}+" + "+".join(best_audio_ids),
+                            f"{video_id}+{audio_ids[0]}",
+                            f"{video_id}+{best_audio_ids[0]}",
                             f"{video_id}+ba",
                             b_fb,
                         ])

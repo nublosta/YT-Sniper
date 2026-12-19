@@ -6272,6 +6272,350 @@ class LocalizationAndUITests(unittest.TestCase):
                     pass
                 clear_updatability_cache()
 
+    def test_playlist_show_urls_parsing_dialogs_batch_individual_and_winget(self) -> None:
+        from unittest.mock import MagicMock
+
+        from yt_sniper.clipboard import (
+            extract_playlist_id,
+            extract_urls,
+            is_playlist_url,
+            is_show_url,
+            normalize_youtube_url,
+            to_ytdlp_playlist_url,
+        )
+        from yt_sniper.engine import parse_metadata
+        from yt_sniper.models import PlaylistEntry, VideoFormatOption
+        from yt_sniper.tool_updater import run_tool_update
+        from yt_sniper.ui.dialogs import PlaylistModeDialog, PlaylistSelectDialog
+
+        # 1) URL validation, normalization (preserving /show/ origin), and helpers
+        pl_url = "https://www.youtube.com/playlist?list=PLabc123456"
+        show_url = "https://www.youtube.com/show/VLPLxyz987654"
+        self.assertEqual(normalize_youtube_url(pl_url), pl_url)
+        self.assertEqual(normalize_youtube_url(show_url), show_url)
+        self.assertEqual(to_ytdlp_playlist_url(show_url), "https://www.youtube.com/playlist?list=PLxyz987654")
+        self.assertEqual(to_ytdlp_playlist_url(pl_url), pl_url)
+        self.assertEqual(extract_playlist_id(pl_url), "PLabc123456")
+        self.assertEqual(extract_playlist_id(show_url), "PLxyz987654")
+        self.assertTrue(is_playlist_url(pl_url))
+        self.assertTrue(is_playlist_url(show_url))
+        self.assertTrue(is_show_url(show_url))
+        self.assertFalse(is_show_url(pl_url))
+        self.assertFalse(is_playlist_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        self.assertEqual(
+            extract_urls(f"watch {show_url} and {pl_url}"),
+            [show_url, pl_url],
+        )
+
+        # 2) _type == "playlist" and entries-without-formats parsing (never livestream/audio-only)
+        raw_pl = {
+            "_type": "playlist",
+            "title": "My Test Show",
+            "uploader": "ShowChannel",
+            "thumbnail": "https://i.ytimg.com/vi/ep1/hqdefault.jpg",
+            "entries": [
+                {"id": "ep1", "title": "Episode 1", "duration": 600, "url": "ep1"},
+                {"id": "ep2", "title": "Episode 2", "duration": 900, "webpage_url": "https://www.youtube.com/watch?v=ep2"},
+                {"id": "ep3", "title": "Episode 3", "duration": 300, "url": "https://www.youtube.com/watch?v=ep3"},
+            ],
+        }
+        pl_meta = parse_metadata(pl_url, raw_pl)
+        self.assertTrue(pl_meta.is_playlist)
+        self.assertFalse(pl_meta.is_show)
+        self.assertEqual(pl_meta.playlist_kind, "playlist")
+        self.assertEqual(pl_meta.entry_count, 3)
+        self.assertEqual(len(pl_meta.entries), 3)
+        self.assertEqual(pl_meta.channel, "ShowChannel")
+        self.assertEqual(pl_meta.duration_seconds, 1800)
+        self.assertEqual(pl_meta.entries[0].url, "https://www.youtube.com/watch?v=ep1")
+        self.assertEqual(pl_meta.entries[0].duration_text, "10:00")
+        self.assertFalse(all(o.is_audio_only for o in pl_meta.video_options))
+        heights = [o.height for o in pl_meta.video_options if not o.is_audio_only]
+        self.assertEqual(heights, [None, 2160, 1440, 1080, 720, 480])
+        self.assertEqual(pl_meta.subtitles, [])
+
+        # Also detect playlist when entries exist without formats even if _type is omitted
+        pl_meta_no_type = parse_metadata(
+            show_url,
+            {"title": "No Type Show", "entries": [{"id": "a1", "title": "Part 1", "duration": 120}]},
+        )
+        self.assertTrue(pl_meta_no_type.is_playlist)
+        self.assertTrue(pl_meta_no_type.is_show)
+        self.assertEqual(pl_meta_no_type.playlist_kind, "show")
+        self.assertEqual(pl_meta_no_type.entry_count, 1)
+
+        # --flat-playlist -J used when fetching a /show/VLPL... URL
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            fake_ytdlp = Path(td) / "yt-dlp.exe"
+            fake_ytdlp.write_bytes(b"")
+            cfg.yt_dlp_path = fake_ytdlp
+            cfg.yt_dlp_source = "local"
+            app = YTSniperApp(cfg, start_hidden=True)
+            prev_lang = get_language()
+            set_language("uk")
+            try:
+                fake_proc = MagicMock()
+                fake_proc.returncode = 0
+                fake_proc.communicate.return_value = (json.dumps(raw_pl).encode("utf-8"), b"")
+                fake_proc.poll.return_value = 0
+                with patch.object(cfg, "check_environment") as mock_env, \
+                     patch("yt_sniper.engine.subprocess.Popen", return_value=fake_proc) as mock_popen:
+                    mock_env.return_value = MagicMock(
+                        yt_dlp_ok=True, ffmpeg_ok=True, ffprobe_ok=True, cookies_ok=False, deno_ok=False, aria2c_ok=False
+                    )
+                    parsed = app.engine._run_metadata_attempt(show_url, use_cookies=False)
+                cmd = mock_popen.call_args[0][0]
+                self.assertIn("--flat-playlist", cmd)
+                self.assertIn("-J", cmd)
+                self.assertIn("https://www.youtube.com/playlist?list=PLxyz987654", cmd)
+                self.assertNotIn("--no-playlist", cmd)
+                self.assertTrue(parsed.is_playlist)
+                self.assertTrue(parsed.is_show)
+                self.assertEqual(parsed.playlist_kind, "show")
+                show_meta = parsed
+
+                # 3) All 9 locales contain playlist keys
+                from yt_sniper.config import get_locales_dir
+                pl_keys = (
+                    "dialog.playlist_mode.title",
+                    "dialog.playlist_mode.message",
+                    "dialog.playlist_mode.summary",
+                    "dialog.playlist_mode.btn_individual",
+                    "dialog.playlist_mode.btn_batch",
+                    "dialog.playlist_mode.mixed_playlist_note",
+                    "dialog.playlist_select.title",
+                    "dialog.playlist_select.btn_select_all",
+                    "dialog.playlist_select.btn_deselect_all",
+                    "dialog.playlist_select.selected_count",
+                    "dialog.playlist_select.btn_continue",
+                    "media.btn.next",
+                    "media.playlist_videos_prefix",
+                    "media.tooltip.skip_video",
+                    "media.tooltip.exit_playlist",
+                    "log.playlist_loaded",
+                    "log.playlist_cancelled",
+                    "log.playlist_skipped",
+                    "log.playlist_finished",
+                )
+                locales_dir = get_locales_dir()
+                for code in SUPPORTED_CODES:
+                    data = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+                    for k in pl_keys:
+                        self.assertIn(k, data, f"{k} missing in {code}.json")
+                        self.assertTrue(str(data[k]).strip(), f"{k} empty in {code}.json")
+
+                # 4) Step 1 mode dialog: /show/ allows both; /playlist disables batch mode
+                for btn_attr, expected in (
+                    ("cancel_btn", "cancel"),
+                    ("individual_btn", "individual"),
+                    ("batch_btn", "batch"),
+                ):
+                    md = PlaylistModeDialog(app, show_meta)
+                    self.assertEqual(md.message_lbl.cget("text"), t("dialog.playlist_mode.message"))
+                    self.assertEqual(md.batch_btn.cget("state"), "normal")
+                    self.assertEqual(md.mixed_playlist_note_lbl.winfo_manager(), "")
+                    getattr(md, btn_attr).invoke()
+                    self.assertEqual(md.result, expected)
+
+                md_pl = PlaylistModeDialog(app, pl_meta)
+                self.assertEqual(md_pl.batch_btn.cget("state"), "disabled")
+                self.assertEqual(md_pl.individual_btn.cget("state"), "normal")
+                self.assertEqual(md_pl.mixed_playlist_note_lbl.winfo_manager(), "grid")
+                self.assertEqual(
+                    md_pl.mixed_playlist_note_lbl.cget("text"),
+                    t("dialog.playlist_mode.mixed_playlist_note"),
+                )
+                md_pl._choose_batch()
+                self.assertEqual(md_pl.result, "cancel")
+                md_pl.individual_btn.invoke()
+                self.assertEqual(md_pl.result, "individual")
+
+                sd = PlaylistSelectDialog(app, show_meta, mode="batch")
+                # All checked by default
+                self.assertEqual(len(sd.get_selected_entries()), 3)
+                self.assertEqual(sd.continue_btn.cget("state"), "normal")
+                sd.deselect_all()
+                self.assertEqual(len(sd.get_selected_entries()), 0)
+                self.assertEqual(sd.continue_btn.cget("state"), "disabled")
+                sd.select_all()
+                self.assertEqual(len(sd.get_selected_entries()), 3)
+                self.assertEqual(sd.continue_btn.cget("state"), "normal")
+                sd.destroy()
+
+                # 5) Batch mode for /show/ probes entries[0] for real audio tracks & falls back gracefully
+                enqueued: list[tuple[DownloadJob, bool]] = []
+                probed_urls: list[str] = []
+                ui_q: list[Callable] = []
+                first_ep_meta = VideoMetadata(
+                    url=show_meta.entries[0].url,
+                    title="Episode 1",
+                    channel="ShowChannel",
+                    duration_seconds=600,
+                    duration_text="10:00",
+                    thumbnail_url="https://i.ytimg.com/vi/ep1/hqdefault.jpg",
+                    video_options=[VideoFormatOption("1080p", 1080, 30, "137", "137")],
+                    audio_options=[
+                        AudioTrackOption("English (Original)", "en", "Original", "140", "140", bitrate_kbps=128),
+                        AudioTrackOption("Ukrainian (Dubbed)", "uk", "", "251-uk", "140-uk", bitrate_kbps=128),
+                    ],
+                    has_separate_audio=True,
+                )
+
+                def _fake_probe(url: str, **_kwargs) -> VideoMetadata:
+                    probed_urls.append(url)
+                    return first_ep_meta
+
+                with patch.object(app.media_card, "_load_thumb"), \
+                     patch.object(app, "ui_call", side_effect=ui_q.append), \
+                     patch.object(app.engine, "fetch_metadata", side_effect=_fake_probe), \
+                     patch.object(app, "_prompt_playlist_mode", return_value="batch"), \
+                     patch.object(app, "_prompt_playlist_selection", return_value=show_meta.entries[:2]), \
+                     patch.object(app, "_ensure_download_deps", return_value=True), \
+                     patch("yt_sniper.ui.app.check_disk_space", return_value=(True, None)), \
+                     patch.object(app.queue, "enqueue", side_effect=lambda j, h: enqueued.append((j, h))):
+                    app._handle_playlist_loaded(show_meta)
+                    self.assertEqual(app.media_card.duration_lbl.cget("text"), t("media.playlist_videos_prefix", count=2))
+                    self.assertNotIn("Трансляція", app.media_card.duration_lbl.cget("text"))
+                    # Wait for background probe thread to enqueue UI apply callback
+                    import time as _time
+                    deadline = _time.monotonic() + 2.0
+                    while _time.monotonic() < deadline and not ui_q:
+                        _time.sleep(0.01)
+                    self.assertTrue(ui_q, "Expected show first-episode probe to complete")
+                    while ui_q:
+                        ui_q.pop(0)()
+                    self.assertEqual(probed_urls, [show_meta.entries[0].url])
+                    # Default audio selected by default; real probed dubs listed
+                    self.assertEqual(
+                        [a.language for a in app.media_card.meta.audio_options],
+                        ["", "en", "uk"],
+                    )
+                    self.assertEqual([a.language for a in app.media_card.audio_picker.get_selected()], [""])
+                    # Select Ukrainian dub alongside default/fallback and enqueue batch
+                    app.media_card.audio_picker._vars[0].set(False)
+                    app.media_card.audio_picker._vars[2].set(True)
+                    app.media_card.video_menu.set("720p")
+                    app.media_card._add()
+                self.assertEqual(len(enqueued), 2)
+                self.assertEqual([j.url for j, _ in enqueued], [e.url for e in show_meta.entries[:2]])
+                self.assertTrue(all(j.video_option.height == 720 for j, _ in enqueued))
+                self.assertEqual([a.language for a in enqueued[0][0].selected_audios], ["uk"])
+
+                # Build download command for an episode lacking Ukrainian dub -> safe fallback to ba / b[height<=720]
+                fake_env = EnvironmentStatus(
+                    yt_dlp_ok=True,
+                    ffmpeg_ok=True,
+                    ffprobe_ok=True,
+                    cookies_ok=False,
+                    cookies_path=Path(td) / "cookies.txt",
+                    base_dir=Path(td),
+                    aria2c_ok=False,
+                    deno_ok=False,
+                )
+                with patch.object(cfg, "check_environment", return_value=fake_env):
+                    batch_cmd = app.engine.build_download_command(enqueued[0][0], has_separate_audio=True)
+                fmt_arg = batch_cmd[batch_cmd.index("-f") + 1]
+                self.assertIn("bv*[height<=720]+ba[language^=uk]", fmt_arg)
+                self.assertIn("bv*[height<=720]+ba", fmt_arg)
+                self.assertIn("b[height<=720]", fmt_arg)
+
+                # Multi-audio fallback chain also falls back cleanly to single track and +ba
+                multi_job = DownloadJob(
+                    job_id="multi-fb",
+                    url=show_meta.entries[0].url,
+                    title="Episode 1",
+                    video_option=enqueued[0][0].video_option,
+                    selected_audios=[
+                        AudioTrackOption("EN", "en", "", "ba[language^=en]", "ba[language^=en][ext=m4a]"),
+                        AudioTrackOption("UK", "uk", "", "ba[language^=uk]", "ba[language^=uk][ext=m4a]"),
+                    ],
+                    keep_mkv=False,
+                )
+                with patch.object(cfg, "check_environment", return_value=fake_env):
+                    multi_cmd = app.engine.build_download_command(multi_job, has_separate_audio=True)
+                multi_fmt = multi_cmd[multi_cmd.index("-f") + 1]
+                self.assertIn("bv*[height<=720]+ba[language^=en][ext=m4a]", multi_fmt)
+                self.assertIn("bv*[height<=720]+ba/", multi_fmt)
+
+                # 6) Individual mode ("Для кожного окремо"): Next advances, trash skips current only, × exits cleanly
+                indiv_enqueued: list[DownloadJob] = []
+
+                def _fake_meta_for(url: str) -> VideoMetadata:
+                    idx = next(i for i, e in enumerate(pl_meta.entries, 1) if e.url == url)
+                    return VideoMetadata(
+                        url=url,
+                        title=f"Full Episode {idx}",
+                        channel="ShowChannel",
+                        duration_seconds=600,
+                        duration_text="10:00",
+                        thumbnail_url="https://i.ytimg.com/vi/ep1/hqdefault.jpg",
+                        video_options=[VideoFormatOption("1080p", 1080, 30, "137", "137")],
+                        audio_options=[AudioTrackOption("English", "en", "Original", "140", "140")],
+                        has_separate_audio=True,
+                    )
+
+                with patch.object(app.media_card, "_load_thumb"), \
+                     patch.object(app, "_prompt_playlist_mode", return_value="individual"), \
+                     patch.object(app, "_prompt_playlist_selection", return_value=list(pl_meta.entries)), \
+                     patch.object(app, "_ensure_download_deps", return_value=True), \
+                     patch("yt_sniper.ui.app.check_disk_space", return_value=(True, None)), \
+                     patch.object(app, "_schedule_next_playlist_prefetch"), \
+                     patch.object(app, "_start_metadata_fetch", side_effect=lambda u, allow_playlist_flow=False: (
+                         app.media_card.show_metadata(app.media_card._token, _fake_meta_for(u))
+                     )), \
+                     patch.object(app.queue, "enqueue", side_effect=lambda j, _h: indiv_enqueued.append(j)):
+                    app._handle_playlist_loaded(pl_meta)
+                    self.assertTrue(app._playlist_wizard_active)
+                    self.assertEqual(app.media_card.playlist_progress_lbl.cget("text"), "1 / 3")
+                    self.assertEqual(app.media_card.skip_btn.winfo_manager(), "grid")
+                    self.assertEqual(app.media_card.reset_btn.winfo_manager(), "grid")
+                    self.assertEqual(app.media_card.add_btn.cget("text"), t("media.btn.next"))
+
+                    # Click Next -> enqueues ep1, advances to 2 / 3
+                    app.media_card._add()
+                    self.assertEqual(len(indiv_enqueued), 1)
+                    self.assertEqual(indiv_enqueued[0].url, pl_meta.entries[0].url)
+                    self.assertEqual(app.media_card.playlist_progress_lbl.cget("text"), "2 / 3")
+                    self.assertEqual(app.media_card.add_btn.cget("text"), t("media.btn.next"))
+
+                    # Click trash -> skips ep2 WITHOUT enqueueing, ep3 becomes 2 / 2 (last item -> Download label)
+                    app.media_card.skip_btn.invoke()
+                    self.assertEqual(len(indiv_enqueued), 1)
+                    self.assertEqual(app.media_card.playlist_progress_lbl.cget("text"), "2 / 2")
+                    self.assertEqual(app.media_card.add_btn.cget("text"), t("media.btn.download"))
+
+                    # Click × -> exits remaining playlist wizard cleanly without enqueueing ep3
+                    app.media_card.reset_btn.invoke()
+                    self.assertFalse(app._playlist_wizard_active)
+                    self.assertEqual(len(indiv_enqueued), 1)
+                    self.assertEqual(app.media_card.skip_btn.winfo_manager(), "")
+                    self.assertEqual(app.media_card.playlist_progress_lbl.winfo_manager(), "")
+
+                # 7) winget upgrade up-to-date / not-installed logs cleanly without failure
+                with patch(
+                    "yt_sniper.tool_updater._run_quiet_cmd",
+                    return_value=(-1978335189, "No available upgrade found.\nNo newer package versions are available."),
+                ):
+                    ok, msg = run_tool_update("ffmpeg", Path(td) / "ffmpeg.exe", "winget", Path(td))
+                    self.assertTrue(ok)
+                    self.assertIn("up to date", msg.lower())
+
+                with patch(
+                    "yt_sniper.tool_updater._run_quiet_cmd",
+                    return_value=(-1978335212, "No installed package found matching input criteria."),
+                ):
+                    ok, msg = run_tool_update("aria2c", Path(td) / "aria2c.exe", "winget", Path(td))
+                    self.assertTrue(ok)
+                    self.assertIn("skipped", msg.lower())
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
 
 if __name__ == "__main__":
     unittest.main()

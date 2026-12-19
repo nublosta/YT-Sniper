@@ -14,7 +14,7 @@ from PIL import Image
 from ..config import THEME
 from ..engine import format_audio_track_label, format_subtitle_track_label, sort_subtitle_options
 from ..i18n import get_language, t
-from ..models import DownloadJob, VideoMetadata
+from ..models import AudioTrackOption, DownloadJob, PlaylistEntry, SubtitleTrackOption, VideoMetadata
 from ..title_localizer import (
     LocalizedMetadataResult,
     _titles_equivalent,
@@ -662,6 +662,9 @@ class MediaCard(ctk.CTkFrame):
         on_reset: Callable[[], None] | None = None,
         on_cancel_fetch: Callable[[], None] | None = None,
         is_duplicate_job: Callable[[DownloadJob], bool] | None = None,
+        on_add_playlist_batch: Callable[[list[PlaylistEntry], dict], None] | None = None,
+        on_skip_playlist_item: Callable[[], None] | None = None,
+        on_exit_playlist: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(master, fg_color=THEME["surface"], corner_radius=12,
                          border_width=1, border_color=THEME["border"])
@@ -670,6 +673,11 @@ class MediaCard(ctk.CTkFrame):
         self.on_reset = on_reset
         self.on_cancel_fetch = on_cancel_fetch
         self._is_duplicate_job = is_duplicate_job
+        self.on_add_playlist_batch = on_add_playlist_batch
+        self.on_skip_playlist_item = on_skip_playlist_item
+        self.on_exit_playlist = on_exit_playlist
+        self._playlist_wizard_step: tuple[int, int] | None = None
+        self._playlist_wizard_has_next: bool = False
         self.meta: VideoMetadata | None = None
         self._token = 0
         self._state = "idle"
@@ -730,9 +738,37 @@ class MediaCard(ctk.CTkFrame):
 
         self.channel_lbl = ctk.CTkLabel(info, text=t("media.paste_begin"), anchor="w",
                                         text_color=THEME["text_muted"])
-        self.channel_lbl.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        self.channel_lbl.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        self.skip_btn = ctk.CTkButton(
+            info,
+            text="🗑",
+            width=26,
+            height=26,
+            corner_radius=6,
+            fg_color="transparent",
+            hover_color=THEME["secondary_hover"],
+            text_color=THEME["text_muted"],
+            font=ctk.CTkFont(size=13),
+            command=self._on_skip_clicked,
+        )
+        self.skip_btn.grid(row=1, column=1, sticky="ne", padx=(8, 0), pady=(4, 0))
+        self.skip_btn.grid_remove()
+        self._skip_tooltip = _HoverTooltip(self.skip_btn)
+        self._skip_tooltip.set_text(t("media.tooltip.skip_video"))
         self.duration_lbl = ctk.CTkLabel(info, text="", anchor="w", text_color=THEME["text_muted"])
-        self.duration_lbl.grid(row=2, column=0, columnspan=2, sticky="ew")
+        self.duration_lbl.grid(row=2, column=0, sticky="ew")
+        self.playlist_progress_lbl = ctk.CTkLabel(
+            info,
+            text="",
+            height=20,
+            corner_radius=6,
+            padx=8,
+            fg_color=THEME["secondary"],
+            text_color=THEME["text_muted"],
+            font=ctk.CTkFont(size=11, weight="bold"),
+        )
+        self.playlist_progress_lbl.grid(row=2, column=1, sticky="ne", padx=(8, 0), pady=(4, 0))
+        self.playlist_progress_lbl.grid_remove()
         loading_slot = ctk.CTkFrame(info, fg_color="transparent", height=16)
         loading_slot.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         loading_slot.grid_propagate(False)
@@ -999,6 +1035,10 @@ class MediaCard(ctk.CTkFrame):
             return
 
         meta = self.meta
+        if meta.is_playlist:
+            self._set_localize_switch_state(enabled=True, hint="")
+            self._update_add_state()
+            return
         orig_title = meta.original_title or meta.title
 
         # 1) Title already matches UI language -> disable & turn off with NO hint text.
@@ -1225,6 +1265,10 @@ class MediaCard(ctk.CTkFrame):
         gen = self._localize_gen
         token = self._token
         meta = self.meta
+        if meta.is_playlist:
+            self._is_localizing = False
+            self._update_add_state()
+            return
 
         if not bool(self.localize_title_switch.get()):
             self._is_localizing = False
@@ -1285,9 +1329,13 @@ class MediaCard(ctk.CTkFrame):
         self.localize_title_switch.configure(text=t("media.localize_title"))
         self.sponsorblock_switch.configure(text=t("media.remove_ads"))
         self._update_add_state()
-        self._reset_tooltip.set_text(
-            t("queue.btn.cancel") if self.is_fetching else t("media.tooltip.reset")
-        )
+        self._skip_tooltip.set_text(t("media.tooltip.skip_video"))
+        if self._playlist_wizard_step is not None:
+            self._reset_tooltip.set_text(t("media.tooltip.exit_playlist"))
+        else:
+            self._reset_tooltip.set_text(
+                t("queue.btn.cancel") if self.is_fetching else t("media.tooltip.reset")
+            )
 
         if self._state == "idle":
             self.title_lbl.configure(text=t("media.no_video"))
@@ -1301,15 +1349,31 @@ class MediaCard(ctk.CTkFrame):
             self.channel_lbl.configure(text=t("media.fetch_cancelled_sub"))
         elif self._state == "loaded" and self.meta is not None:
             self.channel_lbl.configure(text=t("media.channel_prefix", channel=self.meta.channel))
-            dur = t("media.duration_live") if not self.meta.duration_seconds else self.meta.duration_text
-            self.duration_lbl.configure(text=t("media.duration_prefix", duration=dur))
+            if self.meta.is_playlist:
+                self.duration_lbl.configure(
+                    text=t("media.playlist_videos_prefix", count=self.meta.entry_count or len(self.meta.entries))
+                )
+            else:
+                dur = t("media.duration_live") if not self.meta.duration_seconds else self.meta.duration_text
+                self.duration_lbl.configure(text=t("media.duration_prefix", duration=dur))
             cur_v = self.video_menu.get()
             cur_is_audio_only = any(o.is_audio_only and o.label == cur_v for o in self.meta.video_options)
+            cur_is_best = any(
+                (not o.is_audio_only and o.height is None and o.label == cur_v)
+                for o in self.meta.video_options
+            )
             for o in self.meta.video_options:
                 if o.is_audio_only:
                     o.label = t("media.audio_only")
+                elif self.meta.is_playlist and o.height is None:
+                    o.label = t("media.quality_best")
             v_labels = [o.label for o in self.meta.video_options]
-            target_v = t("media.audio_only") if cur_is_audio_only else (cur_v if cur_v in v_labels else None)
+            if cur_is_audio_only:
+                target_v = t("media.audio_only")
+            elif self.meta.is_playlist and cur_is_best:
+                target_v = t("media.quality_best")
+            else:
+                target_v = cur_v if cur_v in v_labels else None
             self.video_menu.set_options(v_labels, target_v)
 
             for a in self.meta.audio_options:
@@ -1389,15 +1453,16 @@ class MediaCard(ctk.CTkFrame):
             and not self.is_fetching
             and not self._is_localizing
         )
-        if ok and self._is_duplicate_job is not None:
+        if ok and not self.meta.is_playlist and self._is_duplicate_job is not None:
             candidate = self.build_current_job()
             if candidate is not None and self._is_duplicate_job(candidate):
                 ok = False
-        btn_text = (
-            t("media.localizing_title")
-            if (self._is_localizing and not self.is_fetching)
-            else t("media.btn.add_queue" if self._queue_mode else "media.btn.download")
-        )
+        if self._is_localizing and not self.is_fetching:
+            btn_text = t("media.localizing_title")
+        elif self._playlist_wizard_step is not None and self._playlist_wizard_has_next:
+            btn_text = t("media.btn.next")
+        else:
+            btn_text = t("media.btn.add_queue" if self._queue_mode else "media.btn.download")
         if ok:
             self.add_btn.configure(
                 text=btn_text,
@@ -1416,7 +1481,37 @@ class MediaCard(ctk.CTkFrame):
                 text_color_disabled=THEME["text_muted"],
             )
 
+    def set_playlist_wizard_state(self, current: int | None, total: int | None) -> None:
+        """Toggle Individual-mode playlist wizard controls (skip button, 1 / N badge, Next label)."""
+        if current is not None and total is not None and total > 0:
+            self._playlist_wizard_step = (current, total)
+            self._playlist_wizard_has_next = current < total
+            self.playlist_progress_lbl.configure(text=f"{current} / {total}")
+            self.playlist_progress_lbl.grid()
+            self.skip_btn.configure(state="normal")
+            self.skip_btn.grid()
+            self.reset_btn.configure(state="normal")
+            self.reset_btn.grid()
+            self._reset_tooltip.set_text(t("media.tooltip.exit_playlist"))
+        else:
+            self._playlist_wizard_step = None
+            self._playlist_wizard_has_next = False
+            self.playlist_progress_lbl.grid_remove()
+            self.skip_btn.grid_remove()
+            self._skip_tooltip.hide()
+            self._reset_tooltip.set_text(
+                t("queue.btn.cancel") if self.is_fetching else t("media.tooltip.reset")
+            )
+        self._update_add_state()
+
+    def _on_skip_clicked(self) -> None:
+        if self.on_skip_playlist_item is not None:
+            self.on_skip_playlist_item()
+
     def _on_close_or_reset_clicked(self) -> None:
+        if self._playlist_wizard_step is not None and self.on_exit_playlist is not None:
+            self.on_exit_playlist()
+            return
         if self.is_fetching and self.on_cancel_fetch is not None:
             self.on_cancel_fetch()
             return
@@ -1437,7 +1532,13 @@ class MediaCard(ctk.CTkFrame):
         self._current_thumb_url = None
         self.reset_btn.configure(state="normal")
         self.reset_btn.grid()
-        self._reset_tooltip.set_text(t("queue.btn.cancel"))
+        if self._playlist_wizard_step is not None:
+            self._reset_tooltip.set_text(t("media.tooltip.exit_playlist"))
+            self.skip_btn.configure(state="normal")
+            self.skip_btn.grid()
+            self.playlist_progress_lbl.grid()
+        else:
+            self._reset_tooltip.set_text(t("queue.btn.cancel"))
         self.video_menu.set_options([])
         self.audio_picker.set_options([], [], [])
         self.sub_picker.set_options([], [], [])
@@ -1473,6 +1574,11 @@ class MediaCard(ctk.CTkFrame):
         self.reset_btn.grid_remove()
         self._reset_tooltip.hide()
         self._reset_tooltip.set_text(t("media.tooltip.reset"))
+        self._playlist_wizard_step = None
+        self._playlist_wizard_has_next = False
+        self.skip_btn.grid_remove()
+        self._skip_tooltip.hide()
+        self.playlist_progress_lbl.grid_remove()
         self.title_lbl.configure(text=t("media.no_video"))
         self.channel_lbl.configure(text=t("media.paste_begin"))
         self.duration_lbl.configure(text="")
@@ -1536,11 +1642,22 @@ class MediaCard(ctk.CTkFrame):
         self.meta = meta
         self.reset_btn.configure(state="normal")
         self.reset_btn.grid()
-        self._reset_tooltip.set_text(t("media.tooltip.reset"))
+        if self._playlist_wizard_step is not None:
+            self._reset_tooltip.set_text(t("media.tooltip.exit_playlist"))
+            self.skip_btn.configure(state="normal")
+            self.skip_btn.grid()
+            self.playlist_progress_lbl.grid()
+        else:
+            self._reset_tooltip.set_text(t("media.tooltip.reset"))
         self.title_lbl.configure(text=meta.title)
         self.channel_lbl.configure(text=t("media.channel_prefix", channel=meta.channel))
-        dur = t("media.duration_live") if not meta.duration_seconds else meta.duration_text
-        self.duration_lbl.configure(text=t("media.duration_prefix", duration=dur))
+        if meta.is_playlist:
+            self.duration_lbl.configure(
+                text=t("media.playlist_videos_prefix", count=meta.entry_count or len(meta.entries))
+            )
+        else:
+            dur = t("media.duration_live") if not meta.duration_seconds else meta.duration_text
+            self.duration_lbl.configure(text=t("media.duration_prefix", duration=dur))
 
         v_labels = [o.label for o in meta.video_options]
         self.video_menu.set_options(v_labels, v_labels[0] if v_labels else None)
@@ -1638,6 +1755,44 @@ class MediaCard(ctk.CTkFrame):
 
         self.ui_call(apply)
 
+    def update_playlist_batch_tracks(
+        self,
+        token: int,
+        audio_options: list[AudioTrackOption],
+        subtitles: list[SubtitleTrackOption],
+    ) -> None:
+        """Populate real audio/subtitle tracks probed from the first selected /show/ episode."""
+        if token != self._token or self._state != "loaded" or self.meta is None or not self.meta.is_playlist:
+            return
+        if audio_options:
+            prev_selected = self.audio_picker.get_selected()
+            prev_langs = {a.language for a in prev_selected if a.language}
+            prev_has_default = any(not a.language for a in prev_selected)
+            self.meta.audio_options = list(audio_options)
+            a_labels = [o.label for o in self.meta.audio_options]
+            a_keys = [_audio_search_key(o) for o in self.meta.audio_options]
+            default_indices = [
+                i
+                for i, o in enumerate(self.meta.audio_options)
+                if (o.language and o.language in prev_langs) or (not o.language and prev_has_default)
+            ]
+            if not default_indices:
+                default_indices = [0]
+            self.audio_picker.set_options(self.meta.audio_options, a_labels, default_indices, a_keys)
+
+        checked_sub_codes = {s.lang_code for s in self.sub_picker.get_selected()}
+        sel_audio_langs = {a.language for a in self.audio_picker.get_selected() if a.language}
+        self.meta.subtitles = sort_subtitle_options(
+            list(subtitles),
+            original_lang=self.meta.original_language,
+            selected_audio_langs=sel_audio_langs,
+        )
+        s_labels = [s.label for s in self.meta.subtitles]
+        s_keys = [_subtitle_search_key(s) for s in self.meta.subtitles]
+        sub_indices = [i for i, s in enumerate(self.meta.subtitles) if s.lang_code in checked_sub_codes]
+        self.sub_picker.set_options(self.meta.subtitles, s_labels, sub_indices, s_keys)
+        self._on_video_changed()
+
     def get_batch_preset(self) -> dict:
         """Return currently chosen quality/audio/subtitles/MKV settings as a batch preset."""
         keep_mkv = not bool(self.mkv_switch.get())
@@ -1646,15 +1801,16 @@ class MediaCard(ctk.CTkFrame):
         if self.meta is not None:
             selected_label = self.video_menu.get()
             v = next((o for o in self.meta.video_options if o.label == selected_label), self.meta.video_options[0])
-            audio_langs = list(dict.fromkeys(
-                a.language for a in self.audio_picker.get_selected() if a.language
-            ))
+            sel_audios = self.audio_picker.get_selected()
+            audio_langs = list(dict.fromkeys(a.language for a in sel_audios if a.language))
+            include_default_audio = any(not a.language for a in sel_audios)
             subtitles = [] if v.is_audio_only else list(self.sub_picker.get_selected())
             return {
                 "height": v.height,
                 "is_audio_only": v.is_audio_only,
                 "quality_label": v.label,
                 "audio_langs": audio_langs,
+                "include_default_audio": include_default_audio,
                 "subtitles": subtitles,
                 "keep_mkv": keep_mkv,
                 "remove_sponsors": remove_sponsors,
@@ -1665,6 +1821,7 @@ class MediaCard(ctk.CTkFrame):
             "is_audio_only": False,
             "quality_label": t("media.quality_best"),
             "audio_langs": [],
+            "include_default_audio": True,
             "subtitles": [],
             "keep_mkv": keep_mkv,
             "remove_sponsors": remove_sponsors,
@@ -1672,10 +1829,14 @@ class MediaCard(ctk.CTkFrame):
         }
 
     def _add(self) -> None:
-        if self._is_localizing:
+        if self._is_localizing or not self.meta:
+            return
+        if self.meta.is_playlist:
+            if self.on_add_playlist_batch is not None:
+                self.on_add_playlist_batch(list(self.meta.entries), self.get_batch_preset())
             return
         job = self.build_current_job()
-        if job is None or not self.meta:
+        if job is None:
             return
         if self._is_duplicate_job is not None and self._is_duplicate_job(job):
             self._update_add_state()
@@ -1689,6 +1850,7 @@ class MediaCard(ctk.CTkFrame):
         self._cancel_localize_poll()
         self._cancel_tier1_probe()
         self._reset_tooltip.hide()
+        self._skip_tooltip.hide()
         self.video_menu._destroy_popup()
         self.audio_picker._destroy_popup()
         self.sub_picker._destroy_popup()

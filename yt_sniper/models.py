@@ -79,6 +79,17 @@ class SubtitleTrackOption:
 
 
 @dataclass
+class PlaylistEntry:
+    id: str
+    title: str
+    url: str
+    duration_seconds: int | None = None
+    duration_text: str = ""
+    thumbnail_url: str | None = None
+    channel: str = ""
+
+
+@dataclass
 class VideoMetadata:
     url: str
     title: str
@@ -93,12 +104,23 @@ class VideoMetadata:
     original_language: str = ""
     original_title: str = ""
     original_thumbnail_url: str | None = None
+    is_playlist: bool = False
+    is_show: bool = False
+    playlist_kind: str = ""
+    entry_count: int = 0
+    entries: list[PlaylistEntry] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.original_title:
             self.original_title = self.title
         if self.original_thumbnail_url is None and self.thumbnail_url is not None:
             self.original_thumbnail_url = self.thumbnail_url
+        if self.is_show and not self.playlist_kind:
+            self.playlist_kind = "show"
+        elif self.playlist_kind == "show":
+            self.is_show = True
+        elif self.is_playlist and not self.playlist_kind:
+            self.playlist_kind = "playlist"
 
 
 class JobStatus(str, Enum):

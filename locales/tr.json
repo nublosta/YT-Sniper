@@ -25,7 +25,6 @@
   "top.dialog.import_title": "Cookies içe aktar",
   "top.dialog.import_msg": "Bu dosya uygulama klasörüne cookies.txt olarak kopyalansın mı?\n\n{dest}\n\nMevcut konumundan kullanmak için 'Hayır'ı seçin.",
   "top.dialog.copy_failed": "Kopyalama başarısız",
-
   "url.placeholder": "Bir YouTube URL'si yapıştırın…",
   "url.btn.fetch": "Getir",
   "url.btn.paste_fetch": "Yapıştır ve Getir",
@@ -35,7 +34,6 @@
   "url.menu.paste_fetch": "Yapıştır ve Getir",
   "url.menu.copy": "Kopyala",
   "url.menu.clear": "Temizle",
-
   "media.no_video": "Video yüklenmedi",
   "media.paste_begin": "Başlamak için yukarıya bir URL yapıştırın.",
   "media.video_quality": "Video Kalitesi",
@@ -60,6 +58,13 @@
   "media.localize_try_tomorrow": "Yarın {time} itibarıyla tekrar deneyin",
   "media.remove_ads": "Gömülü reklamları kaldır (doğruluk SponsorBlock topluluğuna bağlıdır)",
   "media.btn.download": "İndir",
+  "media.btn.download_when_finished": "Bitince indir",
+  "queue.waiting_live": "Yayın/prömiyerin bitmesi bekleniyor...",
+  "queue.status.paused": "Duraklatıldı",
+  "queue.status.waiting_live": "Bekliyor",
+  "queue.btn.pause": "Duraklat",
+  "queue.btn.resume": "Devam et",
+  "queue.btn.download_now": "Şimdi indir",
   "media.fetching": "Meta veriler alınıyor…",
   "media.load_error": "Video yüklenemedi",
   "media.fetch_cancelled": "Getirme iptal edildi",
@@ -67,7 +72,6 @@
   "media.channel_prefix": "Kanal: {channel}",
   "media.duration_prefix": "Süre: {duration}",
   "media.duration_live": "Canlı / Bilinmiyor",
-
   "queue.header": "İndirme Kuyruğu",
   "queue.btn.open_folder": "Klasörü Aç",
   "queue.btn.clear_finished": "Bitenleri Temizle",
@@ -97,7 +101,6 @@
   "queue.log.copy_selected": "Seçileni Kopyala",
   "queue.log.copy_all": "Tüm Logları Kopyala",
   "queue.log.clear": "Logları Temizle",
-
   "dialog.btn.cancel": "İptal",
   "dialog.btn.close": "Kapat",
   "dialog.btn.ok": "Tamam",
@@ -139,7 +142,6 @@
   "dialog.tools.btn_refresh": "Durumu Yenile",
   "dialog.tools.cookies_cleared": "Bu oturum için cookies devre dışı bırakıldı.",
   "dialog.tools.cookies_none": "Aktif cookies.txt yok (anonim mod)",
-
   "err.dep_missing": "Zorunlu bir bağımlılık (yt-dlp veya ffmpeg) eksik. Kurulum rehberini kullanın veya Yenile'ye tıklayın.",
   "err.yt_dlp_missing": "Uygulama klasöründe veya sistem PATH içinde yt-dlp bulunamadı.",
   "err.geo_restricted": "Bu video coğrafi olarak kısıtlanmıştır ve bölgenizde kullanılamaz.",
@@ -165,7 +167,6 @@
   "err.update_finished": "Güncelleme tamamlandı.",
   "err.could_not_run_ytdlp": "yt-dlp çalıştırılamadı: {err}",
   "err.download_failed": "İndirme başarısız.",
-
   "log.base_dir": "Ana klasör: {path}",
   "log.ytdlp_ready": "yt-dlp hazır ({source})",
   "log.ytdlp_missing": "yt-dlp uygulama klasöründe veya sistem PATH içinde bulunamadı.",
@@ -305,5 +306,8 @@
   "log.playlist_loaded": "Liste yüklendi: {title} ({count} video)",
   "log.playlist_cancelled": "Oynatma listesi işlemi iptal edildi.",
   "log.playlist_skipped": "Listedeki video atlandı: {title}",
-  "log.playlist_finished": "Oynatma listesi yapılandırması tamamlandı."
+  "log.playlist_finished": "Oynatma listesi yapılandırması tamamlandı.",
+  "log.aria2_native_retry": "[download] aria2c HTTP 403 / kod 22 döndürdü — yt-dlp yerleşik indiricisiyle anonim olarak yeniden deneniyor...",
+  "err.cookies_sabr_downgrade": "Seçilen kalite veya dublaj ses parçası cookies.txt ile kullanılamıyor (YouTube SABR kısıtlaması) — 360p'ye düşürme reddedildi.",
+  "console.errors_count": "Hatalar: {count}"
 }

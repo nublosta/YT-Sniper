@@ -187,6 +187,56 @@ def _is_auth_restricted_error(text: str) -> bool:
     return any(pat in low for pat in AUTH_ERROR_PATTERNS)
 
 
+def _is_aria2c_403_or_exit22(raw_text: str, translated: TranslatedError) -> bool:
+    if translated.category == ErrorCategory.AUTH_REQUIRED:
+        return False
+    low = (raw_text or "").lower()
+    if "aria2c exited with code 22" in low or "errorcode=22" in low:
+        return True
+    if ("aria2c exited" in low or "aria2" in low) and (
+        "403" in low or "forbidden" in low or "code 22" in low
+    ):
+        return True
+    if translated.category == ErrorCategory.HTTP_BLOCKED:
+        return True
+    return any(
+        k in low for k in ("status=403", "http error 403", "403 forbidden", "403: forbidden")
+    )
+
+
+def _is_resume_range_error(raw_text: str) -> bool:
+    low = (raw_text or "").lower()
+    return any(
+        k in low
+        for k in ("http error 416", "416:", "range not satisfiable", "unable to resume", "cannot resume")
+    )
+
+
+def _is_cookies_sabr_or_format_error(raw_text: str, translated: TranslatedError) -> bool:
+    if translated.category == ErrorCategory.FORMAT_UNAVAILABLE:
+        return True
+    low = (raw_text or "").lower()
+    return any(
+        k in low
+        for k in (
+            "requested format is not available",
+            "requested format not available",
+            "sabr",
+            "only images are available",
+            "no suitable formats",
+        )
+    )
+
+
+def _job_has_strict_constraints(job: DownloadJob) -> bool:
+    v = job.video_option
+    has_explicit_hq = (not v.is_audio_only) and bool(v.height and v.height > 360)
+    has_explicit_audio = any(
+        a.best_format_id and a.best_format_id != "bestaudio" for a in job.selected_audios
+    )
+    return has_explicit_hq or has_explicit_audio
+
+
 class UserCancelledError(Exception):
     """Raised when the user cancels a modal fallback or auth prompt."""
 
@@ -472,13 +522,17 @@ def _mp4_video_rank(f: dict) -> tuple:
     return (1 if is_h264 else 0,) + _video_rank(f)
 
 
-def _dedup_format_chain(parts: list[str]) -> str:
+def _dedup_format_list(parts: list[str]) -> list[str]:
     seen: list[str] = []
     for p in parts:
         cleaned = (p or "").strip()
         if cleaned and cleaned not in seen:
             seen.append(cleaned)
-    return "/".join(seen)
+    return seen
+
+
+def _dedup_format_chain(parts: list[str]) -> str:
+    return "/".join(_dedup_format_list(parts))
 
 
 _ORIGINAL_MARKERS = frozenset({
@@ -959,6 +1013,9 @@ def _parse_playlist_metadata(url: str, data: dict) -> VideoMetadata:
     )
 
 
+_LIVE_TITLE_TS_RE = re.compile(r"\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}$")
+
+
 def parse_metadata(url: str, data: dict) -> VideoMetadata:
     formats = data.get("formats") or []
     raw_entries = data.get("entries")
@@ -975,7 +1032,18 @@ def parse_metadata(url: str, data: dict) -> VideoMetadata:
                 break
     duration = data.get("duration")
     dur_val = float(duration) if isinstance(duration, (int, float)) else None
-    video_options = _parse_video_options(formats, duration_seconds=dur_val)
+    live_status = str(data.get("live_status") or "").strip().lower()
+    if not live_status:
+        if data.get("is_live") is True:
+            live_status = "is_live"
+        elif data.get("was_live") is True:
+            live_status = "was_live"
+    title = str(data.get("title") or "").strip() or "Untitled"
+    if live_status in ("is_live", "is_upcoming"):
+        title = _LIVE_TITLE_TS_RE.sub("", title).strip() or title
+        video_options = build_playlist_batch_video_options()
+    else:
+        video_options = _parse_video_options(formats, duration_seconds=dur_val)
     audio_options, has_sep, original_lang = _parse_audio_options(
         formats,
         video_language=data.get("language"),
@@ -984,7 +1052,7 @@ def parse_metadata(url: str, data: dict) -> VideoMetadata:
     subtitles = _parse_subtitle_options(data.get("subtitles"), original_lang=original_lang)
     return VideoMetadata(
         url=url,
-        title=data.get("title") or "Untitled",
+        title=title,
         channel=data.get("uploader") or data.get("channel") or "Unknown Channel",
         duration_seconds=int(duration) if isinstance(duration, (int, float)) else None,
         duration_text=format_duration(duration),
@@ -994,6 +1062,7 @@ def parse_metadata(url: str, data: dict) -> VideoMetadata:
         has_separate_audio=has_sep,
         subtitles=subtitles,
         original_language=original_lang,
+        live_status=live_status,
     )
 
 
@@ -1076,6 +1145,7 @@ class YTDLPEngine:
         self._lock = threading.Lock()
         self._active_proc: subprocess.Popen | None = None
         self._cancelled = False
+        self._soft_interrupted = False
         self._fetch_lock = threading.Lock()
         self._active_fetch_proc: subprocess.Popen | None = None
         self._fetch_cancelled = False
@@ -1243,6 +1313,35 @@ class YTDLPEngine:
             )
         return parse_metadata(url, data)
 
+    def probe_live_status(self, url: str, *, use_cookies: bool = False) -> str | None:
+        """Non-invasively check current YouTube live_status without mutating active fetch state."""
+        try:
+            cmd = self._base_cmd(use_cookies=use_cookies) + [
+                "--dump-single-json", "--no-playlist", "--no-warnings", "--skip-download", url
+            ]
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=CREATE_NO_WINDOW,
+                env=self._env(),
+                timeout=30,
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                return None
+            data = json.loads(_decode_console_bytes(proc.stdout))
+            if not isinstance(data, dict):
+                return None
+            st = str(data.get("live_status") or "").strip().lower()
+            if not st:
+                if data.get("is_live") is True:
+                    st = "is_live"
+                elif data.get("was_live") is True:
+                    st = "was_live"
+            return st or None
+        except Exception:
+            return None
+
     def check_tier1_localization(
         self,
         meta: VideoMetadata,
@@ -1382,6 +1481,9 @@ class YTDLPEngine:
         has_separate_audio: bool = True,
         staging_dir: Path | None = None,
         use_cookies: bool | None = None,
+        use_aria2c: bool = True,
+        strict_quality: bool = False,
+        allow_resume: bool = True,
     ) -> list[str]:
         env = self.config.check_environment()
         effective_cookies = bool(job.force_cookies if use_cookies is None else use_cookies) and env.cookies_ok
@@ -1394,9 +1496,17 @@ class YTDLPEngine:
             safe_title = sanitize_windows_filename(job.title)
             if safe_title:
                 out_tmpl = f"{safe_title.replace('%', '%%')}.%(ext)s"
+        resuming = bool(allow_resume) and (
+            bool(job.is_resuming)
+            or (
+                stage_temp.is_dir()
+                and any(p.is_file() and p.suffix.lower() in (".part", ".aria2") for p in stage_temp.iterdir())
+            )
+        )
+        overwrite_flag = "--continue" if resuming else "--force-overwrites"
         cmd = self._base_cmd(use_cookies=effective_cookies) + [
             "--newline", "--progress", "--no-playlist", "--windows-filenames",
-            "--force-overwrites",
+            overwrite_flag,
             "--concurrent-fragments", str(threads),
             "--http-chunk-size", "10M",
             "-S", "proto:https",
@@ -1404,35 +1514,68 @@ class YTDLPEngine:
             "-P", f"home:{stage_out}",
             "-o", out_tmpl,
         ]
-        if env.aria2c_ok and self.config.aria2c_path is not None:
+        if use_aria2c and env.aria2c_ok and self.config.aria2c_path is not None:
+            aria_threads = min(threads, 4) if resuming else threads
+            aria_args = f"aria2c:-x {aria_threads} -s {aria_threads} -k 1M --min-split-size=1M --file-allocation=none --summary-interval=0 --console-log-level=warn"
+            if resuming:
+                aria_args = aria_args.replace("aria2c:", "aria2c:-c ", 1)
             cmd += [
                 "--downloader", "aria2c",
                 "--downloader-args",
-                f"aria2c:-x {threads} -s {threads} -k 1M --min-split-size=1M --file-allocation=none --summary-interval=0 --console-log-level=warn",
+                aria_args,
             ]
         audios = job.selected_audios
         v = job.video_option
+        has_explicit_hq = (not v.is_audio_only) and bool(v.height and v.height > 360)
+        explicit_audios = [a for a in audios if a.best_format_id and a.best_format_id != "bestaudio"]
+        has_explicit_audio = bool(explicit_audios)
+
+        def _strict_audio_selectors(a: AudioTrackOption) -> list[str]:
+            sels = [self._pick_audio_id(a, job.keep_mkv), a.best_format_id]
+            pl = _primary_lang(a.language)
+            if pl:
+                if not job.keep_mkv:
+                    sels += [f"ba[language^={pl}][ext=m4a]", f"ba[language^={pl}]"]
+                else:
+                    sels.append(f"ba[language^={pl}]")
+            return _dedup_format_list(sels)
+
         if v.is_audio_only:
             if len(audios) >= 2:
                 audio_ids = [self._pick_audio_id(a, job.keep_mkv) for a in audios]
                 best_audio_ids = [a.best_format_id for a in audios]
-                fmt = _dedup_format_chain([
-                    "+".join(audio_ids),
-                    "+".join(best_audio_ids),
-                    audio_ids[0],
-                    best_audio_ids[0],
-                    "bestaudio/best",
-                ])
+                if strict_quality:
+                    strict_parts = ["+".join(audio_ids), "+".join(best_audio_ids)]
+                    prim_langs = [_primary_lang(a.language) for a in audios]
+                    if all(prim_langs):
+                        strict_parts.append("+".join(f"ba[language^={pl}]" for pl in prim_langs))
+                    fmt = _dedup_format_chain(strict_parts)
+                else:
+                    fmt = _dedup_format_chain([
+                        "+".join(audio_ids),
+                        "+".join(best_audio_ids),
+                        audio_ids[0],
+                        best_audio_ids[0],
+                        "bestaudio/best",
+                    ])
                 cmd += ["--audio-multistreams", "-f", fmt]
                 cmd += self._audio_disposition_args(len(audios))
                 cmd += ["--merge-output-format", "mkv" if job.keep_mkv else "m4a"]
             else:
                 if len(audios) == 1:
-                    audio_id = self._pick_audio_id(audios[0], job.keep_mkv)
-                    fmt = _dedup_format_chain([audio_id, audios[0].best_format_id, "bestaudio", "best"])
+                    if strict_quality and has_explicit_audio:
+                        fmt = _dedup_format_chain(_strict_audio_selectors(audios[0]))
+                    else:
+                        audio_id = self._pick_audio_id(audios[0], job.keep_mkv)
+                        fmt = _dedup_format_chain(
+                            [audio_id, audios[0].best_format_id, "bestaudio"]
+                            + ([] if strict_quality else ["best"])
+                        )
                 else:
                     audio_id = "bestaudio" if job.keep_mkv else "bestaudio[ext=m4a]"
-                    fmt = _dedup_format_chain([audio_id, "bestaudio", "best"])
+                    fmt = _dedup_format_chain(
+                        [audio_id, "bestaudio"] + ([] if strict_quality else ["best"])
+                    )
                 cmd += ["-f", fmt]
                 if not job.keep_mkv:
                     cmd += ["-x", "--audio-format", "m4a"]
@@ -1441,7 +1584,62 @@ class YTDLPEngine:
             video_id = best_vid if job.keep_mkv else str(v.mp4_format_id or best_vid)
             b_fb = f"bv*[height<={v.height}]+ba/b[height<={v.height}]/bv*+ba/b" if v.height else "bv*+ba/b"
             is_portable_selector = bool(video_id and video_id.startswith("bv*"))
-            if is_portable_selector:
+            if strict_quality and (has_explicit_hq or has_explicit_audio):
+                if is_portable_selector:
+                    if has_explicit_hq:
+                        strict_vid = (
+                            video_id.replace("bv*[", "bv*[height>360][", 1)
+                            if "height>360" not in video_id
+                            else video_id
+                        )
+                        v_cands = _dedup_format_list([strict_vid, f"bv*[height>360][height<={v.height}]"])
+                    else:
+                        v_cands = [video_id]
+                else:
+                    v_cands = _dedup_format_list(
+                        [video_id, best_vid] + ([f"bv*[height={v.height}]"] if has_explicit_hq else [])
+                    )
+                if has_separate_audio:
+                    if len(audios) >= 2:
+                        cmd += ["--audio-multistreams"]
+                        audio_ids = [self._pick_audio_id(a, job.keep_mkv) for a in audios]
+                        best_audio_ids = [a.best_format_id for a in audios]
+                        a_combos = ["+".join(audio_ids), "+".join(best_audio_ids)]
+                        prim_langs = [_primary_lang(a.language) for a in audios]
+                        if all(prim_langs):
+                            a_combos.append("+".join(f"ba[language^={pl}]" for pl in prim_langs))
+                        fmt = _dedup_format_chain(
+                            [f"{vc}+{ac}" for vc in v_cands for ac in _dedup_format_list(a_combos)]
+                        )
+                        cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
+                        cmd += self._audio_disposition_args(len(audios))
+                    elif len(audios) == 1 and has_explicit_audio:
+                        a_cands = _strict_audio_selectors(audios[0])
+                        fmt = _dedup_format_chain([f"{vc}+{ac}" for vc in v_cands for ac in a_cands])
+                        cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
+                    else:
+                        a_cands = ["ba[ext=m4a]", "ba"] if not job.keep_mkv else ["ba"]
+                        mux_fb = (
+                            f"b[height>360][height<={v.height}]"
+                            if is_portable_selector
+                            else f"b[height={v.height}]"
+                        )
+                        fmt = _dedup_format_chain(
+                            [f"{vc}+{ac}" for vc in v_cands for ac in a_cands] + [mux_fb]
+                        )
+                        cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
+                else:
+                    mux_fb = (
+                        f"b[height>360][height<={v.height}]"
+                        if is_portable_selector
+                        else f"b[height={v.height}]"
+                    )
+                    fmt = _dedup_format_chain(
+                        ([video_id, best_vid] if not is_portable_selector else [video_id])
+                        + ([mux_fb] if has_explicit_hq else [])
+                    )
+                    cmd += ["-f", fmt, "--merge-output-format", "mkv" if job.keep_mkv else "mp4"]
+            elif is_portable_selector:
                 if has_separate_audio:
                     if len(audios) >= 2:
                         audio_ids = [self._pick_audio_id(a, job.keep_mkv) for a in audios]
@@ -1572,25 +1770,46 @@ class YTDLPEngine:
         on_progress: Callable[[DownloadProgress], None],
         on_log: Callable[[str], None],
         is_cancelled: Callable[[], bool] | None = None,
+        is_soft_interrupted: Callable[[], bool] | None = None,
+        use_aria2c: bool = True,
+        strict_quality: bool = False,
+        allow_resume: bool = True,
     ) -> tuple[JobStatus, str, str]:
         def _is_cancelled() -> bool:
             with self._lock:
                 local_cancel = self._cancelled
             return local_cancel or bool(is_cancelled is not None and is_cancelled())
 
+        def _is_soft() -> bool:
+            with self._lock:
+                local_soft = self._soft_interrupted
+            return local_soft or bool(is_soft_interrupted is not None and is_soft_interrupted())
+
         if _is_cancelled():
             return JobStatus.CANCELLED, t("err.cancelled_by_user"), ""
+        if _is_soft():
+            return JobStatus.PAUSED, "", ""
         try:
+            build_kw: dict[str, object] = {}
+            if not use_aria2c:
+                build_kw["use_aria2c"] = False
+            if strict_quality:
+                build_kw["strict_quality"] = True
+            if not allow_resume:
+                build_kw["allow_resume"] = False
             cmd = self.build_download_command(
                 job,
                 has_separate_audio,
                 staging_dir=staging_dir,
                 use_cookies=use_cookies,
+                **build_kw,
             )
         except RuntimeError as e:
             return JobStatus.FAILED, str(e), str(e)
         if _is_cancelled():
             return JobStatus.CANCELLED, t("err.cancelled_by_user"), ""
+        if _is_soft():
+            return JobStatus.PAUSED, "", ""
         (staging_dir / "tmp").mkdir(parents=True, exist_ok=True)
         (staging_dir / "out").mkdir(parents=True, exist_ok=True)
         _suppress_windows_error_dialogs()
@@ -1604,7 +1823,8 @@ class YTDLPEngine:
         with self._lock:
             self._active_proc = proc
             early_cancelled = self._cancelled or bool(is_cancelled is not None and is_cancelled())
-        if early_cancelled:
+            early_soft = self._soft_interrupted or bool(is_soft_interrupted is not None and is_soft_interrupted())
+        if early_cancelled or early_soft:
             self._terminate_proc(proc)
             try:
                 if proc.stdout is not None:
@@ -1618,7 +1838,9 @@ class YTDLPEngine:
             with self._lock:
                 if self._active_proc is proc:
                     self._active_proc = None
-            return JobStatus.CANCELLED, t("err.cancelled_by_user"), ""
+            if early_cancelled:
+                return JobStatus.CANCELLED, t("err.cancelled_by_user"), ""
+            return JobStatus.PAUSED, "", ""
 
         # Weighted overall progress: video stream dominates, audio tracks share the audio slice.
         n_audio = max(1, len(job.selected_audios))
@@ -1648,7 +1870,7 @@ class YTDLPEngine:
         assert proc.stdout is not None
         try:
             for raw in _iter_console_lines(proc.stdout):
-                if _is_cancelled():
+                if _is_cancelled() or _is_soft():
                     break
                 line = ANSI_ESCAPE_RE.sub("", _decode_console_bytes(raw)).strip()
                 if not line:
@@ -1659,13 +1881,18 @@ class YTDLPEngine:
                     recent_lines.append(line)
                     if len(recent_lines) > 20:
                         recent_lines.pop(0)
+                low_line = line.lower()
                 if (
                     line.startswith("ERROR")
                     or "HTTP Error" in line
                     or "aria2c exited" in line
+                    or "errorcode=22" in low_line
+                    or "status=403" in low_line
                     or _is_auth_restricted_error(line)
                 ):
                     last_error = line
+                    diag_lines.append(line)
+                elif "sabr" in low_line:
                     diag_lines.append(line)
                 if not parsed:
                     continue
@@ -1747,9 +1974,12 @@ class YTDLPEngine:
                 if self._active_proc is proc:
                     self._active_proc = None
                 cancelled = self._cancelled or bool(is_cancelled is not None and is_cancelled())
+                soft_int = self._soft_interrupted or bool(is_soft_interrupted is not None and is_soft_interrupted())
 
         if cancelled:
             return JobStatus.CANCELLED, t("err.cancelled_by_user"), ""
+        if soft_int:
+            return JobStatus.PAUSED, "", ""
         if code == 0:
             return JobStatus.COMPLETED, "", ""
         err_msg = last_error or t("err.exit_code", code=code)
@@ -1809,26 +2039,57 @@ class YTDLPEngine:
         force_cookies: bool = False,
         on_auth_required: Callable[[], bool] | None = None,
         is_cancelled: Callable[[], bool] | None = None,
+        is_soft_interrupted: Callable[[], bool] | None = None,
     ) -> tuple[JobStatus, str]:
         with self._lock:
             if is_cancelled is not None and is_cancelled():
                 self._cancelled = True
+                self._soft_interrupted = False
                 job.error_key = "err.cancelled_by_user"
                 job.error_kwargs = {}
                 return JobStatus.CANCELLED, t("err.cancelled_by_user")
+            if is_soft_interrupted is not None and is_soft_interrupted():
+                self._soft_interrupted = True
+                job.is_resuming = True
+                return JobStatus.PAUSED, ""
             self._cancelled = False
+            self._soft_interrupted = False
         staging_dir = get_job_staging_dir(job.job_id)
+        preserve_staging = False
         started_at = time.time()
+        env_initial = self.config.check_environment()
         use_cookies = bool(force_cookies or job.force_cookies)
-        used_cookies = use_cookies and self.config.check_environment().cookies_ok
-        def _run_attempt(cur_cookies: bool) -> tuple[JobStatus, str, str]:
+        used_cookies = use_cookies and env_initial.cookies_ok
+        aria2c_enabled = bool(env_initial.aria2c_ok and self.config.aria2c_path is not None)
+        aria2c_failed_403 = False
+        used_strict_cookies = False
+
+        def _is_soft() -> bool:
+            with self._lock:
+                local_soft = self._soft_interrupted
+            return local_soft or bool(is_soft_interrupted is not None and is_soft_interrupted())
+
+        def _run_attempt(
+            cur_cookies: bool,
+            *,
+            use_aria2c: bool = True,
+            strict_quality: bool = False,
+            allow_resume: bool = True,
+        ) -> tuple[JobStatus, str, str]:
+            kwargs: dict[str, object] = {}
             if is_cancelled is not None:
-                return self._execute_download_attempt(
-                    job, has_separate_audio, staging_dir, cur_cookies, on_progress, on_log,
-                    is_cancelled=is_cancelled,
-                )
+                kwargs["is_cancelled"] = is_cancelled
+            if is_soft_interrupted is not None:
+                kwargs["is_soft_interrupted"] = is_soft_interrupted
+            if not use_aria2c:
+                kwargs["use_aria2c"] = False
+            if strict_quality:
+                kwargs["strict_quality"] = True
+            if not allow_resume:
+                kwargs["allow_resume"] = False
             return self._execute_download_attempt(
                 job, has_separate_audio, staging_dir, cur_cookies, on_progress, on_log,
+                **kwargs,
             )
 
         try:
@@ -1837,18 +2098,70 @@ class YTDLPEngine:
                 job.error_key = "err.cancelled_by_user"
                 job.error_kwargs = {}
                 return JobStatus.CANCELLED, t("err.cancelled_by_user")
+            if status == JobStatus.PAUSED or _is_soft():
+                preserve_staging = True
+                job.is_resuming = True
+                return JobStatus.PAUSED, ""
+            if status == JobStatus.FAILED:
+                translated = translate_error(diag or msg, used_cookies=used_cookies)
+                # Phase 1: retry anonymously without aria2c before touching cookies.txt
+                if not use_cookies and aria2c_enabled and _is_aria2c_403_or_exit22(diag or msg, translated):
+                    aria2c_failed_403 = True
+                    on_log(t("log.aria2_native_retry"))
+                    stage_tmp = staging_dir / "tmp"
+                    if stage_tmp.is_dir():
+                        for p in stage_tmp.iterdir():
+                            if p.is_file() and p.suffix.lower() == ".aria2":
+                                try:
+                                    p.unlink()
+                                except OSError:
+                                    pass
+                    status, msg, diag = _run_attempt(False, use_aria2c=False)
+                    if status == JobStatus.CANCELLED or (is_cancelled is not None and is_cancelled()):
+                        job.error_key = "err.cancelled_by_user"
+                        job.error_kwargs = {}
+                        return JobStatus.CANCELLED, t("err.cancelled_by_user")
+                    if status == JobStatus.PAUSED or _is_soft():
+                        preserve_staging = True
+                        job.is_resuming = True
+                        return JobStatus.PAUSED, ""
+                    if status == JobStatus.FAILED and _is_resume_range_error(diag or msg):
+                        if stage_tmp.is_dir():
+                            partials = [
+                                p for p in stage_tmp.iterdir()
+                                if p.is_file() and p.suffix.lower() in (".part", ".aria2")
+                            ]
+                            if partials:
+                                for p in partials:
+                                    try:
+                                        p.unlink()
+                                    except OSError:
+                                        pass
+                                status, msg, diag = _run_attempt(False, use_aria2c=False, allow_resume=False)
+                                if status == JobStatus.CANCELLED or (is_cancelled is not None and is_cancelled()):
+                                    job.error_key = "err.cancelled_by_user"
+                                    job.error_kwargs = {}
+                                    return JobStatus.CANCELLED, t("err.cancelled_by_user")
+                                if status == JobStatus.PAUSED or _is_soft():
+                                    preserve_staging = True
+                                    job.is_resuming = True
+                                    return JobStatus.PAUSED, ""
             if status == JobStatus.FAILED:
                 translated = translate_error(diag or msg, used_cookies=used_cookies)
                 is_auth_or_block = (
                     translated.category in (ErrorCategory.AUTH_REQUIRED, ErrorCategory.HTTP_BLOCKED)
                     or _is_auth_restricted_error(diag or msg)
                 )
+                # Phase 2: cookies.txt fallback with strict quality/audio constraints
                 if not use_cookies and is_auth_or_block:
                     if self.config.check_environment().cookies_ok:
                         on_log(t("log.auth_retry"))
                         cleanup_staging_dir(staging_dir)
                         used_cookies = True
-                        status, msg, diag = _run_attempt(True)
+                        used_strict_cookies = True
+                        status, msg, diag = _run_attempt(
+                            True, use_aria2c=not aria2c_failed_403, strict_quality=True
+                        )
                     elif translated.category == ErrorCategory.AUTH_REQUIRED and on_auth_required is not None:
                         if not on_auth_required() or not self.config.check_environment().cookies_ok:
                             cleanup_staging_dir(staging_dir)
@@ -1860,23 +2173,46 @@ class YTDLPEngine:
                             job.error_key = "err.cancelled_by_user"
                             job.error_kwargs = {}
                             return JobStatus.CANCELLED, t("err.cancelled_by_user")
+                        if _is_soft():
+                            preserve_staging = True
+                            job.is_resuming = True
+                            return JobStatus.PAUSED, ""
                         on_log(t("log.auth_loaded_retry"))
                         cleanup_staging_dir(staging_dir)
                         used_cookies = True
-                        status, msg, diag = _run_attempt(True)
+                        used_strict_cookies = True
+                        status, msg, diag = _run_attempt(
+                            True, use_aria2c=not aria2c_failed_403, strict_quality=True
+                        )
 
             if status == JobStatus.CANCELLED or (is_cancelled is not None and is_cancelled()):
                 job.error_key = "err.cancelled_by_user"
                 job.error_kwargs = {}
                 return JobStatus.CANCELLED, t("err.cancelled_by_user")
+            if status == JobStatus.PAUSED or _is_soft():
+                preserve_staging = True
+                job.is_resuming = True
+                return JobStatus.PAUSED, ""
 
             if status == JobStatus.COMPLETED:
                 moved = self._move_staged_outputs(staging_dir / "out", job)
                 job.output_path = moved or self.resolve_output_path(job, started_at=started_at)
+                job.is_resuming = False
                 return status, msg
 
             if status == JobStatus.FAILED:
                 final_t = translate_error(diag or msg, used_cookies=used_cookies)
+                if (
+                    used_strict_cookies
+                    and _job_has_strict_constraints(job)
+                    and _is_cookies_sabr_or_format_error(diag or msg, final_t)
+                ):
+                    warn_msg = t("err.cookies_sabr_downgrade")
+                    on_log(warn_msg)
+                    job.raw_error_log = diag or msg
+                    job.error_key = "err.cookies_sabr_downgrade"
+                    job.error_kwargs = {}
+                    return JobStatus.FAILED, warn_msg
                 job.raw_error_log = final_t.raw_log or diag or msg
                 job.error_key = final_t.reason_key
                 job.error_kwargs = dict(final_t.reason_kwargs)
@@ -1884,7 +2220,23 @@ class YTDLPEngine:
 
             return status, msg
         finally:
-            cleanup_staging_dir(staging_dir)
+            if not preserve_staging:
+                cleanup_staging_dir(staging_dir)
+
+    def soft_interrupt_active_download(self) -> bool:
+        """Stop active yt-dlp process tree cleanly WITHOUT deleting .part temp files."""
+        with self._lock:
+            self._soft_interrupted = True
+            proc = self._active_proc
+        if proc is None:
+            return False
+        try:
+            if proc.poll() is not None:
+                return False
+        except Exception:
+            pass
+        self._terminate_proc(proc)
+        return True
 
     def cancel_active_download(self) -> bool:
         """Kill the active yt-dlp process tree (including child ffmpeg.exe)."""

@@ -25,7 +25,6 @@
   "top.dialog.import_title": "Імпорт cookies",
   "top.dialog.import_msg": "Скопіювати цей файл у теку програми як cookies.txt?\n\n{dest}\n\nНатисніть «Ні», щоб використовувати файл із поточного розташування.",
   "top.dialog.copy_failed": "Помилка копіювання",
-
   "url.placeholder": "Вставте URL відео YouTube…",
   "url.btn.fetch": "Знайти",
   "url.btn.paste_fetch": "Вставити й знайти",
@@ -35,7 +34,6 @@
   "url.menu.paste_fetch": "Вставити й знайти",
   "url.menu.copy": "Копіювати",
   "url.menu.clear": "Очистити",
-
   "media.no_video": "Відео не завантажено",
   "media.paste_begin": "Вставте URL вище, щоб почати.",
   "media.video_quality": "Якість відео",
@@ -60,6 +58,13 @@
   "media.localize_try_tomorrow": "Спробуйте завтра о {time}",
   "media.remove_ads": "Прибрати вбудовану рекламу (якість залежить від спільноти SponsorBlock)",
   "media.btn.download": "Завантажити",
+  "media.btn.download_when_finished": "Завантажити як тільки завершиться",
+  "queue.waiting_live": "Чекаю на завершення трансляції/прем'єри...",
+  "queue.status.paused": "На паузі",
+  "queue.status.waiting_live": "Очікування",
+  "queue.btn.pause": "Пауза",
+  "queue.btn.resume": "Продовжити",
+  "queue.btn.download_now": "Завантажити зараз",
   "media.fetching": "Отримання метаданих…",
   "media.load_error": "Не вдалося завантажити відео",
   "media.fetch_cancelled": "Пошук скасовано",
@@ -67,7 +72,6 @@
   "media.channel_prefix": "Канал: {channel}",
   "media.duration_prefix": "Тривалість: {duration}",
   "media.duration_live": "Трансляція / Невідомо",
-
   "queue.header": "Черга завантажень",
   "queue.btn.open_folder": "Відкрити теку",
   "queue.btn.clear_finished": "Очистити завершені",
@@ -97,7 +101,6 @@
   "queue.log.copy_selected": "Копіювати вибране",
   "queue.log.copy_all": "Копіювати всі логи",
   "queue.log.clear": "Очистити логи",
-
   "dialog.btn.cancel": "Скасувати",
   "dialog.btn.close": "Закрити",
   "dialog.btn.ok": "OK",
@@ -139,7 +142,6 @@
   "dialog.tools.btn_refresh": "Оновити статус",
   "dialog.tools.cookies_cleared": "Cookies вимкнено для цього сеансу.",
   "dialog.tools.cookies_none": "cookies.txt не активний (анонімний режим)",
-
   "err.dep_missing": "Відсутній обов'язковий компонент (yt-dlp або ffmpeg). Скористайтеся посібником або натисніть «Оновити».",
   "err.yt_dlp_missing": "yt-dlp не знайдено у теці програми чи системному PATH.",
   "err.geo_restricted": "Це відео має регіональне обмеження й недоступне у вашій країні.",
@@ -165,7 +167,6 @@
   "err.update_finished": "Оновлення завершено.",
   "err.could_not_run_ytdlp": "Не вдалося запустити yt-dlp: {err}",
   "err.download_failed": "Помилка завантаження.",
-
   "log.base_dir": "Базова тека: {path}",
   "log.ytdlp_ready": "yt-dlp готовий ({source})",
   "log.ytdlp_missing": "yt-dlp не знайдено у теці програми чи системному PATH.",
@@ -305,5 +306,8 @@
   "log.playlist_loaded": "Плейлист завантажено: {title} ({count} відео)",
   "log.playlist_cancelled": "Налаштування плейлиста скасовано.",
   "log.playlist_skipped": "Пропущено відео з плейлиста: {title}",
-  "log.playlist_finished": "Налаштування плейлиста завершено."
+  "log.playlist_finished": "Налаштування плейлиста завершено.",
+  "log.aria2_native_retry": "[download] aria2c повернув HTTP 403 / код 22 — повторна анонімна спроба через вбудований завантажувач yt-dlp...",
+  "err.cookies_sabr_downgrade": "Обрана якість або дубльована аудіодоріжка недоступні з cookies.txt (обмеження YouTube SABR) — скасовано, щоб уникнути зниження до 360p.",
+  "console.errors_count": "Помилок: {count}"
 }

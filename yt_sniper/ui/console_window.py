@@ -8,6 +8,7 @@ import customtkinter as ctk
 
 from ..config import THEME, get_icon_path
 from ..i18n import t
+from .dialogs import clamp_window_position, get_screen_work_area
 
 
 class ConsoleLogWindow(ctk.CTkToplevel):
@@ -19,10 +20,12 @@ class ConsoleLogWindow(ctk.CTkToplevel):
         initial_lines: Iterable[str] = (),
         on_clear: Callable[[], None] | None = None,
         on_closed: Callable[[], None] | None = None,
+        initial_error_count: int = 0,
     ) -> None:
         super().__init__(master, fg_color=THEME["bg"])
         self._on_clear = on_clear
         self._on_closed = on_closed
+        self._error_count: int = max(0, int(initial_error_count))
         self._destroyed = False
         self._reveal_gen = 0
         self._reveal_after_id: str | None = None
@@ -63,14 +66,29 @@ class ConsoleLogWindow(ctk.CTkToplevel):
         )
         toolbar.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 6))
         toolbar.columnconfigure(0, weight=1)
+        self.toolbar = toolbar
+
+        header_wrap = ctk.CTkFrame(toolbar, fg_color="transparent")
+        header_wrap.grid(row=0, column=0, padx=12, pady=8, sticky="w")
 
         self.header_lbl = ctk.CTkLabel(
-            toolbar,
+            header_wrap,
             text=t("top.btn.console"),
             font=ctk.CTkFont(size=14, weight="bold"),
             anchor="w",
         )
-        self.header_lbl.grid(row=0, column=0, padx=12, pady=8, sticky="ew")
+        self.header_lbl.pack(side="left")
+
+        self.error_badge_lbl = ctk.CTkLabel(
+            header_wrap,
+            text="",
+            corner_radius=8,
+            height=24,
+            padx=10,
+            fg_color=THEME["error"],
+            text_color="#FFFFFF",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        )
 
         self.copy_all_btn = ctk.CTkButton(
             toolbar,
@@ -126,6 +144,7 @@ class ConsoleLogWindow(ctk.CTkToplevel):
             self.textbox.insert("end", "\n".join(lines) + "\n")
             self.textbox.see("end")
             self.textbox.configure(state="disabled")
+        self._refresh_error_badge()
 
     # ----------------------------------------------------------------- helpers
     def _apply_icon(self, icon_path: str) -> None:
@@ -170,17 +189,35 @@ class ConsoleLogWindow(ctk.CTkToplevel):
             return
         try:
             self.update_idletasks()
+            try:
+                scale = float(self._get_window_scaling()) or 1.0
+            except Exception:
+                scale = 1.0
+            actual_w = self.winfo_width() if self.winfo_width() > 1 else 0
+            actual_h = self.winfo_height() if self.winfo_height() > 1 else 0
+            phys_w = max(int(round(self._win_w * scale)), actual_w, int(self.winfo_reqwidth() or 0))
+            phys_h = max(int(round(self._win_h * scale)), actual_h, int(self.winfo_reqheight() or 0))
+
             m = self.master
-            if m is not None and m.winfo_exists():
+            m_ok = False
+            if m is not None:
+                try:
+                    m_ok = bool(m.winfo_exists())
+                except Exception:
+                    m_ok = False
+            work_area = get_screen_work_area(m if m_ok else self)
+            wl, wt, wr, wb = work_area
+            if m_ok:
                 mx = m.winfo_rootx()
                 my = m.winfo_rooty()
-                mw = m.winfo_width() or self._win_w
-                mh = m.winfo_height() or self._win_h
-                x = max(0, mx + (mw - self._win_w) // 2)
-                y = max(0, my + (mh - self._win_h) // 2)
+                mw = m.winfo_width() or phys_w
+                mh = m.winfo_height() or phys_h
+                raw_x = mx + (mw - phys_w) // 2
+                raw_y = my + (mh - phys_h) // 2
             else:
-                x = max(0, (self.winfo_screenwidth() - self._win_w) // 2)
-                y = max(0, (self.winfo_screenheight() - self._win_h) // 2)
+                raw_x = wl + ((wr - wl) - phys_w) // 2
+                raw_y = wt + ((wb - wt) - phys_h) // 2
+            x, y = clamp_window_position(raw_x, raw_y, phys_w, phys_h, work_area)
             self.geometry(f"{self._win_w}x{self._win_h}+{x}+{y}")
         except Exception:
             pass
@@ -360,6 +397,35 @@ class ConsoleLogWindow(ctk.CTkToplevel):
         except Exception:
             pass
 
+    @property
+    def error_count(self) -> int:
+        return self._error_count
+
+    def set_error_count(self, count: int) -> None:
+        self._error_count = max(0, int(count))
+        self._refresh_error_badge()
+
+    def _refresh_error_badge(self) -> None:
+        if self._destroyed:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+            if self._error_count > 0:
+                self.error_badge_lbl.configure(
+                    text=t("console.errors_count", count=self._error_count)
+                )
+                if not self.error_badge_lbl.winfo_manager():
+                    self.error_badge_lbl.pack(side="left", padx=(10, 0))
+                self.toolbar.configure(border_color=THEME["error"])
+            else:
+                self.error_badge_lbl.configure(text="")
+                if self.error_badge_lbl.winfo_manager():
+                    self.error_badge_lbl.pack_forget()
+                self.toolbar.configure(border_color=THEME["border"])
+        except Exception:
+            pass
+
     def apply_language(self) -> None:
         if self._destroyed:
             return
@@ -370,6 +436,7 @@ class ConsoleLogWindow(ctk.CTkToplevel):
             self.header_lbl.configure(text=t("top.btn.console"))
             self.copy_all_btn.configure(text=t("queue.log.copy_all"))
             self.clear_btn.configure(text=t("queue.log.clear"))
+            self._refresh_error_badge()
             old_menu = getattr(self, "_context_menu", None)
             if old_menu is not None:
                 try:

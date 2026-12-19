@@ -25,7 +25,6 @@
   "top.dialog.import_title": "cookies आयात करें",
   "top.dialog.import_msg": "क्या इस फ़ाइल को ऐप फ़ोल्डर में cookies.txt के रूप में कॉपी करें?\n\n{dest}\n\nइसके वर्तमान स्थान से उपयोग करने के लिए 'नहीं' चुनें।",
   "top.dialog.copy_failed": "कॉपी विफल",
-
   "url.placeholder": "YouTube URL पेस्ट करें…",
   "url.btn.fetch": "लाएं",
   "url.btn.paste_fetch": "पेस्ट करें और लाएं",
@@ -35,7 +34,6 @@
   "url.menu.paste_fetch": "पेस्ट करें और लाएं",
   "url.menu.copy": "कॉपी करें",
   "url.menu.clear": "साफ़ करें",
-
   "media.no_video": "कोई वीडियो लोड नहीं",
   "media.paste_begin": "शुरू करने के लिए ऊपर URL पेस्ट करें।",
   "media.video_quality": "वीडियो गुणवत्ता",
@@ -60,6 +58,13 @@
   "media.localize_try_tomorrow": "कल {time} बजे फिर से प्रयास करें",
   "media.remove_ads": "एम्बेडेड विज्ञापन हटाएं (सटीकता SponsorBlock समुदाय पर निर्भर करती है)",
   "media.btn.download": "डाउनलोड",
+  "media.btn.download_when_finished": "समाप्त होने पर डाउनलोड करें",
+  "queue.waiting_live": "स्ट्रीम/प्रीमियर समाप्त होने की प्रतीक्षा...",
+  "queue.status.paused": "रुका हुआ",
+  "queue.status.waiting_live": "प्रतीक्षा",
+  "queue.btn.pause": "रोकें",
+  "queue.btn.resume": "जारी रखें",
+  "queue.btn.download_now": "अभी डाउनलोड करें",
   "media.fetching": "मेटाडेटा लाया जा रहा है…",
   "media.load_error": "वीडियो लोड नहीं हो सका",
   "media.fetch_cancelled": "प्राप्ति रद्द की गई",
@@ -67,7 +72,6 @@
   "media.channel_prefix": "चैनल: {channel}",
   "media.duration_prefix": "अवधि: {duration}",
   "media.duration_live": "लाइव / अज्ञात",
-
   "queue.header": "डाउनलोड कतार",
   "queue.btn.open_folder": "फ़ोल्डर खोलें",
   "queue.btn.clear_finished": "पूर्ण हटाएं",
@@ -97,7 +101,6 @@
   "queue.log.copy_selected": "चयनित कॉपी करें",
   "queue.log.copy_all": "सभी लॉग कॉपी करें",
   "queue.log.clear": "लॉग साफ़ करें",
-
   "dialog.btn.cancel": "रद्द करें",
   "dialog.btn.close": "बंद करें",
   "dialog.btn.ok": "OK",
@@ -139,7 +142,6 @@
   "dialog.tools.btn_refresh": "स्थिति रीफ्रेश करें",
   "dialog.tools.cookies_cleared": "इस सत्र के लिए cookies हटाए गए।",
   "dialog.tools.cookies_none": "कोई cookies.txt सक्रिय नहीं (अनाम मोड)",
-
   "err.dep_missing": "आवश्यक घटक (yt-dlp या ffmpeg) अनुपस्थित है। सहायता गाइड देखें या रीलोड दबाएं।",
   "err.yt_dlp_missing": "ऐप फ़ोल्डर या सिस्टम PATH में yt-dlp नहीं मिला।",
   "err.geo_restricted": "यह वीडियो क्षेत्र-प्रतिबंधित है और आपके देश में उपलब्ध नहीं है।",
@@ -165,7 +167,6 @@
   "err.update_finished": "अपडेट पूर्ण हुआ।",
   "err.could_not_run_ytdlp": "yt-dlp नहीं चल सका: {err}",
   "err.download_failed": "डाउनलोड विफल।",
-
   "log.base_dir": "आधार फ़ोल्डर: {path}",
   "log.ytdlp_ready": "yt-dlp तैयार ({source})",
   "log.ytdlp_missing": "ऐप फ़ोल्डर या सिस्टम PATH में yt-dlp नहीं मिला।",
@@ -305,5 +306,8 @@
   "log.playlist_loaded": "प्लेलिस्ट लोड हुई: {title} ({count} वीडियो)",
   "log.playlist_cancelled": "प्लेलिस्ट प्रक्रिया रद्द की गई।",
   "log.playlist_skipped": "प्लेलिस्ट वीडियो छोड़ा गया: {title}",
-  "log.playlist_finished": "प्लेलिस्ट कॉन्फ़िगरेशन पूरा हुआ।"
+  "log.playlist_finished": "प्लेलिस्ट कॉन्फ़िगरेशन पूरा हुआ।",
+  "log.aria2_native_retry": "[download] aria2c ने HTTP 403 / कोड 22 लौटाया — yt-dlp नेटिव डाउनलोडर के साथ गुमनाम रूप से पुनः प्रयास किया जा रहा है...",
+  "err.cookies_sabr_downgrade": "चयनित गुणवत्ता या डब ऑडियो ट्रैक cookies.txt के साथ उपलब्ध नहीं है (YouTube SABR प्रतिबंध) — 360p पर डाउनग्रेड करने से इनकार किया गया।",
+  "console.errors_count": "त्रुटियाँ: {count}"
 }

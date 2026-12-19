@@ -62,7 +62,29 @@ def _is_error_log_line(line: str, is_error: bool = False) -> bool:
     if is_error:
         return True
     stripped = (line or "").lstrip()
-    return stripped.startswith(("ERROR:", "✖"))
+    return stripped.startswith("✖")
+
+
+def _is_critical_auto_update_log(msg: str) -> bool:
+    low = (msg or "").lower()
+    if not low.startswith("[auto-update]"):
+        return False
+    if any(
+        phrase in low
+        for phrase in (
+            "no available upgrade found",
+            "no newer package versions",
+            "no applicable upgrade found",
+            "no installed package found",
+            "up to date",
+            "skipped",
+        )
+    ):
+        return False
+    return any(
+        pat in low
+        for pat in ("environment probe failed:", " update failed:", " error:")
+    )
 
 
 class YTSniperApp(ctk.CTk):
@@ -90,6 +112,7 @@ class YTSniperApp(ctk.CTk):
         self._console_window: ConsoleLogWindow | None = None
         self._lang_overlay: ctk.CTkFrame | None = None
         self._log_buffer: deque[str] = deque(maxlen=2000)
+        self._critical_error_count: int = 0
         self._reveal_after_id: str | None = None
         try:
             self.attributes("-alpha", 0.0)
@@ -173,6 +196,10 @@ class YTSniperApp(ctk.CTk):
             on_cancel_all=self._cancel_all_jobs,
             on_clear_logs=self.clear_logs,
             on_retry=self.retry_job,
+            on_pause=self._pause_active_job,
+            on_resume=self._resume_paused_job,
+            on_download_now=self._download_job_now,
+            get_queue_order=self.queue.get_pending_order,
         )
         self.queue_panel.grid(row=3, column=0, sticky="nsew", padx=14, pady=(6, 12))
 
@@ -216,7 +243,9 @@ class YTSniperApp(ctk.CTk):
         def _worker() -> None:
             run_background_auto_updates(
                 self.config_,
-                on_log=lambda msg: self.ui_call(lambda m=msg: self.log(m)),
+                on_log=lambda msg: self.ui_call(
+                    lambda m=msg: self.log(m, is_error=_is_critical_auto_update_log(m))
+                ),
                 on_updated=lambda: self.ui_call(self._on_env_changed),
             )
 
@@ -440,25 +469,37 @@ class YTSniperApp(ctk.CTk):
         except (RuntimeError, Exception):
             pass
 
+    @property
+    def critical_error_count(self) -> int:
+        return self._critical_error_count
+
+    def _sync_console_error_count(self) -> None:
+        if hasattr(self, "top_bar"):
+            self.top_bar.set_console_error_count(self._critical_error_count)
+        win = getattr(self, "_console_window", None)
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.set_error_count(self._critical_error_count)
+            except Exception:
+                pass
+
     def log(self, line: str, is_error: bool = False) -> None:
         self._log_buffer.append(line)
         win = getattr(self, "_console_window", None)
         if win is not None and win.winfo_exists():
             win.append_line(line)
-        elif (
-            hasattr(self, "top_bar")
-            and not self.top_bar.has_console_error_indicator
-            and _is_error_log_line(line, is_error=is_error)
-        ):
-            self.top_bar.set_console_error_indicator(True)
+        if _is_error_log_line(line, is_error=is_error):
+            self._critical_error_count += 1
+            self._sync_console_error_count()
 
     def clear_logs(self) -> None:
         self._log_buffer.clear()
+        self._critical_error_count = 0
         win = getattr(self, "_console_window", None)
         if win is not None and win.winfo_exists():
             win.clear_display()
-        if hasattr(self, "top_bar"):
-            self.top_bar.set_console_error_indicator(False)
+        self._sync_console_error_count()
 
     def _on_console_closed(self) -> None:
         self._console_window = None
@@ -466,10 +507,9 @@ class YTSniperApp(ctk.CTk):
     def open_console_window(self) -> ConsoleLogWindow | None:
         if self._closing:
             return None
-        if hasattr(self, "top_bar"):
-            self.top_bar.set_console_error_indicator(False)
         win = self._console_window
         if win is not None and win.winfo_exists():
+            win.set_error_count(self._critical_error_count)
             win.show()
             return win
         win = ConsoleLogWindow(
@@ -477,6 +517,7 @@ class YTSniperApp(ctk.CTk):
             initial_lines=list(self._log_buffer),
             on_clear=self.clear_logs,
             on_closed=self._on_console_closed,
+            initial_error_count=self._critical_error_count,
         )
         self._console_window = win
         win.show()
@@ -583,6 +624,18 @@ class YTSniperApp(ctk.CTk):
         self.url_bar.set_queue_mode(busy)
         self.media_card.set_queue_mode(busy)
         self.queue_panel.set_cancel_all_enabled(busy)
+
+    def _pause_active_job(self, job_id: str) -> None:
+        self.queue.pause_job(job_id)
+        self._sync_queue_mode()
+
+    def _resume_paused_job(self, job_id: str) -> None:
+        self.queue.resume_job(job_id)
+        self._sync_queue_mode()
+
+    def _download_job_now(self, job_id: str) -> None:
+        self.queue.prioritize_job(job_id)
+        self._sync_queue_mode()
 
     def _cancel_all_jobs(self) -> list[str]:
         ids = self.queue.cancel_all()

@@ -5,6 +5,7 @@ import os
 import queue
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
@@ -70,6 +71,96 @@ def launch_winget_install(winget_id: str) -> subprocess.Popen | None:
     return subprocess.Popen(build_winget_command(winget_id), creationflags=creationflags)
 
 
+class _RECT(ctypes.Structure):
+    _fields_ = [
+        ("left", ctypes.c_long),
+        ("top", ctypes.c_long),
+        ("right", ctypes.c_long),
+        ("bottom", ctypes.c_long),
+    ]
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_ulong),
+        ("rcMonitor", _RECT),
+        ("rcWork", _RECT),
+        ("dwFlags", ctypes.c_ulong),
+    ]
+
+
+_MONITOR_DEFAULTTONEAREST = 2
+_SPI_GETWORKAREA = 0x0030
+
+
+def get_screen_work_area(widget: tk.Misc | None) -> tuple[int, int, int, int]:
+    """Return (left, top, right, bottom) of the visible screen work area excluding taskbar."""
+    if sys.platform == "win32" and hasattr(ctypes, "windll"):
+        try:
+            user32 = ctypes.windll.user32
+            if widget is not None:
+                try:
+                    if widget.winfo_exists():
+                        raw_hwnd = widget.winfo_id()
+                        user32.GetParent.argtypes = [ctypes.c_void_p]
+                        user32.GetParent.restype = ctypes.c_void_p
+                        hwnd = user32.GetParent(ctypes.c_void_p(raw_hwnd)) or ctypes.c_void_p(raw_hwnd)
+                        user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+                        user32.MonitorFromWindow.restype = ctypes.c_void_p
+                        hmon = user32.MonitorFromWindow(hwnd, _MONITOR_DEFAULTTONEAREST)
+                        if hmon:
+                            mi = _MONITORINFO()
+                            mi.cbSize = ctypes.sizeof(_MONITORINFO)
+                            user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MONITORINFO)]
+                            user32.GetMonitorInfoW.restype = ctypes.c_int
+                            if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                                r = mi.rcWork
+                                if r.right > r.left and r.bottom > r.top:
+                                    return (int(r.left), int(r.top), int(r.right), int(r.bottom))
+                except Exception:
+                    pass
+            rect = _RECT()
+            user32.SystemParametersInfoW.argtypes = [
+                ctypes.c_uint,
+                ctypes.c_uint,
+                ctypes.c_void_p,
+                ctypes.c_uint,
+            ]
+            user32.SystemParametersInfoW.restype = ctypes.c_int
+            if user32.SystemParametersInfoW(_SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
+                if rect.right > rect.left and rect.bottom > rect.top:
+                    return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+        except Exception:
+            pass
+    try:
+        sw = int(widget.winfo_screenwidth()) if widget is not None else 1280
+        sh = int(widget.winfo_screenheight()) if widget is not None else 720
+    except Exception:
+        sw, sh = 1280, 720
+    return (0, 0, sw, max(200, sh - 60))
+
+
+def clamp_window_position(
+    x: int,
+    y: int,
+    win_w: int,
+    win_h: int,
+    work_area: tuple[int, int, int, int],
+    *,
+    margin: int = 12,
+    bottom_margin: int = 48,
+) -> tuple[int, int]:
+    """Clamp top-left (x, y) so a window stays within the visible work area."""
+    work_left, work_top, work_right, work_bottom = work_area
+    min_x = work_left + margin
+    max_x = max(min_x, work_right - int(win_w) - margin)
+    min_y = work_top + margin
+    max_y = max(min_y, work_bottom - int(win_h) - bottom_margin)
+    cx = max(min_x, min(int(x), max_x))
+    cy = max(min_y, min(int(y), max_y))
+    return cx, cy
+
+
 class DarkModal(ctk.CTkToplevel):
     """Base dark-themed modal dialog centered over its parent window."""
 
@@ -81,6 +172,7 @@ class DarkModal(ctk.CTkToplevel):
             except Exception:
                 pass
         self.result: str = "cancel"
+        self._finished: bool = False
         self._modal_w = width
         self._modal_h = height
         self.title(title)
@@ -121,17 +213,35 @@ class DarkModal(ctk.CTkToplevel):
             return
         try:
             self.update_idletasks()
+            try:
+                scale = float(self._get_window_scaling()) or 1.0
+            except Exception:
+                scale = 1.0
+            actual_w = self.winfo_width() if self.winfo_width() > 1 else 0
+            actual_h = self.winfo_height() if self.winfo_height() > 1 else 0
+            phys_w = max(int(round(self._modal_w * scale)), actual_w, int(self.winfo_reqwidth() or 0))
+            phys_h = max(int(round(self._modal_h * scale)), actual_h, int(self.winfo_reqheight() or 0))
+
             m = self.master
-            if m is not None and m.winfo_exists():
+            m_ok = False
+            if m is not None:
+                try:
+                    m_ok = bool(m.winfo_exists())
+                except Exception:
+                    m_ok = False
+            work_area = get_screen_work_area(m if m_ok else self)
+            wl, wt, wr, wb = work_area
+            if m_ok:
                 mx = m.winfo_rootx()
                 my = m.winfo_rooty()
-                mw = m.winfo_width() or self._modal_w
-                mh = m.winfo_height() or self._modal_h
-                x = max(0, mx + (mw - self._modal_w) // 2)
-                y = max(0, my + (mh - self._modal_h) // 2)
+                mw = m.winfo_width() or phys_w
+                mh = m.winfo_height() or phys_h
+                raw_x = mx + (mw - phys_w) // 2
+                raw_y = my + (mh - phys_h) // 2
             else:
-                x = 120
-                y = 120
+                raw_x = wl + ((wr - wl) - phys_w) // 2
+                raw_y = wt + ((wb - wt) - phys_h) // 2
+            x, y = clamp_window_position(raw_x, raw_y, phys_w, phys_h, work_area)
             self.geometry(f"{self._modal_w}x{self._modal_h}+{x}+{y}")
         except Exception:
             self.geometry(f"{self._modal_w}x{self._modal_h}")
@@ -143,24 +253,47 @@ class DarkModal(ctk.CTkToplevel):
             except Exception:
                 pass
             self._icon_after_id = None
+        try:
+            self.grab_release()
+        except Exception:
+            pass
         super().destroy()
 
     def _finish(self, result: str) -> None:
+        if self._finished:
+            return
+        self._finished = True
         self.result = result
         try:
             self.grab_release()
         except Exception:
             pass
-        self.destroy()
+        try:
+            if self.winfo_exists():
+                self.destroy()
+        except Exception:
+            pass
 
     def show(self) -> str:
         self._center_over_master()
         try:
             self.grab_set()
-            self.focus_set()
+            if not getattr(self.master, "_start_hidden", False):
+                try:
+                    self.focus_force()
+                except Exception:
+                    self.focus_set()
+            else:
+                self.focus_set()
         except Exception:
             pass
-        self.wait_window(self)
+        try:
+            self.wait_window(self)
+        finally:
+            try:
+                self.grab_release()
+            except Exception:
+                pass
         return self.result
 
 
@@ -488,10 +621,22 @@ class _RevealDarkModal(DarkModal):
 
         try:
             self.grab_set()
-            self.focus_set()
+            if not getattr(self.master, "_start_hidden", False):
+                try:
+                    self.focus_force()
+                except Exception:
+                    self.focus_set()
+            else:
+                self.focus_set()
         except Exception:
             pass
-        self.wait_window(self)
+        try:
+            self.wait_window(self)
+        finally:
+            try:
+                self.grab_release()
+            except Exception:
+                pass
         return self.result
 
     def destroy(self) -> None:

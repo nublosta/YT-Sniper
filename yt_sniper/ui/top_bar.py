@@ -120,6 +120,7 @@ class TopBar(ctk.CTkFrame):
         self.on_open_console = on_open_console
         self.on_language_changed = on_language_changed
         self._console_error_indicator: bool = False
+        self._console_error_count: int = 0
 
         self.columnconfigure(1, weight=1)
         brand = ctk.CTkFrame(self, fg_color="transparent")
@@ -182,6 +183,8 @@ class TopBar(ctk.CTkFrame):
             hover_color=THEME["secondary_hover"],
             command=self._open_console,
         )
+        self._console_btn_default_text_color = self.console_btn.cget("text_color")
+        self._console_btn_default_border_color = self.console_btn.cget("border_color")
         self.console_btn.pack(side="left")
 
         self.refresh()
@@ -194,23 +197,45 @@ class TopBar(ctk.CTkFrame):
 
     def _open_console(self) -> None:
         self._tooltip.hide()
-        self.set_console_error_indicator(False)
         if self.on_open_console is not None:
             self.on_open_console()
+
+    @property
+    def console_error_count(self) -> int:
+        return self._console_error_count
 
     @property
     def has_console_error_indicator(self) -> bool:
         return self._console_error_indicator
 
-    def set_console_error_indicator(self, has_error: bool) -> None:
-        flag = bool(has_error)
-        if flag == self._console_error_indicator:
-            return
-        self._console_error_indicator = flag
-        if flag:
-            self.console_btn.configure(border_width=1, border_color=THEME["error"])
+    def _refresh_console_btn(self) -> None:
+        if self._console_error_count > 0:
+            self.console_btn.configure(
+                text=t("console.errors_count", count=self._console_error_count),
+                text_color=THEME["error"],
+                width=96,
+                border_width=1,
+                border_color=THEME["error"],
+            )
         else:
-            self.console_btn.configure(border_width=0)
+            self.console_btn.configure(
+                text=t("top.btn.console"),
+                text_color=self._console_btn_default_text_color,
+                width=96,
+                border_width=0,
+                border_color=self._console_btn_default_border_color,
+            )
+
+    def set_console_error_count(self, count: int) -> None:
+        n = max(0, int(count))
+        if n == self._console_error_count:
+            return
+        self._console_error_count = n
+        self._console_error_indicator = n > 0
+        self._refresh_console_btn()
+
+    def set_console_error_indicator(self, has_error: bool) -> None:
+        self.set_console_error_count(max(1, self._console_error_count) if has_error else 0)
 
     def _on_lang_selected(self, label: str) -> None:
         code = code_from_label(label)
@@ -222,7 +247,7 @@ class TopBar(ctk.CTkFrame):
         self.subtitle_lbl.configure(text=t("top.subtitle"))
         self.lang_menu.set(get_language_label())
         self.tools_btn.configure(text=t("top.btn.tools_cookies"))
-        self.console_btn.configure(text=t("top.btn.console"))
+        self._refresh_console_btn()
         self.refresh()
 
     def refresh(self) -> None:

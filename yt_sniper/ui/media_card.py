@@ -888,6 +888,12 @@ class MediaCard(ctk.CTkFrame):
             command=self._add,
         )
         self.add_btn.grid(row=1, column=3, rowspan=2, sticky="nsew", padx=(14, 0), pady=(2, 0))
+        add_lbl = getattr(self.add_btn, "_text_label", None)
+        if add_lbl is not None:
+            try:
+                add_lbl.configure(wraplength=176, justify="center")
+            except Exception:
+                pass
         self.download_btn = self.add_btn
         self._refresh_localize_availability()
 
@@ -1452,6 +1458,8 @@ class MediaCard(ctk.CTkFrame):
             keep_mkv=not bool(self.mkv_switch.get()),
             remove_sponsors=bool(self.sponsorblock_switch.get()),
             localize_title=bool(self.localize_title_switch.get()),
+            live_status=str(getattr(self.meta, "live_status", "") or ""),
+            wait_for_live_end=(str(getattr(self.meta, "live_status", "") or "") in ("is_live", "is_upcoming")),
         )
 
     def _update_add_state(self) -> None:
@@ -1470,6 +1478,8 @@ class MediaCard(ctk.CTkFrame):
             btn_text = t("media.localizing_title")
         elif self._playlist_wizard_step is not None and self._playlist_wizard_has_next:
             btn_text = t("media.btn.next")
+        elif self.meta is not None and self.meta.live_status in ("is_live", "is_upcoming"):
+            btn_text = t("media.btn.download_when_finished")
         else:
             btn_text = t("media.btn.add_queue" if self._queue_mode else "media.btn.download")
         if ok:

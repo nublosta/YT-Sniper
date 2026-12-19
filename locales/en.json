@@ -25,7 +25,6 @@
   "top.dialog.import_title": "Import cookies",
   "top.dialog.import_msg": "Copy this file to the app folder as cookies.txt?\n\n{dest}\n\nChoose 'No' to reference it from its current location instead.",
   "top.dialog.copy_failed": "Copy failed",
-
   "url.placeholder": "Paste a YouTube URL…",
   "url.btn.fetch": "Fetch",
   "url.btn.paste_fetch": "Paste & Fetch",
@@ -35,7 +34,6 @@
   "url.menu.paste_fetch": "Paste & Fetch",
   "url.menu.copy": "Copy",
   "url.menu.clear": "Clear",
-
   "media.no_video": "No video loaded",
   "media.paste_begin": "Paste a URL above to begin.",
   "media.video_quality": "Video Quality",
@@ -60,6 +58,13 @@
   "media.localize_try_tomorrow": "Try again tomorrow at {time}",
   "media.remove_ads": "Remove embedded ads (accuracy depends on the SponsorBlock community)",
   "media.btn.download": "Download",
+  "media.btn.download_when_finished": "Download when finished",
+  "queue.waiting_live": "Waiting for stream/premiere to finish...",
+  "queue.status.paused": "Paused",
+  "queue.status.waiting_live": "Waiting",
+  "queue.btn.pause": "Pause",
+  "queue.btn.resume": "Resume",
+  "queue.btn.download_now": "Download now",
   "media.fetching": "Fetching metadata…",
   "media.load_error": "Could not load video",
   "media.fetch_cancelled": "Fetch cancelled",
@@ -67,7 +72,6 @@
   "media.channel_prefix": "Channel: {channel}",
   "media.duration_prefix": "Duration: {duration}",
   "media.duration_live": "Live / Unknown",
-
   "queue.header": "Download Queue",
   "queue.btn.open_folder": "Open Folder",
   "queue.btn.clear_finished": "Clear Finished",
@@ -97,7 +101,6 @@
   "queue.log.copy_selected": "Copy Selected",
   "queue.log.copy_all": "Copy All Logs",
   "queue.log.clear": "Clear Logs",
-
   "dialog.btn.cancel": "Cancel",
   "dialog.btn.close": "Close",
   "dialog.btn.ok": "OK",
@@ -139,7 +142,6 @@
   "dialog.tools.btn_refresh": "Refresh Status",
   "dialog.tools.cookies_cleared": "Cookies detached for this session.",
   "dialog.tools.cookies_none": "No cookies.txt active (anonymous mode)",
-
   "err.dep_missing": "Required dependency (yt-dlp or ffmpeg) is missing. Use the dependency guide or click Reload.",
   "err.yt_dlp_missing": "yt-dlp was not found in the application folder or system PATH.",
   "err.geo_restricted": "This video is geo-restricted and not available in your region.",
@@ -165,7 +167,6 @@
   "err.update_finished": "Update finished.",
   "err.could_not_run_ytdlp": "Could not run yt-dlp: {err}",
   "err.download_failed": "Download failed.",
-
   "log.base_dir": "Base directory: {path}",
   "log.ytdlp_ready": "yt-dlp ready ({source})",
   "log.ytdlp_missing": "yt-dlp not found in app folder or system PATH.",
@@ -305,5 +306,8 @@
   "log.playlist_loaded": "Playlist loaded: {title} ({count} videos)",
   "log.playlist_cancelled": "Playlist workflow cancelled.",
   "log.playlist_skipped": "Skipped playlist video: {title}",
-  "log.playlist_finished": "Finished configuring playlist."
+  "log.playlist_finished": "Finished configuring playlist.",
+  "log.aria2_native_retry": "[download] aria2c returned HTTP 403 / exit 22 — retrying anonymously with yt-dlp native downloader...",
+  "err.cookies_sabr_downgrade": "Requested quality or dubbed audio track is unavailable with cookies.txt (YouTube SABR restriction) — refused to downgrade to 360p.",
+  "console.errors_count": "Errors: {count}"
 }

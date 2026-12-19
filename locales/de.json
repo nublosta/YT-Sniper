@@ -25,7 +25,6 @@
   "top.dialog.import_title": "Cookies importieren",
   "top.dialog.import_msg": "Diese Datei als cookies.txt in den Programmordner kopieren?\n\n{dest}\n\nWähle 'Nein', um sie stattdessen vom aktuellen Speicherort zu referenzieren.",
   "top.dialog.copy_failed": "Kopieren fehlgeschlagen",
-
   "url.placeholder": "YouTube-URL einfügen…",
   "url.btn.fetch": "Abrufen",
   "url.btn.paste_fetch": "Einfügen & Abrufen",
@@ -35,7 +34,6 @@
   "url.menu.paste_fetch": "Einfügen & Abrufen",
   "url.menu.copy": "Kopieren",
   "url.menu.clear": "Leeren",
-
   "media.no_video": "Kein Video geladen",
   "media.paste_begin": "Füge oben eine URL ein, um zu starten.",
   "media.video_quality": "Videoqualität",
@@ -60,6 +58,13 @@
   "media.localize_try_tomorrow": "Morgen um {time} erneut versuchen",
   "media.remove_ads": "Eingebettete Werbung entfernen (Genauigkeit hängt von der SponsorBlock-Community ab)",
   "media.btn.download": "Herunterladen",
+  "media.btn.download_when_finished": "Nach Ende herunterladen",
+  "queue.waiting_live": "Warte auf das Ende des Streams/der Premiere...",
+  "queue.status.paused": "Pausiert",
+  "queue.status.waiting_live": "Warten",
+  "queue.btn.pause": "Pause",
+  "queue.btn.resume": "Fortsetzen",
+  "queue.btn.download_now": "Jetzt laden",
   "media.fetching": "Rufe Metadaten ab…",
   "media.load_error": "Video konnte nicht geladen werden",
   "media.fetch_cancelled": "Abruf abgebrochen",
@@ -67,7 +72,6 @@
   "media.channel_prefix": "Kanal: {channel}",
   "media.duration_prefix": "Dauer: {duration}",
   "media.duration_live": "Live / Unbekannt",
-
   "queue.header": "Download-Warteschlange",
   "queue.btn.open_folder": "Ordner öffnen",
   "queue.btn.clear_finished": "Fertige leeren",
@@ -97,7 +101,6 @@
   "queue.log.copy_selected": "Auswahl kopieren",
   "queue.log.copy_all": "Alle Logs kopieren",
   "queue.log.clear": "Logs leeren",
-
   "dialog.btn.cancel": "Abbrechen",
   "dialog.btn.close": "Schließen",
   "dialog.btn.ok": "OK",
@@ -139,7 +142,6 @@
   "dialog.tools.btn_refresh": "Status aktualisieren",
   "dialog.tools.cookies_cleared": "Cookies für diese Sitzung deaktiviert.",
   "dialog.tools.cookies_none": "Keine cookies.txt aktiv (Anonymer Modus)",
-
   "err.dep_missing": "Eine erforderliche Abhängigkeit (yt-dlp oder ffmpeg) fehlt. Nutze die Anleitung oder klicke auf Neu laden.",
   "err.yt_dlp_missing": "yt-dlp wurde weder im Programmordner noch im System-PATH gefunden.",
   "err.geo_restricted": "Dieses Video unterliegt einer Ländersperre und ist in deiner Region nicht verfügbar.",
@@ -165,7 +167,6 @@
   "err.update_finished": "Aktualisierung abgeschlossen.",
   "err.could_not_run_ytdlp": "yt-dlp konnte nicht ausgeführt werden: {err}",
   "err.download_failed": "Download fehlgeschlagen.",
-
   "log.base_dir": "Basisordner: {path}",
   "log.ytdlp_ready": "yt-dlp bereit ({source})",
   "log.ytdlp_missing": "yt-dlp weder im Programmordner noch im System-PATH gefunden.",
@@ -305,5 +306,8 @@
   "log.playlist_loaded": "Playlist geladen: {title} ({count} Videos)",
   "log.playlist_cancelled": "Playlist-Vorgang abgebrochen.",
   "log.playlist_skipped": "Playlist-Video übersprungen: {title}",
-  "log.playlist_finished": "Playlist-Konfiguration abgeschlossen."
+  "log.playlist_finished": "Playlist-Konfiguration abgeschlossen.",
+  "log.aria2_native_retry": "[download] aria2c meldete HTTP 403 / Code 22 — anonymer Neuversuch mit integriertem yt-dlp-Downloader...",
+  "err.cookies_sabr_downgrade": "Die gewählte Qualität oder synchronisierte Tonspur ist mit cookies.txt nicht verfügbar (YouTube-SABR-Einschränkung) — Downgrade auf 360p wurde abgelehnt.",
+  "console.errors_count": "Fehler: {count}"
 }

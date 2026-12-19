@@ -584,10 +584,15 @@ class LocalizationAndUITests(unittest.TestCase):
                 cwin = app.open_console_window()
                 app.update()
                 self.assertIsNotNone(cwin)
-                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 0)
+                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 1)
+                self.assertEqual(cwin.error_count, 1)
                 log_text = cwin.textbox.get("1.0", "end-1c")
                 self.assertIn("Info before open", log_text)
                 self.assertIn("Fetch failed: simulated error", log_text)
+                cwin._clear_clicked()
+                app.update()
+                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 0)
+                self.assertEqual(cwin.error_count, 0)
                 cwin.close()
                 app.update()
 
@@ -3341,21 +3346,26 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertGreater(app.top_bar.console_btn.winfo_rootx(), app.top_bar.tools_btn.winfo_rootx())
                 self.assertEqual(app.top_bar.console_btn.cget("text"), "Log")
 
-                # Rapid aria2c/info/WARNING lines must NOT trigger console_btn.configure flicker
+                # Rapid aria2c/info/WARNING and recoverable raw ERROR: lines must NOT trigger console_btn.configure or count
                 with patch.object(app.top_bar.console_btn, "configure", wraps=app.top_bar.console_btn.configure) as mock_btn_cfg:
                     for i in range(50):
                         app.log(f"[#56f3ac {i}MiB/100MiB({i}%) CN:16 DL:12MiB ETA:4s]")
                     app.log("WARNING: sample warning message")
-                    mock_btn_cfg.assert_not_called()
-                    self.assertFalse(app.top_bar.has_console_error_indicator)
-
-                    # Multiple error lines transition border state only once (no per-line re-configure)
                     app.log("ERROR: first error")
                     app.log("ERROR: second error")
+                    mock_btn_cfg.assert_not_called()
+                    self.assertFalse(app.top_bar.has_console_error_indicator)
+                    self.assertEqual(app.critical_error_count, 0)
+
+                    # Critical (unrecovered) error increments count and highlights button
                     app.log("✖ third error", is_error=True)
                     self.assertEqual(mock_btn_cfg.call_count, 1)
+                    self.assertEqual(app.critical_error_count, 1)
                 app.update()
                 self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 1)
+                self.assertEqual(app.top_bar.console_btn.cget("border_color"), THEME["error"])
+                self.assertEqual(app.top_bar.console_btn.cget("text_color"), THEME["error"])
+                self.assertEqual(app.top_bar.console_btn.cget("text"), "Errors: 1")
 
                 # Invoke header button to open standalone Console window (with smooth reveal)
                 from yt_sniper.ui.console_window import ConsoleLogWindow
@@ -3385,8 +3395,11 @@ class LocalizationAndUITests(unittest.TestCase):
                 finally:
                     app._start_hidden = True
 
-                # Error cue clears once Console is opened and buffer is loaded
-                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 0)
+                # Error cue & counter persist when Console is opened until explicitly cleared
+                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 1)
+                self.assertEqual(cwin.error_count, 1)
+                self.assertEqual(cwin.error_badge_lbl.cget("text"), "Errors: 1")
+                self.assertTrue(bool(cwin.error_badge_lbl.winfo_manager()))
                 initial_txt = cwin.textbox.get("1.0", "end-1c")
                 self.assertIn("WARNING: sample warning message", initial_txt)
                 self.assertIn("ERROR: first error", initial_txt)
@@ -3406,17 +3419,33 @@ class LocalizationAndUITests(unittest.TestCase):
                 cwin._copy_selection()
                 self.assertIn("Live streamed log entry 14", cwin.clipboard_get())
 
-                # Runtime language switch updates Console window title, header, and buttons
+                # Runtime language switch updates Console window title, header, badge, and buttons
                 app._on_language_changed("uk")
                 app.update()
-                self.assertEqual(app.top_bar.console_btn.cget("text"), "Журнал")
+                self.assertEqual(app.top_bar.console_btn.cget("text"), "Помилок: 1")
+                self.assertEqual(app.top_bar.console_btn.cget("text_color"), THEME["error"])
+                self.assertEqual(app.top_bar.console_btn.cget("border_color"), THEME["error"])
                 self.assertEqual(cwin.title(), "YT-Sniper — Журнал")
                 self.assertEqual(cwin.header_lbl.cget("text"), "Журнал")
+                self.assertEqual(cwin.error_badge_lbl.cget("text"), "Помилок: 1")
 
-                # Clear logs clears both open window & internal buffer
+                # Clear logs clears open window, internal buffer, error counter, and highlight
                 cwin._clear_clicked()
                 self.assertEqual(cwin.textbox.get("1.0", "end-1c").strip(), "")
                 self.assertEqual(list(app._log_buffer), [])
+                self.assertEqual(app.critical_error_count, 0)
+                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 0)
+                self.assertEqual(
+                    app.top_bar.console_btn.cget("text_color"),
+                    app.top_bar._console_btn_default_text_color,
+                )
+                self.assertEqual(
+                    app.top_bar.console_btn.cget("border_color"),
+                    app.top_bar._console_btn_default_border_color,
+                )
+                self.assertEqual(app.top_bar.console_btn.cget("text"), "Журнал")
+                self.assertEqual(cwin.error_count, 0)
+                self.assertEqual(cwin.error_badge_lbl.winfo_manager(), "")
 
                 # Graceful close detaches window without breaking subsequent background logging
                 cwin.close()
@@ -6808,7 +6837,7 @@ class LocalizationAndUITests(unittest.TestCase):
                 run_release = threading.Event()
                 statuses_seen: list[JobStatus] = []
 
-                def _slow_start_download(job, on_progress, _on_log, _has_sep, on_auth_required=None, is_cancelled=None):
+                def _slow_start_download(job, on_progress, _on_log, _has_sep, on_auth_required=None, is_cancelled=None, is_soft_interrupted=None):
                     on_progress(DownloadProgress(stage="Starting", detail=t("queue.starting_ytdlp"), detail_key="queue.starting_ytdlp"))
                     run_entered.set()
                     run_release.wait(timeout=2.0)
@@ -6869,6 +6898,810 @@ class LocalizationAndUITests(unittest.TestCase):
                     self.assertIn("skipped", msg.lower())
             finally:
                 set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
+    def test_live_wait_pause_resume_and_download_now_preemption(self) -> None:
+        import threading
+        import time as _time
+        from unittest.mock import MagicMock
+
+        from yt_sniper.engine import get_job_staging_dir, parse_metadata
+        from yt_sniper.models import DownloadProgress
+        from yt_sniper.queue_manager import DownloadQueueManager
+
+        # 1) All 9 locales have the 7 new keys non-empty
+        locales_dir = get_locales_dir()
+        new_keys = (
+            "media.btn.download_when_finished",
+            "queue.waiting_live",
+            "queue.status.paused",
+            "queue.status.waiting_live",
+            "queue.btn.pause",
+            "queue.btn.resume",
+            "queue.btn.download_now",
+        )
+        for code in SUPPORTED_CODES:
+            ldata = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+            for k in new_keys:
+                self.assertIn(k, ldata, f"{k} missing in {code}.json")
+                self.assertTrue(str(ldata[k]).strip(), f"{k} empty in {code}.json")
+
+        # 2) live_status parsing & MediaCard button text
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            fake_ytdlp = Path(td) / "yt-dlp.exe"
+            fake_ytdlp.write_bytes(b"")
+            cfg.yt_dlp_path = fake_ytdlp
+            cfg.yt_dlp_source = "local"
+            prev_lang = get_language()
+            set_language("uk")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                fake_env = EnvironmentStatus(
+                    yt_dlp_ok=True,
+                    ffmpeg_ok=True,
+                    ffprobe_ok=True,
+                    cookies_ok=False,
+                    cookies_path=Path(td) / "cookies.txt",
+                    base_dir=Path(td),
+                    aria2c_ok=False,
+                    deno_ok=False,
+                )
+                for st in ("is_live", "is_upcoming"):
+                    raw_title = f"Live {st} 2026-12-19 18:30"
+                    expected_title = f"Live {st}"
+                    m = parse_metadata(
+                        "https://www.youtube.com/live/live1234567",
+                        {"title": raw_title, "uploader": "Ch", "live_status": st, "formats": []},
+                    )
+                    self.assertEqual(m.live_status, st)
+                    self.assertEqual(m.title, expected_title)
+                    self.assertEqual(m.original_title, expected_title)
+                    with patch.object(app.media_card, "_load_thumb"):
+                        tok = app.media_card.begin_loading(m.url)
+                        app.media_card.show_metadata(tok, m)
+                    self.assertEqual(
+                        app.media_card.add_btn.cget("text"),
+                        t("media.btn.download_when_finished"),
+                    )
+                    built = app.media_card.build_current_job()
+                    self.assertIsNotNone(built)
+                    self.assertEqual(built.title, expected_title)
+                    self.assertTrue(built.wait_for_live_end)
+                    self.assertEqual(built.live_status, st)
+
+                for st in ("was_live", "post_live", "not_live"):
+                    raw_title = f"VOD {st} 2026-12-19 18:30"
+                    m = parse_metadata(
+                        "https://www.youtube.com/watch?v=vod12345678",
+                        {
+                            "title": raw_title,
+                            "uploader": "Ch",
+                            "live_status": st,
+                            "duration": 120,
+                            "formats": [
+                                {"format_id": "137", "ext": "mp4", "vcodec": "avc1", "acodec": "none", "height": 1080},
+                                {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "abr": 128},
+                            ],
+                        },
+                    )
+                    self.assertEqual(m.live_status, st)
+                    self.assertEqual(m.title, raw_title)
+                    self.assertEqual(m.original_title, raw_title)
+                    with patch.object(app.media_card, "_load_thumb"):
+                        tok = app.media_card.begin_loading(m.url)
+                        app.media_card.show_metadata(tok, m)
+                    self.assertEqual(app.media_card.add_btn.cget("text"), t("media.btn.download"))
+                    built = app.media_card.build_current_job()
+                    self.assertIsNotNone(built)
+                    self.assertEqual(built.title, raw_title)
+                    self.assertFalse(built.wait_for_live_end)
+
+                # 3) Live watcher polls without blocking normal queued jobs & auto-downloads on post_live
+                live_job = DownloadJob(
+                    job_id="live-wait-1",
+                    url="https://www.youtube.com/live/live1234567",
+                    title="Live Stream",
+                    video_option=VideoFormatOption("1080p", 1080, None, "bv*[height<=1080]", "bv*[height<=1080]"),
+                    live_status="is_live",
+                    wait_for_live_end=True,
+                )
+                normal_job = DownloadJob(
+                    job_id="normal-1",
+                    url="https://youtu.be/norm1234567",
+                    title="Normal Video",
+                    video_option=VideoFormatOption("720p", 720, None, "bv*[height<=720]", "bv*[height<=720]"),
+                )
+                probe_count = [0]
+                downloaded_ids: list[str] = []
+                normal_done = threading.Event()
+                live_done = threading.Event()
+
+                def _live_probe(_url: str, use_cookies: bool = False):
+                    probe_count[0] += 1
+                    return "is_live" if probe_count[0] < 2 else "post_live"
+
+                def _live_run_dl(job, on_progress, _on_log, _has_sep, **_kw):
+                    downloaded_ids.append(job.job_id)
+                    if job.job_id == "normal-1":
+                        normal_done.set()
+                    elif job.job_id == "live-wait-1":
+                        live_done.set()
+                    return JobStatus.COMPLETED, ""
+
+                live_engine = MagicMock()
+                live_engine.probe_live_status.side_effect = _live_probe
+                live_engine.run_download.side_effect = _live_run_dl
+                qm_live = DownloadQueueManager(live_engine, lambda _j: None, lambda _l: None)
+                qm_live.live_poll_interval_s = 0.04
+                try:
+                    qm_live.enqueue(live_job, True)
+                    self.assertEqual(live_job.status, JobStatus.WAITING_LIVE)
+                    self.assertEqual(live_job.progress.detail, t("queue.waiting_live"))
+                    # Normal job runs immediately even though live job is waiting
+                    qm_live.enqueue(normal_job, True)
+                    self.assertTrue(normal_done.wait(timeout=1.5))
+                    # Live job transitions automatically once probe returns post_live
+                    self.assertTrue(live_done.wait(timeout=2.0))
+                    self.assertEqual(downloaded_ids, ["normal-1", "live-wait-1"])
+                    self.assertEqual(live_job.status, JobStatus.COMPLETED)
+                finally:
+                    qm_live.shutdown()
+
+                # 4) Soft interrupt preserves .part files & build_download_command switches to --continue
+                part_job = DownloadJob(
+                    job_id="part-keep-1",
+                    url="https://youtu.be/part1234567",
+                    title="Partial Video",
+                    video_option=VideoFormatOption("720p", 720, None, "bv*[height<=720]", "bv*[height<=720]"),
+                )
+                stage_dir = get_job_staging_dir(part_job.job_id)
+                tmp_dir = stage_dir / "tmp"
+                tmp_dir.mkdir(parents=True, exist_ok=True)
+                part_file = tmp_dir / "Partial Video.f136.mp4.part"
+                part_file.write_bytes(b"partial-bytes")
+                try:
+                    soft_engine = YTDLPEngine(cfg)
+                    with patch.object(cfg, "check_environment", return_value=fake_env), \
+                         patch.object(
+                             soft_engine,
+                             "_execute_download_attempt",
+                             return_value=(JobStatus.PAUSED, "", ""),
+                         ):
+                        st, _msg = soft_engine.run_download(
+                            part_job,
+                            lambda _p: None,
+                            lambda _l: None,
+                            is_soft_interrupted=lambda: True,
+                        )
+                    self.assertEqual(st, JobStatus.PAUSED)
+                    self.assertTrue(part_job.is_resuming)
+                    self.assertTrue(part_file.is_file(), "Soft interrupt MUST preserve .part files")
+
+                    with patch.object(cfg, "check_environment", return_value=fake_env):
+                        resume_cmd = soft_engine.build_download_command(part_job, has_separate_audio=True)
+                    self.assertIn("--continue", resume_cmd)
+                    self.assertNotIn("--force-overwrites", resume_cmd)
+                finally:
+                    import shutil as _sh
+                    _sh.rmtree(stage_dir, ignore_errors=True)
+
+                # 5) Pause holds next queued job; Resume continues paused job first; Cancel cleans .part
+                p_j1 = DownloadJob(
+                    job_id="pause-1",
+                    url="https://youtu.be/p1",
+                    title="Pause Job 1",
+                    video_option=VideoFormatOption("720p", 720, None, "bv*[height<=720]", "bv*[height<=720]"),
+                )
+                p_j2 = DownloadJob(
+                    job_id="pause-2",
+                    url="https://youtu.be/p2",
+                    title="Pause Job 2",
+                    video_option=VideoFormatOption("720p", 720, None, "bv*[height<=720]", "bv*[height<=720]"),
+                )
+                p1_started = threading.Event()
+                p1_release = threading.Event()
+                p1_resumed = threading.Event()
+                p2_started = threading.Event()
+                exec_order: list[tuple[str, bool]] = []
+
+                def _pause_dl(job, on_progress, _on_log, _has_sep, is_soft_interrupted=None, **_kw):
+                    exec_order.append((job.job_id, job.is_resuming))
+                    if job.job_id == "pause-1" and not job.is_resuming:
+                        on_progress(DownloadProgress(percent=42.0, stage="Downloading"))
+                        p1_started.set()
+                        p1_release.wait(timeout=2.0)
+                        if is_soft_interrupted is not None and is_soft_interrupted():
+                            return JobStatus.PAUSED, ""
+                        return JobStatus.COMPLETED, ""
+                    if job.job_id == "pause-1" and job.is_resuming:
+                        p1_resumed.set()
+                        return JobStatus.COMPLETED, ""
+                    if job.job_id == "pause-2":
+                        p2_started.set()
+                        return JobStatus.COMPLETED, ""
+                    return JobStatus.COMPLETED, ""
+
+                pause_engine = MagicMock()
+                pause_engine.run_download.side_effect = _pause_dl
+                pause_engine.soft_interrupt_active_download.side_effect = lambda: (p1_release.set(), True)[1]
+                qm_pause = DownloadQueueManager(pause_engine, lambda _j: None, lambda _l: None)
+                try:
+                    qm_pause.enqueue(p_j1, True)
+                    qm_pause.enqueue(p_j2, True)
+                    self.assertTrue(p1_started.wait(timeout=1.5))
+                    self.assertTrue(qm_pause.pause_job("pause-1"))
+                    self.assertEqual(p_j1.status, JobStatus.PAUSED)
+                    # Wait briefly — pause-2 MUST NOT auto-start while pause-1 is paused!
+                    self.assertFalse(p2_started.wait(timeout=0.2))
+                    # UI shows Resume button on active frame
+                    app.queue_panel.on_pause = qm_pause.pause_job
+                    app.queue_panel.on_resume = qm_pause.resume_job
+                    app.queue_panel.update_job(p_j1)
+                    self.assertEqual(app.queue_panel.pause_resume_btn.winfo_manager(), "grid")
+                    self.assertEqual(app.queue_panel.pause_resume_btn.cget("text"), t("queue.btn.resume"))
+                    # Resume pause-1 -> runs to completion before pause-2
+                    self.assertTrue(qm_pause.resume_job("pause-1"))
+                    self.assertTrue(p1_resumed.wait(timeout=1.5))
+                    self.assertTrue(p2_started.wait(timeout=1.5))
+                    self.assertEqual(exec_order, [("pause-1", False), ("pause-1", True), ("pause-2", False)])
+                finally:
+                    qm_pause.shutdown()
+
+                # 6) "Download now" preempts active job, reorders it right behind prioritized job, and resumes it
+                pr_a = DownloadJob(
+                    job_id="pr-a",
+                    url="https://youtu.be/pra",
+                    title="Job A",
+                    video_option=VideoFormatOption("720p", 720, None, "bv*[height<=720]", "bv*[height<=720]"),
+                )
+                pr_b = DownloadJob(
+                    job_id="pr-b",
+                    url="https://youtu.be/prb",
+                    title="Job B",
+                    video_option=VideoFormatOption("720p", 720, None, "bv*[height<=720]", "bv*[height<=720]"),
+                )
+                pr_c = DownloadJob(
+                    job_id="pr-c",
+                    url="https://youtu.be/prc",
+                    title="Job C",
+                    video_option=VideoFormatOption("720p", 720, None, "bv*[height<=720]", "bv*[height<=720]"),
+                )
+                pra_started = threading.Event()
+                pra_release = threading.Event()
+                prc_done = threading.Event()
+                pra_resumed_done = threading.Event()
+                prb_done = threading.Event()
+                pr_log: list[tuple[str, bool]] = []
+
+                def _preempt_dl(job, on_progress, _on_log, _has_sep, is_soft_interrupted=None, **_kw):
+                    pr_log.append((job.job_id, job.is_resuming))
+                    if job.job_id == "pr-a" and not job.is_resuming:
+                        on_progress(DownloadProgress(percent=30.0, stage="Downloading"))
+                        pra_started.set()
+                        pra_release.wait(timeout=2.0)
+                        if is_soft_interrupted is not None and is_soft_interrupted():
+                            return JobStatus.PAUSED, ""
+                        return JobStatus.COMPLETED, ""
+                    if job.job_id == "pr-c":
+                        _time.sleep(0.03)
+                        prc_done.set()
+                        return JobStatus.COMPLETED, ""
+                    if job.job_id == "pr-a" and job.is_resuming:
+                        pra_resumed_done.set()
+                        return JobStatus.COMPLETED, ""
+                    if job.job_id == "pr-b":
+                        prb_done.set()
+                        return JobStatus.COMPLETED, ""
+                    return JobStatus.COMPLETED, ""
+
+                pr_engine = MagicMock()
+                pr_engine.run_download.side_effect = _preempt_dl
+                pr_engine.soft_interrupt_active_download.side_effect = lambda: (pra_release.set(), True)[1]
+                qm_pr = DownloadQueueManager(pr_engine, lambda _j: None, lambda _l: None)
+                try:
+                    qm_pr.enqueue(pr_a, True)
+                    qm_pr.enqueue(pr_b, True)
+                    qm_pr.enqueue(pr_c, True)
+                    self.assertTrue(pra_started.wait(timeout=1.5))
+                    self.assertTrue(qm_pr.prioritize_job("pr-c"))
+                    self.assertTrue(prc_done.wait(timeout=1.5))
+                    self.assertTrue(pra_resumed_done.wait(timeout=1.5))
+                    self.assertTrue(prb_done.wait(timeout=1.5))
+                    self.assertEqual(
+                        pr_log,
+                        [("pr-a", False), ("pr-c", False), ("pr-a", True), ("pr-b", False)],
+                    )
+                finally:
+                    qm_pr.shutdown()
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
+    def test_aria2c_403_anonymous_native_retry_resume_threads_and_strict_cookies_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            fake_ytdlp = tmp_path / "yt-dlp.exe"
+            fake_aria2c = tmp_path / "aria2c.exe"
+            fake_cookies = tmp_path / "cookies.txt"
+            fake_ytdlp.write_bytes(b"")
+            fake_aria2c.write_bytes(b"")
+            fake_cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+            cfg.yt_dlp_path = fake_ytdlp
+            cfg.yt_dlp_source = "local"
+            cfg.aria2c_path = fake_aria2c
+            cfg.aria2c_source = "local"
+            cfg.cookies_path = fake_cookies
+            cfg.downloads_dir = tmp_path / "dl"
+            cfg.downloads_dir.mkdir(parents=True, exist_ok=True)
+            fake_env = EnvironmentStatus(
+                yt_dlp_ok=True,
+                ffmpeg_ok=True,
+                ffprobe_ok=True,
+                cookies_ok=True,
+                cookies_path=fake_cookies,
+                base_dir=tmp_path,
+                aria2c_ok=True,
+                deno_ok=False,
+            )
+            engine = YTDLPEngine(cfg)
+            prev_lang = get_language()
+            set_language("en")
+            try:
+                job = DownloadJob(
+                    job_id="aria-403-test",
+                    url="https://youtu.be/abc12345678",
+                    title="Test 1440p Dub",
+                    video_option=VideoFormatOption("1440p", 1440, 60, "400", "400"),
+                    selected_audios=[AudioTrackOption("Ukrainian", "uk", "Dubbed", "251-uk", "251-uk")],
+                    keep_mkv=False,
+                )
+
+                # 1) aria2c threads: 16 on fresh anonymous, 4 (+ -c) on resume, omitted when use_aria2c=False
+                stage_dir = tmp_path / "stage_cmd"
+                with patch.object(cfg, "check_environment", return_value=fake_env):
+                    fresh_cmd = engine.build_download_command(job, has_separate_audio=True, staging_dir=stage_dir)
+                    self.assertIn("--downloader", fresh_cmd)
+                    self.assertIn("aria2c", fresh_cmd)
+                    fresh_args = fresh_cmd[fresh_cmd.index("--downloader-args") + 1]
+                    self.assertIn("-x 16 -s 16", fresh_args)
+                    self.assertNotIn("-c ", fresh_args)
+
+                    job.is_resuming = True
+                    res_cmd = engine.build_download_command(job, has_separate_audio=True, staging_dir=stage_dir)
+                    res_args = res_cmd[res_cmd.index("--downloader-args") + 1]
+                    self.assertIn("-c ", res_args)
+                    self.assertIn("-x 4 -s 4", res_args)
+                    self.assertNotIn("-x 16", res_args)
+
+                    job.is_resuming = False
+                    stage_tmp = stage_dir / "tmp"
+                    stage_tmp.mkdir(parents=True, exist_ok=True)
+                    (stage_tmp / "vid.f400.mp4.part").write_bytes(b"partial")
+                    part_cmd = engine.build_download_command(job, has_separate_audio=True, staging_dir=stage_dir)
+                    part_args = part_cmd[part_cmd.index("--downloader-args") + 1]
+                    self.assertIn("-c ", part_args)
+                    self.assertIn("-x 4 -s 4", part_args)
+
+                    native_cmd = engine.build_download_command(
+                        job, has_separate_audio=True, staging_dir=stage_dir, use_aria2c=False
+                    )
+                    self.assertNotIn("--downloader", native_cmd)
+                    self.assertNotIn("--downloader-args", native_cmd)
+
+                # Strict cookies format selector preserves 1440p + Ukrainian dub with no 360p fallback
+                with patch.object(cfg, "check_environment", return_value=fake_env):
+                    strict_cmd = engine.build_download_command(
+                        job,
+                        has_separate_audio=True,
+                        staging_dir=stage_dir,
+                        use_cookies=True,
+                        use_aria2c=False,
+                        strict_quality=True,
+                    )
+                self.assertNotIn("--downloader", strict_cmd)
+                f_expr = strict_cmd[strict_cmd.index("-f") + 1]
+                f_parts = f_expr.split("/")
+                self.assertIn("400+251-uk", f_parts)
+                self.assertIn("bv*[height=1440]+ba[language^=uk]", f_parts)
+                self.assertNotIn("b[height<=1440]", f_expr)
+                self.assertNotIn("b", f_parts)
+                self.assertFalse(any(p.startswith("b[") for p in f_parts), f"Unexpected muxed fallback in {f_expr}")
+                self.assertNotIn("+bestaudio", f_expr)
+                for p in f_parts:
+                    if "+ba" in p:
+                        self.assertIn("[language^=uk]", p, f"Unexpected unconstrained audio fallback: {p}")
+
+                # 2) Anonymous aria2c exit 22 / HTTP 403 retries natively without cookies, keeps .part, removes .aria2
+                s2 = tmp_path / "stage_native_ok"
+                s2_tmp = s2 / "tmp"
+                s2_tmp.mkdir(parents=True, exist_ok=True)
+                p_file = s2_tmp / "vid.f400.mp4.part"
+                a_file = s2_tmp / "vid.f400.mp4.aria2"
+                p_file.write_bytes(b"partial-data")
+                a_file.write_bytes(b"aria2-state")
+                calls_2: list[tuple[bool, bool, bool, bool]] = []
+                logs_2: list[str] = []
+
+                def _attempt_native_ok(j, _sep, sdir, use_ck, _op, _ol, use_aria2c=True, strict_quality=False, allow_resume=True):
+                    calls_2.append((use_ck, use_aria2c, strict_quality, allow_resume))
+                    if len(calls_2) == 1:
+                        return JobStatus.FAILED, "ERROR: aria2c exited with code 22", "status=403 errorCode=22\nERROR: aria2c exited with code 22"
+                    self.assertTrue(p_file.is_file(), ".part must be preserved for native resume")
+                    self.assertFalse(a_file.exists(), ".aria2 sidecar must be deleted before native retry")
+                    (sdir / "out").mkdir(parents=True, exist_ok=True)
+                    (sdir / "out" / "Test 1440p Dub.mp4").write_bytes(b"ok")
+                    return JobStatus.COMPLETED, "", ""
+
+                with patch.object(cfg, "check_environment", return_value=fake_env), \
+                     patch("yt_sniper.engine.get_job_staging_dir", return_value=s2), \
+                     patch.object(engine, "_execute_download_attempt", side_effect=_attempt_native_ok):
+                    st2, _msg2 = engine.run_download(job, lambda _p: None, logs_2.append)
+                self.assertEqual(st2, JobStatus.COMPLETED)
+                self.assertEqual(calls_2, [(False, True, False, True), (False, False, False, True)])
+                self.assertIn(t("log.aria2_native_retry"), logs_2)
+
+                # 3) HTTP 416 during anonymous native retry clears .part and retries with allow_resume=False before cookies
+                s3 = tmp_path / "stage_416"
+                s3_tmp = s3 / "tmp"
+                s3_tmp.mkdir(parents=True, exist_ok=True)
+                p3 = s3_tmp / "vid.f400.mp4.part"
+                p3.write_bytes(b"bad-partial")
+                calls_3: list[tuple[bool, bool, bool, bool]] = []
+
+                def _attempt_416(j, _sep, sdir, use_ck, _op, _ol, use_aria2c=True, strict_quality=False, allow_resume=True):
+                    calls_3.append((use_ck, use_aria2c, strict_quality, allow_resume))
+                    if len(calls_3) == 1:
+                        return JobStatus.FAILED, "ERROR: aria2c exited with code 22", "ERROR: aria2c exited with code 22"
+                    if len(calls_3) == 2:
+                        return JobStatus.FAILED, "ERROR: HTTP Error 416: Requested Range Not Satisfiable", "ERROR: HTTP Error 416: Requested Range Not Satisfiable"
+                    self.assertFalse(p3.exists(), ".part should be cleared after HTTP 416")
+                    (sdir / "out").mkdir(parents=True, exist_ok=True)
+                    (sdir / "out" / "Test 1440p Dub.mp4").write_bytes(b"ok")
+                    return JobStatus.COMPLETED, "", ""
+
+                with patch.object(cfg, "check_environment", return_value=fake_env), \
+                     patch("yt_sniper.engine.get_job_staging_dir", return_value=s3), \
+                     patch.object(engine, "_execute_download_attempt", side_effect=_attempt_416):
+                    st3, _msg3 = engine.run_download(job, lambda _p: None, lambda _l: None)
+                self.assertEqual(st3, JobStatus.COMPLETED)
+                self.assertEqual(
+                    calls_3,
+                    [
+                        (False, True, False, True),
+                        (False, False, False, True),
+                        (False, False, False, False),
+                    ],
+                )
+
+                # 4) Native retry also gets 403 -> cookies.txt fallback with strict_quality=True & use_aria2c=False
+                #    SABR format unavailable -> clear err.cookies_sabr_downgrade error instead of silent 360p
+                s4 = tmp_path / "stage_sabr"
+                calls_4: list[tuple[bool, bool, bool, bool]] = []
+                logs_4: list[str] = []
+
+                def _attempt_sabr(j, _sep, sdir, use_ck, _op, _ol, use_aria2c=True, strict_quality=False, allow_resume=True):
+                    calls_4.append((use_ck, use_aria2c, strict_quality, allow_resume))
+                    if len(calls_4) == 1:
+                        return JobStatus.FAILED, "ERROR: aria2c exited with code 22", "status=403\nERROR: aria2c exited with code 22"
+                    if len(calls_4) == 2:
+                        return JobStatus.FAILED, "ERROR: HTTP Error 403: Forbidden", "ERROR: HTTP Error 403: Forbidden"
+                    return (
+                        JobStatus.FAILED,
+                        "ERROR: Requested format is not available",
+                        "WARNING: Some web client https formats have been skipped as they are missing a url. YouTube is forcing SABR streaming for this client.\nERROR: Requested format is not available",
+                    )
+
+                with patch.object(cfg, "check_environment", return_value=fake_env), \
+                     patch("yt_sniper.engine.get_job_staging_dir", return_value=s4), \
+                     patch.object(engine, "_execute_download_attempt", side_effect=_attempt_sabr):
+                    st4, msg4 = engine.run_download(job, lambda _p: None, logs_4.append)
+                self.assertEqual(st4, JobStatus.FAILED)
+                self.assertEqual(
+                    calls_4,
+                    [
+                        (False, True, False, True),
+                        (False, False, False, True),
+                        (True, False, True, True),
+                    ],
+                )
+                self.assertEqual(job.error_key, "err.cookies_sabr_downgrade")
+                self.assertEqual(msg4, t("err.cookies_sabr_downgrade"))
+                self.assertIn(t("err.cookies_sabr_downgrade"), logs_4)
+
+                # 5) Genuine AUTH_REQUIRED skips anonymous native retry and falls back directly to cookies.txt (strict)
+                s5 = tmp_path / "stage_auth"
+                calls_5: list[tuple[bool, bool, bool, bool]] = []
+
+                def _attempt_auth(j, _sep, sdir, use_ck, _op, _ol, use_aria2c=True, strict_quality=False, allow_resume=True):
+                    calls_5.append((use_ck, use_aria2c, strict_quality, allow_resume))
+                    if len(calls_5) == 1:
+                        return JobStatus.FAILED, "ERROR: Sign in to confirm your age", "ERROR: Sign in to confirm your age"
+                    (sdir / "out").mkdir(parents=True, exist_ok=True)
+                    (sdir / "out" / "Test 1440p Dub.mp4").write_bytes(b"ok")
+                    return JobStatus.COMPLETED, "", ""
+
+                with patch.object(cfg, "check_environment", return_value=fake_env), \
+                     patch("yt_sniper.engine.get_job_staging_dir", return_value=s5), \
+                     patch.object(engine, "_execute_download_attempt", side_effect=_attempt_auth):
+                    st5, _msg5 = engine.run_download(job, lambda _p: None, lambda _l: None)
+                self.assertEqual(st5, JobStatus.COMPLETED)
+                self.assertEqual(calls_5, [(False, True, False, True), (True, True, True, True)])
+            finally:
+                set_language(prev_lang)
+
+    def test_critical_error_counter_ignores_recoverable_fallbacks_counts_fatals_and_resets_on_clear(self) -> None:
+        from yt_sniper.ui.app import _is_critical_auto_update_log
+
+        # 1) All 9 locales have console.errors_count with {count} placeholder
+        locales_dir = get_locales_dir()
+        for code, _ in SUPPORTED_LANGUAGES:
+            ldata = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+            self.assertIn("console.errors_count", ldata, f"Missing console.errors_count in {code}.json")
+            self.assertIn("{count}", ldata["console.errors_count"], f"Missing {{count}} in {code}.json")
+        self.assertEqual(
+            json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))["console.errors_count"],
+            "Errors: {count}",
+        )
+        self.assertEqual(
+            json.loads((locales_dir / "uk.json").read_text(encoding="utf-8"))["console.errors_count"],
+            "Помилок: {count}",
+        )
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.set_language("en")
+            fake_ytdlp = tmp_path / "yt-dlp.exe"
+            fake_aria2c = tmp_path / "aria2c.exe"
+            fake_cookies = tmp_path / "cookies.txt"
+            fake_ytdlp.write_bytes(b"")
+            fake_aria2c.write_bytes(b"")
+            fake_cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+            cfg.yt_dlp_path = fake_ytdlp
+            cfg.yt_dlp_source = "local"
+            cfg.aria2c_path = fake_aria2c
+            cfg.aria2c_source = "local"
+            cfg.cookies_path = fake_cookies
+            cfg.downloads_dir = tmp_path / "dl"
+            cfg.downloads_dir.mkdir(parents=True, exist_ok=True)
+            fake_env = EnvironmentStatus(
+                yt_dlp_ok=True,
+                ffmpeg_ok=True,
+                ffprobe_ok=True,
+                cookies_ok=True,
+                cookies_path=fake_cookies,
+                base_dir=tmp_path,
+                aria2c_ok=True,
+                deno_ok=False,
+            )
+
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+                default_text_color = app.top_bar.console_btn.cget("text_color")
+                default_border_color = app.top_bar.console_btn.cget("border_color")
+                self.assertEqual(app.critical_error_count, 0)
+                self.assertEqual(app.top_bar.console_error_count, 0)
+                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 0)
+
+                # 2a) Recoverable aria2c exit 22 / HTTP 403 -> anonymous native retry succeeds
+                rec_job = DownloadJob(
+                    job_id="rec-aria-1",
+                    url="https://youtu.be/rec12345678",
+                    title="Recoverable Video",
+                    video_option=VideoFormatOption("1080p", 1080, 30, "137", "137"),
+                )
+                calls_aria: list[bool] = []
+
+                def _aria_then_ok(j, _sep, sdir, _ck, _op, on_log, **_kw):
+                    calls_aria.append(True)
+                    if len(calls_aria) == 1:
+                        on_log("ERROR: aria2c exited with code 22")
+                        on_log("status=403 errorCode=22")
+                        return JobStatus.FAILED, "ERROR: aria2c exited with code 22", "status=403\nERROR: aria2c exited with code 22"
+                    (sdir / "out").mkdir(parents=True, exist_ok=True)
+                    (sdir / "out" / "Recoverable Video.mp4").write_bytes(b"ok")
+                    return JobStatus.COMPLETED, "", ""
+
+                with patch.object(cfg, "check_environment", return_value=fake_env), \
+                     patch("yt_sniper.engine.get_job_staging_dir", return_value=tmp_path / "s_rec1"), \
+                     patch.object(app.engine, "_execute_download_attempt", side_effect=_aria_then_ok):
+                    st_rec, _ = app.engine.run_download(rec_job, lambda _p: None, app.log)
+                self.assertEqual(st_rec, JobStatus.COMPLETED)
+                self.assertEqual(app.critical_error_count, 0)
+
+                # 2b) Recoverable auth error -> cookies.txt fallback succeeds
+                calls_auth: list[bool] = []
+
+                def _auth_then_ok(j, _sep, sdir, _ck, _op, on_log, **_kw):
+                    calls_auth.append(True)
+                    if len(calls_auth) == 1:
+                        on_log("ERROR: Sign in to confirm your age")
+                        return JobStatus.FAILED, "ERROR: Sign in to confirm your age", "ERROR: Sign in to confirm your age"
+                    (sdir / "out").mkdir(parents=True, exist_ok=True)
+                    (sdir / "out" / "Recoverable Video.mp4").write_bytes(b"ok")
+                    return JobStatus.COMPLETED, "", ""
+
+                with patch.object(cfg, "check_environment", return_value=fake_env), \
+                     patch("yt_sniper.engine.get_job_staging_dir", return_value=tmp_path / "s_rec2"), \
+                     patch.object(app.engine, "_execute_download_attempt", side_effect=_auth_then_ok):
+                    st_auth, _ = app.engine.run_download(rec_job, lambda _p: None, app.log)
+                self.assertEqual(st_auth, JobStatus.COMPLETED)
+                self.assertEqual(app.critical_error_count, 0)
+
+                # 2c) winget "no update available" / up-to-date / skipped messages do NOT count
+                for benign in (
+                    "[auto-update] yt-dlp: up to date",
+                    "[auto-update] ffmpeg: skipped (not installed via winget)",
+                    "[auto-update] deno update failed: No available upgrade found.",
+                    "[auto-update] aria2c update failed: No newer package versions",
+                    "[auto-update] deno update failed: No installed package found matching input criteria",
+                ):
+                    self.assertFalse(_is_critical_auto_update_log(benign), benign)
+                    app.log(benign, is_error=_is_critical_auto_update_log(benign))
+                self.assertEqual(app.critical_error_count, 0)
+                self.assertEqual(app.top_bar.console_error_count, 0)
+                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 0)
+
+                # 3) Unrecovered/fatal errors DO increment counter and update both TopBar and ConsoleLogWindow
+                cwin = app.open_console_window()
+                self.assertIsNotNone(cwin)
+                assert cwin is not None
+                app.update()
+                self.assertEqual(cwin.error_count, 0)
+                self.assertEqual(cwin.error_badge_lbl.winfo_manager(), "")
+
+                failed_job = DownloadJob(
+                    job_id="fatal-job-1",
+                    url="https://youtu.be/fatal123456",
+                    title="Fatal Video",
+                    video_option=VideoFormatOption("1440p", 1440, 60, "400", "400"),
+                    status=JobStatus.FAILED,
+                    error_key="err.cookies_sabr_downgrade",
+                )
+                with patch("yt_sniper.ui.app.ErrorDialog.show"):
+                    app._on_job_updated(failed_job)
+                app.update()
+                self.assertEqual(app.critical_error_count, 1)
+                self.assertEqual(app.top_bar.console_btn.cget("text"), "Errors: 1")
+                self.assertEqual(app.top_bar.console_btn.cget("text_color"), THEME["error"])
+                self.assertEqual(app.top_bar.console_btn.cget("border_color"), THEME["error"])
+                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 1)
+                self.assertEqual(cwin.error_count, 1)
+                self.assertEqual(cwin.error_badge_lbl.cget("text"), "Errors: 1")
+                self.assertTrue(bool(cwin.error_badge_lbl.winfo_manager()))
+                self.assertEqual(cwin.toolbar.cget("border_color"), THEME["error"])
+
+                # Switch to Ukrainian -> labels localize immediately while keeping count
+                app._on_language_changed("uk")
+                app.update()
+                self.assertEqual(app.top_bar.console_btn.cget("text"), "Помилок: 1")
+                self.assertEqual(app.top_bar.console_btn.cget("text_color"), THEME["error"])
+                self.assertEqual(cwin.error_badge_lbl.cget("text"), "Помилок: 1")
+                app._on_language_changed("en")
+                app.update()
+
+                # Tool-check crash counts as critical
+                crash_msg = "[auto-update] Environment probe failed: boom"
+                self.assertTrue(_is_critical_auto_update_log(crash_msg))
+                app.log(crash_msg, is_error=_is_critical_auto_update_log(crash_msg))
+                self.assertEqual(app.critical_error_count, 2)
+                self.assertEqual(app.top_bar.console_btn.cget("text"), "Errors: 2")
+                self.assertEqual(cwin.error_badge_lbl.cget("text"), "Errors: 2")
+
+                # Unrecovered fetch failure counts as critical
+                app.log(t("log.fetch_failed", reason="boom"), is_error=True)
+                self.assertEqual(app.critical_error_count, 3)
+                self.assertEqual(app.top_bar.console_btn.cget("text"), "Errors: 3")
+                self.assertEqual(cwin.error_badge_lbl.cget("text"), "Errors: 3")
+
+                # 4) Clearing log resets counter to 0, removes highlight border, and hides badge
+                app.clear_logs()
+                app.update()
+                self.assertEqual(app.critical_error_count, 0)
+                self.assertEqual(app.top_bar.console_error_count, 0)
+                self.assertEqual(int(app.top_bar.console_btn.cget("border_width")), 0)
+                self.assertEqual(app.top_bar.console_btn.cget("text_color"), default_text_color)
+                self.assertEqual(app.top_bar.console_btn.cget("border_color"), default_border_color)
+                self.assertEqual(app.top_bar.console_btn.cget("text"), "Log")
+                self.assertEqual(cwin.error_count, 0)
+                self.assertEqual(cwin.error_badge_lbl.winfo_manager(), "")
+                self.assertEqual(cwin.toolbar.cget("border_color"), THEME["border"])
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
+    def test_modal_clamping_to_screen_work_area_and_escape_grab_release(self) -> None:
+        from yt_sniper.ui.dialogs import clamp_window_position
+
+        # 1) Direct clamping tests (centered, bottom/taskbar overflow, right, negative, multi-monitor, oversized)
+        wa = (0, 0, 1920, 1040)
+        self.assertEqual(clamp_window_position(600, 300, 540, 240, wa), (600, 300))
+        self.assertEqual(clamp_window_position(600, 900, 540, 240, wa), (600, 1040 - 240 - 48))
+        self.assertEqual(clamp_window_position(1700, 300, 540, 240, wa), (1920 - 540 - 12, 300))
+        self.assertEqual(clamp_window_position(-50, -40, 540, 240, wa), (12, 12))
+        self.assertEqual(clamp_window_position(-1000, 900, 540, 240, (-1920, 0, 0, 1040)), (-1000, 752))
+        self.assertEqual(clamp_window_position(-2500, -100, 540, 240, (-1920, 0, 0, 1040)), (-1908, 12))
+        self.assertEqual(clamp_window_position(100, 500, 540, 1200, wa), (100, 12))
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            cfg.set_language("en")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+
+                # 2) ErrorDialog._center_over_master() updates idletasks and clamps within work area
+                err = TranslatedError(ErrorCategory.NETWORK_ERROR, "Test error", "RAW")
+                dlg = ErrorDialog(app, err)
+                captured_geom: list[str] = []
+                app._start_hidden = False
+                try:
+                    with patch.object(dlg, "update_idletasks", wraps=dlg.update_idletasks) as mock_idle, \
+                         patch.object(dlg, "geometry", side_effect=captured_geom.append), \
+                         patch.object(dlg, "_get_window_scaling", return_value=1.0), \
+                         patch.object(dlg, "winfo_width", return_value=540), \
+                         patch.object(dlg, "winfo_height", return_value=240), \
+                         patch.object(dlg, "winfo_reqwidth", return_value=540), \
+                         patch.object(dlg, "winfo_reqheight", return_value=240), \
+                         patch.object(app, "winfo_rootx", return_value=1700), \
+                         patch.object(app, "winfo_rooty", return_value=980), \
+                         patch.object(app, "winfo_width", return_value=900), \
+                         patch.object(app, "winfo_height", return_value=650), \
+                         patch("yt_sniper.ui.dialogs.get_screen_work_area", return_value=(0, 0, 1920, 1040)):
+                        dlg._center_over_master()
+                    mock_idle.assert_called()
+                finally:
+                    app._start_hidden = True
+                    dlg.destroy()
+
+                self.assertEqual(len(captured_geom), 1)
+                m_geom = re.match(r"^540x240\+(\-?\d+)\+(\-?\d+)$", captured_geom[0])
+                self.assertIsNotNone(m_geom, f"Unexpected geometry: {captured_geom[0]}")
+                assert m_geom is not None
+                gx, gy = int(m_geom.group(1)), int(m_geom.group(2))
+                self.assertEqual(gx, 1920 - 540 - 12)
+                self.assertEqual(gy, 1040 - 240 - 48)
+
+                # 3a) <Escape> closes ErrorDialog cleanly and calls grab_release()
+                dlg_esc = ErrorDialog(app, err)
+                with patch.object(dlg_esc, "grab_release", wraps=dlg_esc.grab_release) as mock_rel:
+                    esc_cmd = dlg_esc.bind("<Escape>")
+                    self.assertTrue(bool(esc_cmd), "ErrorDialog must bind <Escape>")
+                    m_esc = re.search(r"\[(\S+)", esc_cmd)
+                    self.assertIsNotNone(m_esc, f"Unexpected <Escape> binding: {esc_cmd!r}")
+                    assert m_esc is not None
+                    dlg_esc.tk.call(m_esc.group(1), *(["0"] * esc_cmd.count("%")))
+                    app.update()
+                    self.assertEqual(dlg_esc.result, "cancel")
+                    self.assertTrue(mock_rel.called)
+                    self.assertFalse(dlg_esc.winfo_exists())
+
+                # 3b) WM_DELETE_WINDOW closes ErrorDialog cleanly and calls grab_release()
+                dlg_wm = ErrorDialog(app, err)
+                with patch.object(dlg_wm, "grab_release", wraps=dlg_wm.grab_release) as mock_rel_wm:
+                    wm_cmd = dlg_wm.protocol("WM_DELETE_WINDOW")
+                    dlg_wm.tk.call(wm_cmd)
+                    app.update()
+                    self.assertEqual(dlg_wm.result, "cancel")
+                    self.assertTrue(mock_rel_wm.called)
+                    self.assertFalse(dlg_wm.winfo_exists())
+            finally:
                 try:
                     if not app._closing:
                         app.on_close(force=True)

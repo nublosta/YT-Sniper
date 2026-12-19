@@ -109,6 +109,7 @@ class VideoMetadata:
     playlist_kind: str = ""
     entry_count: int = 0
     entries: list[PlaylistEntry] = field(default_factory=list)
+    live_status: str = ""
 
     def __post_init__(self) -> None:
         if not self.original_title:
@@ -125,8 +126,10 @@ class VideoMetadata:
 
 class JobStatus(str, Enum):
     QUEUED = "Queued"
+    WAITING_LIVE = "Waiting"
     DOWNLOADING = "Downloading"
     MERGING = "Merging"
+    PAUSED = "Paused"
     COMPLETED = "Completed"
     CANCELLED = "Cancelled"
     FAILED = "Failed"
@@ -165,3 +168,6 @@ class DownloadJob:
     remove_sponsors: bool = False
     localize_title: bool = False
     needs_title_localization: bool = False
+    live_status: str = ""
+    wait_for_live_end: bool = False
+    is_resuming: bool = False

@@ -17,8 +17,10 @@ from .top_bar import _HoverTooltip
 
 STATUS_COLORS = {
     JobStatus.QUEUED: THEME["text_muted"],
+    JobStatus.WAITING_LIVE: THEME["warning"],
     JobStatus.DOWNLOADING: THEME["info"],
     JobStatus.MERGING: THEME["warning"],
+    JobStatus.PAUSED: THEME["warning"],
     JobStatus.COMPLETED: THEME["success"],
     JobStatus.CANCELLED: THEME["text_muted"],
     JobStatus.FAILED: THEME["error"],
@@ -94,21 +96,36 @@ class JobRow(ctk.CTkFrame):
         job: DownloadJob,
         on_cancel: Callable[[str], None],
         on_retry: Callable[[str], None] | None = None,
+        on_download_now: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(master, fg_color=THEME["surface_alt"], corner_radius=8)
         self.job = job
         self._on_retry = on_retry
+        self._on_download_now = on_download_now
         self.columnconfigure(0, weight=1)
         self.title = ctk.CTkLabel(self, text=job.title, anchor="w", font=ctk.CTkFont(weight="bold"))
         self.title.grid(row=0, column=0, padx=12, pady=(8, 0), sticky="ew")
         self.sub = ctk.CTkLabel(self, text=job_summary(job), anchor="w", text_color=THEME["text_muted"],
                                 font=ctk.CTkFont(size=11))
         self.sub.grid(row=1, column=0, padx=12, pady=(0, 8), sticky="ew")
+        self.download_now_btn = ctk.CTkButton(
+            self,
+            text=t("queue.btn.download_now"),
+            height=26,
+            corner_radius=6,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["accent"],
+            text_color="#FFFFFF",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._handle_download_now,
+        )
+        self.download_now_btn.grid(row=0, column=1, rowspan=2, padx=(4, 4))
+        self.download_now_btn.grid_remove()
         self.badge = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=12, weight="bold"), width=110)
-        self.badge.grid(row=0, column=1, rowspan=2, padx=6)
+        self.badge.grid(row=0, column=2, rowspan=2, padx=6)
         self.cancel_btn = ctk.CTkButton(self, text="✕", width=30, height=28, fg_color=THEME["secondary"],
                                         hover_color=THEME["error"], command=lambda: on_cancel(job.job_id))
-        self.cancel_btn.grid(row=0, column=2, rowspan=2, padx=(0, 10))
+        self.cancel_btn.grid(row=0, column=3, rowspan=2, padx=(0, 10))
         self.retry_btn = ctk.CTkButton(
             self,
             text="↻",
@@ -119,11 +136,15 @@ class JobRow(ctk.CTkFrame):
             font=ctk.CTkFont(size=14, weight="bold"),
             command=self._handle_retry,
         )
-        self.retry_btn.grid(row=0, column=2, rowspan=2, padx=(0, 10))
+        self.retry_btn.grid(row=0, column=3, rowspan=2, padx=(0, 10))
         self._retry_tooltip = _HoverTooltip(self.retry_btn)
         self._retry_tooltip.set_text(t("queue.tooltip.retry"))
         self.retry_btn.grid_remove()
         self.update_job(job)
+
+    def _handle_download_now(self) -> None:
+        if self._on_download_now is not None:
+            self._on_download_now(self.job.job_id)
 
     def _handle_retry(self) -> None:
         self._retry_tooltip.hide()
@@ -132,21 +153,29 @@ class JobRow(ctk.CTkFrame):
 
     def apply_language(self) -> None:
         self._retry_tooltip.set_text(t("queue.tooltip.retry"))
+        self.download_now_btn.configure(text=t("queue.btn.download_now"))
         self.update_job(self.job)
 
     def update_job(self, job: DownloadJob) -> None:
         self.job = job
         self.title.configure(text=job.title)
         text = _status_label(job.status)
-        if job.status in (JobStatus.DOWNLOADING, JobStatus.MERGING):
+        if job.status in (JobStatus.DOWNLOADING, JobStatus.MERGING, JobStatus.PAUSED):
             text += f" {job.progress.percent:.0f}%"
         self.badge.configure(text=text, text_color=STATUS_COLORS[job.status])
         if job.status == JobStatus.FAILED:
             err_text = _resolve_job_detail(job)
             self.sub.configure(text=(err_text or job_summary(job))[:140],
                                text_color=THEME["error"] if err_text else THEME["text_muted"])
+        elif job.status == JobStatus.WAITING_LIVE:
+            wait_text = _resolve_job_detail(job) or t("queue.waiting_live")
+            self.sub.configure(text=wait_text, text_color=THEME["warning"])
         else:
             self.sub.configure(text=job_summary(job), text_color=THEME["text_muted"])
+        if job.status == JobStatus.QUEUED and self._on_download_now is not None:
+            self.download_now_btn.grid()
+        else:
+            self.download_now_btn.grid_remove()
         if job.status in (JobStatus.CANCELLED, JobStatus.FAILED):
             self.cancel_btn.grid_remove()
             if self._on_retry is not None:
@@ -188,6 +217,10 @@ class QueuePanel(ctk.CTkFrame):
         on_cancel_all: Callable[[], list[str]] | None = None,
         on_clear_logs: Callable[[], None] | None = None,
         on_retry: Callable[[str], None] | None = None,
+        on_pause: Callable[[str], None] | None = None,
+        on_resume: Callable[[str], None] | None = None,
+        on_download_now: Callable[[str], None] | None = None,
+        get_queue_order: Callable[[], list[str]] | None = None,
     ) -> None:
         super().__init__(master, fg_color=THEME["surface"], corner_radius=12,
                          border_width=1, border_color=THEME["border"])
@@ -201,6 +234,10 @@ class QueuePanel(ctk.CTkFrame):
         self.on_cancel_all = on_cancel_all
         self.on_clear_logs = on_clear_logs
         self.on_retry = on_retry
+        self.on_pause = on_pause
+        self.on_resume = on_resume
+        self.on_download_now = on_download_now
+        self.get_queue_order = get_queue_order
         self.on_toggle_log = on_toggle_log
         self.on_layout_changed = on_layout_changed
         self.on_folder_changed = on_folder_changed
@@ -307,6 +344,19 @@ class QueuePanel(ctk.CTkFrame):
         self.bar.grid(row=2, column=0, padx=12, pady=(6, 4), sticky="ew")
         self.stats = ctk.CTkLabel(self._active_frame, text="", anchor="w", text_color=THEME["text_muted"])
         self.stats.grid(row=3, column=0, padx=12, pady=(0, 8), sticky="ew")
+        self.pause_resume_btn = ctk.CTkButton(
+            self._active_frame,
+            text=t("queue.btn.pause"),
+            width=96,
+            height=32,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            text_color="#FFFFFF",
+            font=ctk.CTkFont(weight="bold"),
+            command=self._toggle_pause_resume,
+        )
+        self.pause_resume_btn.grid(row=0, column=1, rowspan=4, padx=(8, 0))
+        self.pause_resume_btn.grid_remove()
         self.cancel_btn = ctk.CTkButton(
             self._active_frame,
             text=t("queue.btn.cancel"),
@@ -319,7 +369,7 @@ class QueuePanel(ctk.CTkFrame):
             text_color_disabled=THEME["text_muted"],
             command=self._cancel_active,
         )
-        self.cancel_btn.grid(row=0, column=1, rowspan=4, padx=12)
+        self.cancel_btn.grid(row=0, column=2, rowspan=4, padx=(8, 12))
 
         self.list = ctk.CTkScrollableFrame(self, fg_color="transparent", height=QUEUE_LIST_HEIGHT)
         self.list.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 12))
@@ -373,6 +423,14 @@ class QueuePanel(ctk.CTkFrame):
             text=cancel_txt,
             width=max(96, self._measure_logical_width(self.cancel_btn, cancel_txt, pad=24)),
         )
+        pause_txt = t("queue.btn.pause")
+        resume_txt = t("queue.btn.resume")
+        pr_w = max(
+            96,
+            self._measure_logical_width(self.pause_resume_btn, pause_txt, pad=24),
+            self._measure_logical_width(self.pause_resume_btn, resume_txt, pad=24),
+        )
+        self.pause_resume_btn.configure(width=pr_w)
 
     def apply_language(self) -> None:
         self._fit_header_controls()
@@ -519,13 +577,25 @@ class QueuePanel(ctk.CTkFrame):
         if self._active_id and self._active_id in self.rows:
             self.rows[self._active_id].grid_remove()
 
+        order_map: dict[str, int] = {}
+        if self.get_queue_order is not None:
+            try:
+                for pos, jid in enumerate(self.get_queue_order()):
+                    order_map[jid] = pos
+            except Exception:
+                order_map = {}
+
+        def _row_sort_key(item: tuple[str, JobRow]) -> tuple:
+            jid, row = item
+            st = row.job.status
+            if st == JobStatus.QUEUED:
+                return (0, order_map.get(jid, 1000000), self._row_order.get(jid, 0))
+            if st == JobStatus.WAITING_LIVE:
+                return (1, self._row_order.get(jid, 0), 0)
+            return (2, self._row_order.get(jid, 0), 0)
+
         visible = [(jid, row) for jid, row in self.rows.items() if jid != self._active_id]
-        visible.sort(
-            key=lambda item: (
-                0 if item[1].job.status == JobStatus.QUEUED else 1,
-                self._row_order.get(item[0], 0),
-            )
-        )
+        visible.sort(key=_row_sort_key)
         for idx, (_jid, row) in enumerate(visible):
             row.grid(row=idx, column=0, sticky="ew", padx=4, pady=3)
         self._sync_list_visibility(has_visible=bool(visible))
@@ -742,6 +812,7 @@ class QueuePanel(ctk.CTkFrame):
             self.active_sub.configure(text="")
             self.stats.configure(text="")
             self.bar.set(0)
+            self.pause_resume_btn.grid_remove()
             self._set_cancel_active_enabled(False)
         self._layout_queue_rows()
         return cleared
@@ -768,6 +839,19 @@ class QueuePanel(ctk.CTkFrame):
         cleared.extend(self._clear_cancelled_failed())
         cleared.extend(self._clear_pending())
         return list(dict.fromkeys(cleared))
+
+    def _toggle_pause_resume(self) -> None:
+        if not self._active_id:
+            return
+        row = self.rows.get(self._active_id)
+        if row is None:
+            return
+        if row.job.status == JobStatus.PAUSED:
+            if self.on_resume is not None:
+                self.on_resume(self._active_id)
+        elif row.job.status in (JobStatus.DOWNLOADING, JobStatus.MERGING):
+            if self.on_pause is not None:
+                self.on_pause(self._active_id)
 
     def _cancel_active(self) -> None:
         if self._active_id:
@@ -806,9 +890,44 @@ class QueuePanel(ctk.CTkFrame):
                     parts.append(f"• {t('queue.starting_stream')}")
                 text = " ".join(parts)
             self.stats.configure(text=text)
+            if self.on_pause is not None:
+                self.pause_resume_btn.configure(
+                    text=t("queue.btn.pause"),
+                    state="normal",
+                    fg_color=THEME["secondary"],
+                    hover_color=THEME["secondary_hover"],
+                    text_color="#FFFFFF",
+                )
+                self.pause_resume_btn.grid()
+            else:
+                self.pause_resume_btn.grid_remove()
+            self._set_cancel_active_enabled(True)
+        elif job.status == JobStatus.PAUSED:
+            p = job.progress
+            self._active_frame.configure(border_color=THEME["warning"])
+            self.active_title.configure(text=job.title)
+            self.active_sub.configure(text=f"{job_summary(job)} • {t('queue.status.paused')}")
+            self.bar.set(min(1.0, p.percent / 100.0))
+            stats_parts = [f"{p.percent:.1f}%"]
+            if p.total_size:
+                stats_parts.append(f"({p.total_size})" if "/" in p.total_size else t("queue.of_total", total=p.total_size))
+            stats_parts.append(f"• {t('queue.status.paused')}")
+            self.stats.configure(text=" ".join(stats_parts))
+            if self.on_resume is not None:
+                self.pause_resume_btn.configure(
+                    text=t("queue.btn.resume"),
+                    state="normal",
+                    fg_color=THEME["accent"],
+                    hover_color=THEME["accent_hover"],
+                    text_color="#FFFFFF",
+                )
+                self.pause_resume_btn.grid()
+            else:
+                self.pause_resume_btn.grid_remove()
             self._set_cancel_active_enabled(True)
         elif self._active_id is None:
             self._active_frame.configure(border_color=THEME["border"])
+            self.pause_resume_btn.grid_remove()
             self._set_cancel_active_enabled(False)
             self.bar.set(1.0 if job.status == JobStatus.COMPLETED else 0)
             self.active_title.configure(text=f"{_status_label(job.status)}: {job.title}")
@@ -822,17 +941,23 @@ class QueuePanel(ctk.CTkFrame):
         if row is None:
             self._row_seq += 1
             self._row_order[job.job_id] = self._row_seq
-            row = JobRow(self.list, job, self.on_cancel, on_retry=self.on_retry)
+            row = JobRow(
+                self.list,
+                job,
+                self.on_cancel,
+                on_retry=self.on_retry,
+                on_download_now=self.on_download_now,
+            )
             self.rows[job.job_id] = row
             needs_relayout = True
         else:
-            old_bucket = 0 if row.job.status == JobStatus.QUEUED else 1
+            old_bucket = 0 if row.job.status in (JobStatus.QUEUED, JobStatus.WAITING_LIVE) else 1
             row.update_job(job)
-            new_bucket = 0 if job.status == JobStatus.QUEUED else 1
-            if old_bucket != new_bucket:
+            new_bucket = 0 if job.status in (JobStatus.QUEUED, JobStatus.WAITING_LIVE) else 1
+            if old_bucket != new_bucket or job.status == JobStatus.QUEUED:
                 needs_relayout = True
 
-        if job.status in (JobStatus.DOWNLOADING, JobStatus.MERGING):
+        if job.status in (JobStatus.DOWNLOADING, JobStatus.MERGING, JobStatus.PAUSED):
             prev_active = self._active_id
             self._active_id = job.job_id
             self._render_active_job(job)
@@ -842,7 +967,7 @@ class QueuePanel(ctk.CTkFrame):
             self._active_id = None
             self._render_active_job(job)
             needs_relayout = True
-        elif self._active_id is None and job.status != JobStatus.QUEUED:
+        elif self._active_id is None and job.status not in (JobStatus.QUEUED, JobStatus.WAITING_LIVE):
             self._render_active_job(job)
 
         if needs_relayout:

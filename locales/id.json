@@ -25,7 +25,6 @@
   "top.dialog.import_title": "Impor cookies",
   "top.dialog.import_msg": "Salin file ini ke folder aplikasi sebagai cookies.txt?\n\n{dest}\n\nPilih 'Tidak' untuk mereferensikannya dari lokasi saat ini.",
   "top.dialog.copy_failed": "Gagal menyalin",
-
   "url.placeholder": "Tempel URL YouTube…",
   "url.btn.fetch": "Ambil",
   "url.btn.paste_fetch": "Tempel & Ambil",
@@ -35,7 +34,6 @@
   "url.menu.paste_fetch": "Tempel & Ambil",
   "url.menu.copy": "Salin",
   "url.menu.clear": "Bersihkan",
-
   "media.no_video": "Belum ada video dimuat",
   "media.paste_begin": "Tempel URL di atas untuk memulai.",
   "media.video_quality": "Kualitas Video",
@@ -60,6 +58,13 @@
   "media.localize_try_tomorrow": "Coba lagi besok pukul {time}",
   "media.remove_ads": "Hapus iklan tertanam (akurasi bergantung pada komunitas SponsorBlock)",
   "media.btn.download": "Unduh",
+  "media.btn.download_when_finished": "Unduh setelah selesai",
+  "queue.waiting_live": "Menunggu siaran/tayang perdana selesai...",
+  "queue.status.paused": "Dijeda",
+  "queue.status.waiting_live": "Menunggu",
+  "queue.btn.pause": "Jeda",
+  "queue.btn.resume": "Lanjutkan",
+  "queue.btn.download_now": "Unduh sekarang",
   "media.fetching": "Mengambil metadata…",
   "media.load_error": "Gagal memuat video",
   "media.fetch_cancelled": "Pengambilan dibatalkan",
@@ -67,7 +72,6 @@
   "media.channel_prefix": "Channel: {channel}",
   "media.duration_prefix": "Durasi: {duration}",
   "media.duration_live": "Live / Tidak diketahui",
-
   "queue.header": "Antrean Unduhan",
   "queue.btn.open_folder": "Buka Folder",
   "queue.btn.clear_finished": "Hapus Selesai",
@@ -97,7 +101,6 @@
   "queue.log.copy_selected": "Salin Pilihan",
   "queue.log.copy_all": "Salin Semua Log",
   "queue.log.clear": "Hapus Log",
-
   "dialog.btn.cancel": "Batal",
   "dialog.btn.close": "Tutup",
   "dialog.btn.ok": "OK",
@@ -139,7 +142,6 @@
   "dialog.tools.btn_refresh": "Perbarui Status",
   "dialog.tools.cookies_cleared": "Cookies dilepas untuk sesi ini.",
   "dialog.tools.cookies_none": "Tidak ada cookies.txt aktif (mode anonim)",
-
   "err.dep_missing": "Dependensi wajib (yt-dlp atau ffmpeg) tidak ditemukan. Gunakan panduan atau klik Muat Ulang.",
   "err.yt_dlp_missing": "yt-dlp tidak ditemukan di folder aplikasi atau PATH sistem.",
   "err.geo_restricted": "Video ini dibatasi secara geografis dan tidak tersedia di wilayah Anda.",
@@ -165,7 +167,6 @@
   "err.update_finished": "Pembaruan selesai.",
   "err.could_not_run_ytdlp": "Tidak dapat menjalankan yt-dlp: {err}",
   "err.download_failed": "Unduhan gagal.",
-
   "log.base_dir": "Folder dasar: {path}",
   "log.ytdlp_ready": "yt-dlp siap ({source})",
   "log.ytdlp_missing": "yt-dlp tidak ditemukan di folder aplikasi atau PATH sistem.",
@@ -305,5 +306,8 @@
   "log.playlist_loaded": "Daftar putar dimuat: {title} ({count} video)",
   "log.playlist_cancelled": "Alur daftar putar dibatalkan.",
   "log.playlist_skipped": "Video daftar putar dilewati: {title}",
-  "log.playlist_finished": "Konfigurasi daftar putar selesai."
+  "log.playlist_finished": "Konfigurasi daftar putar selesai.",
+  "log.aria2_native_retry": "[download] aria2c mengembalikan HTTP 403 / kode 22 — mencoba ulang secara anonim dengan pengunduh bawaan yt-dlp...",
+  "err.cookies_sabr_downgrade": "Kualitas atau trek audio sulih suara yang dipilih tidak tersedia dengan cookies.txt (pembatasan YouTube SABR) — menolak turun ke 360p.",
+  "console.errors_count": "Kesalahan: {count}"
 }

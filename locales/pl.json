@@ -25,7 +25,6 @@
   "top.dialog.import_title": "Importuj cookies",
   "top.dialog.import_msg": "Skopiować ten plik do folderu aplikacji jako cookies.txt?\n\n{dest}\n\nWybierz 'Nie', aby używać pliku z jego obecnej lokalizacji.",
   "top.dialog.copy_failed": "Kopiowanie nie powiodło się",
-
   "url.placeholder": "Wklej adres URL z YouTube…",
   "url.btn.fetch": "Wczytaj",
   "url.btn.paste_fetch": "Wklej i wczytaj",
@@ -35,7 +34,6 @@
   "url.menu.paste_fetch": "Wklej i wczytaj",
   "url.menu.copy": "Kopiuj",
   "url.menu.clear": "Wyczyść",
-
   "media.no_video": "Nie wczytano wideo",
   "media.paste_begin": "Wklej adres URL powyżej, aby rozpocząć.",
   "media.video_quality": "Jakość wideo",
@@ -60,6 +58,13 @@
   "media.localize_try_tomorrow": "Spróbuj ponownie jutro o {time}",
   "media.remove_ads": "Usuń wbudowane reklamy (dokładność zależy od społeczności SponsorBlock)",
   "media.btn.download": "Pobierz",
+  "media.btn.download_when_finished": "Pobierz po zakończeniu",
+  "queue.waiting_live": "Oczekiwanie na zakończenie transmisji/premiery...",
+  "queue.status.paused": "Wstrzymano",
+  "queue.status.waiting_live": "Oczekiwanie",
+  "queue.btn.pause": "Pauza",
+  "queue.btn.resume": "Wznów",
+  "queue.btn.download_now": "Pobierz teraz",
   "media.fetching": "Pobieranie metadanych…",
   "media.load_error": "Nie udało się wczytać wideo",
   "media.fetch_cancelled": "Anulowano pobieranie info",
@@ -67,7 +72,6 @@
   "media.channel_prefix": "Kanał: {channel}",
   "media.duration_prefix": "Czas trwania: {duration}",
   "media.duration_live": "Na żywo / Nieznany",
-
   "queue.header": "Kolejka pobierania",
   "queue.btn.open_folder": "Otwórz folder",
   "queue.btn.clear_finished": "Wyczyść ukończone",
@@ -97,7 +101,6 @@
   "queue.log.copy_selected": "Kopiuj zaznaczone",
   "queue.log.copy_all": "Kopiuj wszystkie logi",
   "queue.log.clear": "Wyczyść logi",
-
   "dialog.btn.cancel": "Anuluj",
   "dialog.btn.close": "Zamknij",
   "dialog.btn.ok": "OK",
@@ -139,7 +142,6 @@
   "dialog.tools.btn_refresh": "Odśwież status",
   "dialog.tools.cookies_cleared": "Odłączono cookies dla tej sesji.",
   "dialog.tools.cookies_none": "Brak aktywnego cookies.txt (tryb anonimowy)",
-
   "err.dep_missing": "Brakuje wymaganej zależności (yt-dlp lub ffmpeg). Skorzystaj z przewodnika lub kliknij Odśwież.",
   "err.yt_dlp_missing": "Nie znaleziono yt-dlp w folderze aplikacji ani w zmiennej PATH systemu.",
   "err.geo_restricted": "Ten film ma blokadę regionalną i nie jest dostępny w Twoim kraju.",
@@ -165,7 +167,6 @@
   "err.update_finished": "Aktualizacja zakończona.",
   "err.could_not_run_ytdlp": "Nie udało się uruchomić yt-dlp: {err}",
   "err.download_failed": "Pobieranie nie powiodło się.",
-
   "log.base_dir": "Folder bazowy: {path}",
   "log.ytdlp_ready": "yt-dlp gotowy ({source})",
   "log.ytdlp_missing": "Nie znaleziono yt-dlp w folderze aplikacji ani w PATH systemu.",
@@ -305,5 +306,8 @@
   "log.playlist_loaded": "Wczytano playlistę: {title} ({count} filmów)",
   "log.playlist_cancelled": "Anulowano konfigurację playlisty.",
   "log.playlist_skipped": "Pominięto film z playlisty: {title}",
-  "log.playlist_finished": "Zakończono konfigurację playlisty."
+  "log.playlist_finished": "Zakończono konfigurację playlisty.",
+  "log.aria2_native_retry": "[download] aria2c zwrócił HTTP 403 / kod 22 — ponawianie anonimowo przez wbudowany downloader yt-dlp...",
+  "err.cookies_sabr_downgrade": "Wybrana jakość lub dubbingowana ścieżka audio nie jest dostępna z cookies.txt (ograniczenie YouTube SABR) — odrzucono obniżenie do 360p.",
+  "console.errors_count": "Błędy: {count}"
 }

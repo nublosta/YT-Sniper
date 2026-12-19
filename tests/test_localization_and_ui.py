@@ -6390,6 +6390,8 @@ class LocalizationAndUITests(unittest.TestCase):
                     "dialog.playlist_select.selected_count",
                     "dialog.playlist_select.btn_continue",
                     "media.btn.next",
+                    "media.localize_title",
+                    "media.localize_titles_plural",
                     "media.playlist_videos_prefix",
                     "media.tooltip.skip_video",
                     "media.tooltip.exit_playlist",
@@ -6443,10 +6445,18 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertEqual(sd.continue_btn.cget("state"), "normal")
                 sd.destroy()
 
-                # 5) Batch mode for /show/ probes entries[0] for real audio tracks & falls back gracefully
+                # 5) Batch mode for /show/ keeps loading card visible until entries[0] probe finishes,
+                # swaps in one step, and handles cancel/error/timeout cleanly.
+                import threading
+                import time as _time
+
+                from yt_sniper.models import SubtitleTrackOption
+
                 enqueued: list[tuple[DownloadJob, bool]] = []
                 probed_urls: list[str] = []
                 ui_q: list[Callable] = []
+                probe_started = threading.Event()
+                probe_release = threading.Event()
                 first_ep_meta = VideoMetadata(
                     url=show_meta.entries[0].url,
                     title="Episode 1",
@@ -6460,47 +6470,227 @@ class LocalizationAndUITests(unittest.TestCase):
                         AudioTrackOption("Ukrainian (Dubbed)", "uk", "", "251-uk", "140-uk", bitrate_kbps=128),
                     ],
                     has_separate_audio=True,
+                    subtitles=[
+                        SubtitleTrackOption("en", "English (en)"),
+                        SubtitleTrackOption("uk", "Ukrainian (uk)"),
+                    ],
                 )
 
-                def _fake_probe(url: str, **_kwargs) -> VideoMetadata:
+                def _gated_probe(url: str, **_kwargs) -> VideoMetadata:
                     probed_urls.append(url)
+                    probe_started.set()
+                    probe_release.wait(timeout=2.0)
                     return first_ep_meta
 
                 with patch.object(app.media_card, "_load_thumb"), \
                      patch.object(app, "ui_call", side_effect=ui_q.append), \
-                     patch.object(app.engine, "fetch_metadata", side_effect=_fake_probe), \
+                     patch.object(app.engine, "fetch_metadata", side_effect=_gated_probe), \
                      patch.object(app, "_prompt_playlist_mode", return_value="batch"), \
                      patch.object(app, "_prompt_playlist_selection", return_value=show_meta.entries[:2]), \
                      patch.object(app, "_ensure_download_deps", return_value=True), \
                      patch("yt_sniper.ui.app.check_disk_space", return_value=(True, None)), \
                      patch.object(app.queue, "enqueue", side_effect=lambda j, h: enqueued.append((j, h))):
                     app._handle_playlist_loaded(show_meta)
-                    self.assertEqual(app.media_card.duration_lbl.cget("text"), t("media.playlist_videos_prefix", count=2))
-                    self.assertNotIn("Трансляція", app.media_card.duration_lbl.cget("text"))
-                    # Wait for background probe thread to enqueue UI apply callback
-                    import time as _time
+                    self.assertTrue(probe_started.wait(timeout=1.0))
+                    # Loading card MUST stay active until probe completes (no empty card flash)
+                    self.assertTrue(app.media_card.is_fetching)
+                    self.assertIsNone(app.media_card.meta)
+                    self.assertEqual(app.media_card.title_lbl.cget("text"), t("media.fetching"))
+                    self.assertEqual(app.media_card.add_btn.cget("state"), "disabled")
+                    self.assertEqual(app.media_card.reset_btn.winfo_manager(), "grid")
+
+                    probe_release.set()
                     deadline = _time.monotonic() + 2.0
                     while _time.monotonic() < deadline and not ui_q:
                         _time.sleep(0.01)
                     self.assertTrue(ui_q, "Expected show first-episode probe to complete")
                     while ui_q:
                         ui_q.pop(0)()
+                    self.assertFalse(app.media_card.is_fetching)
+                    self.assertEqual(app.media_card.duration_lbl.cget("text"), t("media.playlist_videos_prefix", count=2))
+                    self.assertNotIn("Трансляція", app.media_card.duration_lbl.cget("text"))
                     self.assertEqual(probed_urls, [show_meta.entries[0].url])
-                    # Default audio selected by default; real probed dubs listed
+                    # Real probed dubs & subtitles populated in one step; NO duplicate generic default audio!
                     self.assertEqual(
                         [a.language for a in app.media_card.meta.audio_options],
-                        ["", "en", "uk"],
+                        ["en", "uk"],
                     )
-                    self.assertEqual([a.language for a in app.media_card.audio_picker.get_selected()], [""])
-                    # Select Ukrainian dub alongside default/fallback and enqueue batch
+                    self.assertEqual([a.language for a in app.media_card.audio_picker.get_selected()], ["en"])
+                    self.assertNotIn(
+                        t("media.audio_auto"),
+                        [a.label for a in app.media_card.meta.audio_options],
+                    )
+                    self.assertEqual({s.lang_code for s in app.media_card.meta.subtitles}, {"en", "uk"})
+                    self.assertEqual(app.media_card.add_btn.cget("state"), "normal")
+                    # Plural toggle label for >= 2 selected entries in /show/ batch mode
+                    self.assertEqual(
+                        app.media_card.localize_title_switch.cget("text"),
+                        t("media.localize_titles_plural"),
+                    )
+                    # Select Ukrainian dub and enable title localization for the batch
                     app.media_card.audio_picker._vars[0].set(False)
-                    app.media_card.audio_picker._vars[2].set(True)
+                    app.media_card.audio_picker._vars[1].set(True)
                     app.media_card.video_menu.set("720p")
+                    app.media_card._suppress_localize_trace = True
+                    try:
+                        app.media_card._localize_title_var.set(1)
+                    finally:
+                        app.media_card._suppress_localize_trace = False
                     app.media_card._add()
                 self.assertEqual(len(enqueued), 2)
                 self.assertEqual([j.url for j, _ in enqueued], [e.url for e in show_meta.entries[:2]])
                 self.assertTrue(all(j.video_option.height == 720 for j, _ in enqueued))
                 self.assertEqual([a.language for a in enqueued[0][0].selected_audios], ["uk"])
+                self.assertTrue(all(j.localize_title and j.needs_title_localization for j, _ in enqueued))
+
+                # Batch title localization localizes EVERY queued item & updates filename template + JobRow
+                from yt_sniper.queue_manager import DownloadQueueManager
+                from yt_sniper.title_localizer import LocalizedMetadataResult
+
+                loc_updates: list[DownloadJob] = []
+                fake_loc_engine = MagicMock()
+                fake_loc_engine.localize_metadata.side_effect = lambda stub, target_lang, on_log=None: (
+                    LocalizedMetadataResult(f"Локалізовано: {stub.title}", None, "tier2")
+                )
+                qm_loc = DownloadQueueManager(fake_loc_engine, loc_updates.append, lambda _l: None)
+                try:
+                    qm_loc._worker.join(timeout=0.05)  # harmless check; pause via _stopping not needed
+                    batch_jobs = [
+                        DownloadJob(
+                            job_id=f"loc-{i}",
+                            url=e.url,
+                            title=f"English Title {i}",
+                            video_option=VideoFormatOption("720p", 720, None, "bv*[height<=720]", "bv*[height<=720]"),
+                            localize_title=True,
+                            needs_title_localization=True,
+                        )
+                        for i, e in enumerate(show_meta.entries[:2], 1)
+                    ]
+                    for j in batch_jobs:
+                        qm_loc._localize_job_title_if_needed(j)
+                    self.assertEqual(batch_jobs[0].title, "Локалізовано: English Title 1")
+                    self.assertEqual(batch_jobs[1].title, "Локалізовано: English Title 2")
+                    self.assertFalse(any(j.needs_title_localization for j in batch_jobs))
+                    # Queue UI row updates displayed title cleanly
+                    app.queue_panel.update_job(batch_jobs[0])
+                    self.assertEqual(
+                        app.queue_panel.rows[batch_jobs[0].job_id].title.cget("text"),
+                        "Локалізовано: English Title 1",
+                    )
+                    # Download command uses localized filename template
+                    fake_env_loc = EnvironmentStatus(
+                        yt_dlp_ok=True, ffmpeg_ok=True, ffprobe_ok=True, cookies_ok=False,
+                        cookies_path=Path(td) / "cookies.txt", base_dir=Path(td),
+                    )
+                    with patch.object(cfg, "check_environment", return_value=fake_env_loc):
+                        loc_cmd = app.engine.build_download_command(batch_jobs[0], has_separate_audio=True)
+                    o_arg = loc_cmd[loc_cmd.index("-o") + 1]
+                    self.assertIn("Локалізовано", o_arg)
+                finally:
+                    qm_loc.shutdown()
+
+                # Singular toggle label when only 1 entry is selected in /show/ batch mode
+                one_ui_q: list[Callable] = []
+                with patch.object(app.media_card, "_load_thumb"), \
+                     patch.object(app, "ui_call", side_effect=one_ui_q.append), \
+                     patch.object(app.engine, "fetch_metadata", return_value=first_ep_meta), \
+                     patch.object(app, "_prompt_playlist_mode", return_value="batch"), \
+                     patch.object(app, "_prompt_playlist_selection", return_value=show_meta.entries[:1]):
+                    app._handle_playlist_loaded(show_meta)
+                    deadline = _time.monotonic() + 2.0
+                    while _time.monotonic() < deadline and not one_ui_q:
+                        _time.sleep(0.01)
+                    while one_ui_q:
+                        one_ui_q.pop(0)()
+                    self.assertEqual(
+                        app.media_card.localize_title_switch.cget("text"),
+                        t("media.localize_title"),
+                    )
+                    app.media_card.reset_preview(clear_url=False)
+
+                # 5b) Clicking × during pending /show/ batch probe cancels cleanly & ignores late result
+                cancel_started = threading.Event()
+                cancel_release = threading.Event()
+                cancel_ui_q: list[Callable] = []
+
+                def _blocked_probe(_url: str, **_kwargs) -> VideoMetadata:
+                    cancel_started.set()
+                    cancel_release.wait(timeout=2.0)
+                    return first_ep_meta
+
+                with patch.object(app.media_card, "_load_thumb"), \
+                     patch.object(app, "ui_call", side_effect=cancel_ui_q.append), \
+                     patch.object(app.engine, "fetch_metadata", side_effect=_blocked_probe), \
+                     patch.object(app.engine, "cancel_fetch") as mock_cancel_sub, \
+                     patch.object(app, "_prompt_playlist_mode", return_value="batch"), \
+                     patch.object(app, "_prompt_playlist_selection", return_value=show_meta.entries[:2]):
+                    app._handle_playlist_loaded(show_meta)
+                    self.assertTrue(cancel_started.wait(timeout=1.0))
+                    self.assertTrue(app.media_card.is_fetching)
+                    app.media_card.reset_btn.invoke()
+                    mock_cancel_sub.assert_called()
+                    self.assertFalse(app._is_fetching)
+                    self.assertEqual(app.media_card._state, "idle")
+                    cancel_release.set()
+                    _time.sleep(0.05)
+                    while cancel_ui_q:
+                        cancel_ui_q.pop(0)()
+                    self.assertEqual(app.media_card._state, "idle")
+                    self.assertIsNone(app.media_card.meta)
+
+                # 5c) Probe error falls back cleanly to default audio and shows playlist card
+                err_ui_q: list[Callable] = []
+                with patch.object(app.media_card, "_load_thumb"), \
+                     patch.object(app, "ui_call", side_effect=err_ui_q.append), \
+                     patch.object(app.engine, "fetch_metadata", side_effect=RuntimeError("boom")), \
+                     patch.object(app, "_prompt_playlist_mode", return_value="batch"), \
+                     patch.object(app, "_prompt_playlist_selection", return_value=show_meta.entries[:2]):
+                    app._handle_playlist_loaded(show_meta)
+                    deadline = _time.monotonic() + 2.0
+                    while _time.monotonic() < deadline and len(err_ui_q) < 2:
+                        _time.sleep(0.01)
+                    while err_ui_q:
+                        err_ui_q.pop(0)()
+                    self.assertFalse(app.media_card.is_fetching)
+                    self.assertIsNotNone(app.media_card.meta)
+                    self.assertTrue(app.media_card.meta.is_playlist)
+                    self.assertEqual([a.language for a in app.media_card.meta.audio_options], [""])
+                    self.assertEqual(app.media_card.add_btn.cget("state"), "normal")
+
+                # 5d) Safety timeout falls back cleanly to default audio without hanging
+                to_release = threading.Event()
+                to_ui_q: list[Callable] = []
+                prev_timeout = app._show_probe_timeout_s
+                app._show_probe_timeout_s = 0.05
+                try:
+                    with patch.object(app.media_card, "_load_thumb"), \
+                         patch.object(app, "ui_call", side_effect=to_ui_q.append), \
+                         patch.object(
+                             app.engine,
+                             "fetch_metadata",
+                             side_effect=lambda _u, **_kw: (to_release.wait(timeout=2.0), first_ep_meta)[1],
+                         ), \
+                         patch.object(app.engine, "cancel_fetch") as mock_to_cancel, \
+                         patch.object(app, "_prompt_playlist_mode", return_value="batch"), \
+                         patch.object(app, "_prompt_playlist_selection", return_value=show_meta.entries[:2]):
+                        app._handle_playlist_loaded(show_meta)
+                        self.assertTrue(app.media_card.is_fetching)
+                        deadline = _time.monotonic() + 1.5
+                        while _time.monotonic() < deadline and app.media_card.is_fetching:
+                            app.update()
+                            _time.sleep(0.01)
+                        self.assertFalse(app.media_card.is_fetching)
+                        mock_to_cancel.assert_called()
+                        self.assertIsNotNone(app.media_card.meta)
+                        self.assertTrue(app.media_card.meta.is_playlist)
+                        self.assertEqual([a.language for a in app.media_card.meta.audio_options], [""])
+                        self.assertEqual(app.media_card.add_btn.cget("state"), "normal")
+                        to_release.set()
+                        _time.sleep(0.05)
+                        while to_ui_q:
+                            to_ui_q.pop(0)()
+                finally:
+                    app._show_probe_timeout_s = prev_timeout
 
                 # Build download command for an episode lacking Ukrainian dub -> safe fallback to ba / b[height<=720]
                 fake_env = EnvironmentStatus(
@@ -6591,6 +6781,75 @@ class LocalizationAndUITests(unittest.TestCase):
                     self.assertEqual(len(indiv_enqueued), 1)
                     self.assertEqual(app.media_card.skip_btn.winfo_manager(), "")
                     self.assertEqual(app.media_card.playlist_progress_lbl.winfo_manager(), "")
+                    self.assertEqual(
+                        app.media_card.localize_title_switch.cget("text"),
+                        t("media.localize_title"),
+                    )
+
+                # 6b) Fast cancel during "Starting yt-dlp..." marks CANCELLED immediately & never resumes;
+                # Windows SetErrorMode suppresses 0xc0000142 popups.
+                from yt_sniper.engine import _suppress_windows_error_dialogs
+                fake_k32 = MagicMock()
+                fake_k32.SetErrorMode.return_value = 0
+                fake_windll = MagicMock()
+                fake_windll.kernel32 = fake_k32
+                with patch("yt_sniper.engine.sys.platform", "win32"), \
+                     patch("yt_sniper.engine.ctypes.windll", fake_windll):
+                    _suppress_windows_error_dialogs()
+                self.assertEqual(fake_k32.SetErrorMode.call_args_list[-1][0][0] & 0x0003, 0x0003)
+
+                fast_job = DownloadJob(
+                    job_id="fast-cancel-1",
+                    url=show_meta.entries[0].url,
+                    title="Fast Cancel Episode",
+                    video_option=VideoFormatOption("720p", 720, None, "bv*[height<=720]", "bv*[height<=720]"),
+                )
+                run_entered = threading.Event()
+                run_release = threading.Event()
+                statuses_seen: list[JobStatus] = []
+
+                def _slow_start_download(job, on_progress, _on_log, _has_sep, on_auth_required=None, is_cancelled=None):
+                    on_progress(DownloadProgress(stage="Starting", detail=t("queue.starting_ytdlp"), detail_key="queue.starting_ytdlp"))
+                    run_entered.set()
+                    run_release.wait(timeout=2.0)
+                    return JobStatus.COMPLETED, ""
+
+                fast_engine = MagicMock()
+                fast_engine.run_download.side_effect = _slow_start_download
+                fast_engine.cancel_active_download.return_value = True
+                qm_fast = DownloadQueueManager(
+                    fast_engine,
+                    lambda j: statuses_seen.append(j.status),
+                    lambda _l: None,
+                )
+                try:
+                    qm_fast.enqueue(fast_job, True)
+                    self.assertTrue(run_entered.wait(timeout=1.5))
+                    qm_fast.cancel_job(fast_job.job_id)
+                    self.assertEqual(fast_job.status, JobStatus.CANCELLED)
+                    fast_engine.cancel_active_download.assert_called()
+                    run_release.set()
+                    _time.sleep(0.08)
+                    self.assertEqual(fast_job.status, JobStatus.CANCELLED)
+                    # Once cancelled, no COMPLETED/DOWNLOADING status follows
+                    last_cancel_idx = statuses_seen.index(JobStatus.CANCELLED)
+                    self.assertTrue(
+                        all(s == JobStatus.CANCELLED for s in statuses_seen[last_cancel_idx:]),
+                        f"Cancelled job resumed: {statuses_seen}",
+                    )
+                finally:
+                    qm_fast.shutdown()
+
+                # Also verify cancel_active_download() sets _cancelled=True even before _active_proc is set
+                eng_race = YTDLPEngine(cfg)
+                self.assertFalse(eng_race.cancel_active_download())
+                with patch.object(cfg, "check_environment", return_value=fake_env), \
+                     patch("yt_sniper.engine.subprocess.Popen") as mock_race_popen:
+                    st, _msg, _diag = eng_race._execute_download_attempt(
+                        fast_job, True, Path(td) / "race_stage", False, lambda _p: None, lambda _l: None
+                    )
+                self.assertEqual(st, JobStatus.CANCELLED)
+                mock_race_popen.assert_not_called()
 
                 # 7) winget upgrade up-to-date / not-installed logs cleanly without failure
                 with patch(

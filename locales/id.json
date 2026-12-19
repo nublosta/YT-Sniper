@@ -55,6 +55,7 @@
   "media.multiselect.filter": "Cari bahasa…",
   "media.compat_mode": "Buat kompatibel dengan perangkat non-PC",
   "media.localize_title": "Lokalkan judul",
+  "media.localize_titles_plural": "Lokalkan judul",
   "media.localizing_title": "Melokalkan...",
   "media.localize_try_tomorrow": "Coba lagi besok pukul {time}",
   "media.remove_ads": "Hapus iklan tertanam (akurasi bergantung pada komunitas SponsorBlock)",

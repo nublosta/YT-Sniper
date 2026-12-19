@@ -111,6 +111,8 @@ class YTSniperApp(ctk.CTk):
         self._playlist_wizard_index: int = 0
         self._playlist_prefetch_gen: int = 0
         self._show_probe_gen: int = 0
+        self._show_probe_timeout_s: float = 15.0
+        self._show_probe_timeout_id: str | None = None
         self._playlist_prefetch_lock = threading.Lock()
         self._playlist_prefetch_cache: dict[
             str, tuple[VideoMetadata, tuple[str | None, str | None] | None, bool]
@@ -677,11 +679,22 @@ class YTSniperApp(ctk.CTk):
             self._is_fetching = False
             self.url_bar.set_busy(False)
 
+    def _cancel_show_probe_timeout(self) -> None:
+        aid = self._show_probe_timeout_id
+        self._show_probe_timeout_id = None
+        if aid is not None:
+            try:
+                self.after_cancel(aid)
+            except Exception:
+                pass
+
     def cancel_fetch(self) -> bool:
         """Cancel the active metadata fetch, kill yt-dlp subprocess, and reset UI immediately."""
         if not self._is_fetching:
             return False
         self._fetch_gen += 1
+        self._show_probe_gen += 1
+        self._cancel_show_probe_timeout()
         self._is_fetching = False
         self.engine.cancel_fetch()
         self.url_bar.set_busy(False)
@@ -869,20 +882,79 @@ class YTSniperApp(ctk.CTk):
                 entries=list(selected),
             )
             self.media_card.set_playlist_wizard_state(None, None)
-            tok = self.media_card._token + 1
-            self.media_card._token = tok
-            self.media_card.show_metadata(tok, batch_meta)
-            self._probe_show_batch_tracks(selected[0], tok)
+            token = (
+                self.media_card._token
+                if self.media_card.is_fetching
+                else self.media_card.begin_loading(meta.url)
+            )
+            self._fetch_gen += 1
+            gen = self._fetch_gen
+            self._is_fetching = True
+            self.url_bar.set_busy(True)
+            self._probe_show_batch_tracks(batch_meta, selected[0], token, gen)
             return
         self._start_playlist_individual_wizard(selected)
 
-    def _probe_show_batch_tracks(self, first_entry: PlaylistEntry, token: int) -> None:
-        """Asynchronously probe the first selected /show/ episode for real audio & subtitle tracks."""
+    def _probe_show_batch_tracks(
+        self,
+        batch_meta: VideoMetadata,
+        first_entry: PlaylistEntry,
+        token: int,
+        gen: int,
+    ) -> None:
+        """Probe the first selected /show/ episode while keeping the loading card visible."""
+        self._cancel_show_probe_timeout()
         self._show_probe_gen += 1
         probe_gen = self._show_probe_gen
+        default_audio = AudioTrackOption(t("media.audio_auto"), "", "", "bestaudio", "bestaudio[ext=m4a]")
+        committed = [False]
+        commit_lock = threading.Lock()
 
         def _is_stale() -> bool:
-            return self._closing or probe_gen != self._show_probe_gen or token != self.media_card._token
+            return (
+                self._closing
+                or probe_gen != self._show_probe_gen
+                or gen != self._fetch_gen
+                or token != self.media_card._token
+            )
+
+        def _commit_on_ui(
+            probed_audios: list[AudioTrackOption],
+            probed_subs: list,
+        ) -> None:
+            if _is_stale():
+                return
+            self._cancel_show_probe_timeout()
+            batch_meta.audio_options = probed_audios
+            batch_meta.subtitles = probed_subs
+            self.media_card.show_metadata(token, batch_meta)
+            self._finish_fetch(token, gen)
+
+        def _try_commit(
+            probed_audios: list[AudioTrackOption],
+            probed_subs: list,
+            *,
+            on_ui_thread: bool = False,
+        ) -> None:
+            with commit_lock:
+                if committed[0]:
+                    return
+                committed[0] = True
+            if on_ui_thread:
+                _commit_on_ui(probed_audios, probed_subs)
+            else:
+                self.ui_call(lambda: _commit_on_ui(probed_audios, probed_subs))
+
+        def _on_timeout() -> None:
+            self._show_probe_timeout_id = None
+            if _is_stale():
+                return
+            self.engine.cancel_fetch()
+            self.log("[playlist] First-episode track probe timed out — using default audio.")
+            _try_commit([default_audio], [], on_ui_thread=True)
+
+        timeout_ms = max(1, int(round(self._show_probe_timeout_s * 1000)))
+        self._show_probe_timeout_id = self.after(timeout_ms, _on_timeout)
 
         def _work() -> None:
             try:
@@ -890,14 +962,20 @@ class YTSniperApp(ctk.CTk):
                     first_entry.url,
                     localize_title=False,
                     is_cancelled=_is_stale,
-                    track_active=False,
+                    track_active=True,
                 )
-            except Exception:
+            except UserCancelledError:
+                return
+            except Exception as exc:  # noqa: BLE001
+                if _is_stale():
+                    return
+                msg = f"[playlist] First-episode track probe failed ({exc}) — using default audio."
+                self.ui_call(lambda m=msg: None if _is_stale() else self.log(m))
+                _try_commit([default_audio], [])
                 return
             if _is_stale():
                 return
-            default_audio = AudioTrackOption(t("media.audio_auto"), "", "", "bestaudio", "bestaudio[ext=m4a]")
-            probed_audios: list[AudioTrackOption] = [default_audio]
+            probed_audios: list[AudioTrackOption] = []
             seen_langs: set[str] = set()
             for a in first_meta.audio_options:
                 lang = (a.language or "").strip()
@@ -918,14 +996,11 @@ class YTSniperApp(ctk.CTk):
                         is_auto_dub=a.is_auto_dub,
                     )
                 )
+            if not probed_audios:
+                probed_audios = [default_audio]
+            batch_meta.original_language = first_meta.original_language
             probed_subs = list(first_meta.subtitles)
-
-            def _apply() -> None:
-                if _is_stale():
-                    return
-                self.media_card.update_playlist_batch_tracks(token, probed_audios, probed_subs)
-
-            self.ui_call(_apply)
+            _try_commit(probed_audios, probed_subs)
 
         threading.Thread(target=_work, name="show-batch-probe", daemon=True).start()
 
@@ -943,9 +1018,29 @@ class YTSniperApp(ctk.CTk):
         else:
             sel = f"bv*[height<={height}]" if height else "bv*"
             v_opt = VideoFormatOption(q_label, height, None, sel, sel)
-        audio_langs = list(preset.get("audio_langs") or [])
         default_opt = AudioTrackOption(t("media.audio_auto"), "", "", "bestaudio", "bestaudio[ext=m4a]")
-        if audio_langs:
+        selected_audio_objs = list(preset.get("selected_audios") or [])
+        audio_langs = list(preset.get("audio_langs") or [])
+        if selected_audio_objs:
+            a_opts: list[AudioTrackOption] = []
+            for a in selected_audio_objs:
+                lang = (getattr(a, "language", "") or "").strip()
+                if lang:
+                    a_opts.append(
+                        AudioTrackOption(
+                            label=a.label or lang.upper(),
+                            language=lang,
+                            role=a.role,
+                            best_format_id=f"ba[language^={lang}]",
+                            m4a_format_id=f"ba[language^={lang}][ext=m4a]",
+                            bitrate_kbps=a.bitrate_kbps,
+                            note_label=a.note_label,
+                            is_auto_dub=a.is_auto_dub,
+                        )
+                    )
+                else:
+                    a_opts.append(default_opt)
+        elif audio_langs:
             lang_opts = [
                 AudioTrackOption(
                     lang.upper(),
@@ -976,6 +1071,7 @@ class YTSniperApp(ctk.CTk):
                 has_separate_audio=True,
                 remove_sponsors=remove_sponsors,
                 localize_title=localize_title,
+                needs_title_localization=localize_title,
             )
             for entry in entries
         ]
@@ -987,6 +1083,8 @@ class YTSniperApp(ctk.CTk):
             return
         for j in jobs:
             self.queue.enqueue(j, True)
+        if localize_title:
+            self.queue.localize_queued_jobs_async(jobs)
         self.url_bar.mark_urls_seen([j.url for j in jobs])
         self.media_card.reset_preview(clear_url=True)
         self.log(t("log.batch_queued", count=len(jobs)))
@@ -1277,6 +1375,8 @@ class YTSniperApp(ctk.CTk):
                 return
         self._closing = True
         self._fetch_gen += 1
+        self._show_probe_gen += 1
+        self._cancel_show_probe_timeout()
         self.engine.cancel_fetch()
         if self._reveal_after_id is not None:
             try:

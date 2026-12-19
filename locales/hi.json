@@ -55,6 +55,7 @@
   "media.multiselect.filter": "भाषाएं खोजें…",
   "media.compat_mode": "गैर-PC उपकरणों के साथ संगत बनाएं",
   "media.localize_title": "शीर्षक अनुवाद करें",
+  "media.localize_titles_plural": "शीर्षकों का अनुवाद करें",
   "media.localizing_title": "स्थानीयकरण...",
   "media.localize_try_tomorrow": "कल {time} बजे फिर से प्रयास करें",
   "media.remove_ads": "एम्बेडेड विज्ञापन हटाएं (सटीकता SponsorBlock समुदाय पर निर्भर करती है)",

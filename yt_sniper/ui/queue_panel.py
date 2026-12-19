@@ -136,6 +136,7 @@ class JobRow(ctk.CTkFrame):
 
     def update_job(self, job: DownloadJob) -> None:
         self.job = job
+        self.title.configure(text=job.title)
         text = _status_label(job.status)
         if job.status in (JobStatus.DOWNLOADING, JobStatus.MERGING):
             text += f" {job.progress.percent:.0f}%"

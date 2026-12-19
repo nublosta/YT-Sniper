@@ -164,3 +164,4 @@ class DownloadJob:
     raw_error_log: str = ""
     remove_sponsors: bool = False
     localize_title: bool = False
+    needs_title_localization: bool = False

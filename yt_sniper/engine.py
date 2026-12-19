@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -38,6 +39,20 @@ from .title_localizer import (
 DEFAULT_PLAYER_CLIENT = "tv,visionos"
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_SEM_FAILCRITICALERRORS = 0x0001
+_SEM_NOGPFAULTERRORBOX = 0x0002
+
+
+def _suppress_windows_error_dialogs() -> None:
+    """Suppress Windows crash/DLL-init popups (e.g., 0xc0000142) inherited by child processes."""
+    if sys.platform != "win32":
+        return
+    try:
+        kernel32 = ctypes.windll.kernel32
+        prev = int(kernel32.SetErrorMode(0))
+        kernel32.SetErrorMode(prev | _SEM_FAILCRITICALERRORS | _SEM_NOGPFAULTERRORBOX)
+    except Exception:
+        pass
 SUBTITLE_EXTS = {".vtt", ".srt", ".ass", ".ssa", ".ttml", ".srv1", ".srv2", ".srv3", ".json3", ".lrc"}
 
 LANGUAGE_NAMES = {
@@ -1064,6 +1079,7 @@ class YTDLPEngine:
         self._fetch_lock = threading.Lock()
         self._active_fetch_proc: subprocess.Popen | None = None
         self._fetch_cancelled = False
+        _suppress_windows_error_dialogs()
 
     # ------------------------------------------------------------------ helpers
     def _env(self) -> dict:
@@ -1555,7 +1571,15 @@ class YTDLPEngine:
         use_cookies: bool,
         on_progress: Callable[[DownloadProgress], None],
         on_log: Callable[[str], None],
+        is_cancelled: Callable[[], bool] | None = None,
     ) -> tuple[JobStatus, str, str]:
+        def _is_cancelled() -> bool:
+            with self._lock:
+                local_cancel = self._cancelled
+            return local_cancel or bool(is_cancelled is not None and is_cancelled())
+
+        if _is_cancelled():
+            return JobStatus.CANCELLED, t("err.cancelled_by_user"), ""
         try:
             cmd = self.build_download_command(
                 job,
@@ -1565,10 +1589,11 @@ class YTDLPEngine:
             )
         except RuntimeError as e:
             return JobStatus.FAILED, str(e), str(e)
+        if _is_cancelled():
+            return JobStatus.CANCELLED, t("err.cancelled_by_user"), ""
         (staging_dir / "tmp").mkdir(parents=True, exist_ok=True)
         (staging_dir / "out").mkdir(parents=True, exist_ok=True)
-        with self._lock:
-            self._cancelled = False
+        _suppress_windows_error_dialogs()
         try:
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -1578,6 +1603,22 @@ class YTDLPEngine:
             return JobStatus.FAILED, t("err.start_ytdlp", err=e), str(e)
         with self._lock:
             self._active_proc = proc
+            early_cancelled = self._cancelled or bool(is_cancelled is not None and is_cancelled())
+        if early_cancelled:
+            self._terminate_proc(proc)
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+            with self._lock:
+                if self._active_proc is proc:
+                    self._active_proc = None
+            return JobStatus.CANCELLED, t("err.cancelled_by_user"), ""
 
         # Weighted overall progress: video stream dominates, audio tracks share the audio slice.
         n_audio = max(1, len(job.selected_audios))
@@ -1607,6 +1648,8 @@ class YTDLPEngine:
         assert proc.stdout is not None
         try:
             for raw in _iter_console_lines(proc.stdout):
+                if _is_cancelled():
+                    break
                 line = ANSI_ESCAPE_RE.sub("", _decode_console_bytes(raw)).strip()
                 if not line:
                     continue
@@ -1701,8 +1744,9 @@ class YTDLPEngine:
                 pass
             code = proc.wait()
             with self._lock:
-                self._active_proc = None
-                cancelled = self._cancelled
+                if self._active_proc is proc:
+                    self._active_proc = None
+                cancelled = self._cancelled or bool(is_cancelled is not None and is_cancelled())
 
         if cancelled:
             return JobStatus.CANCELLED, t("err.cancelled_by_user"), ""
@@ -1764,15 +1808,35 @@ class YTDLPEngine:
         has_separate_audio: bool = True,
         force_cookies: bool = False,
         on_auth_required: Callable[[], bool] | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
     ) -> tuple[JobStatus, str]:
+        with self._lock:
+            if is_cancelled is not None and is_cancelled():
+                self._cancelled = True
+                job.error_key = "err.cancelled_by_user"
+                job.error_kwargs = {}
+                return JobStatus.CANCELLED, t("err.cancelled_by_user")
+            self._cancelled = False
         staging_dir = get_job_staging_dir(job.job_id)
         started_at = time.time()
         use_cookies = bool(force_cookies or job.force_cookies)
         used_cookies = use_cookies and self.config.check_environment().cookies_ok
-        try:
-            status, msg, diag = self._execute_download_attempt(
-                job, has_separate_audio, staging_dir, use_cookies, on_progress, on_log
+        def _run_attempt(cur_cookies: bool) -> tuple[JobStatus, str, str]:
+            if is_cancelled is not None:
+                return self._execute_download_attempt(
+                    job, has_separate_audio, staging_dir, cur_cookies, on_progress, on_log,
+                    is_cancelled=is_cancelled,
+                )
+            return self._execute_download_attempt(
+                job, has_separate_audio, staging_dir, cur_cookies, on_progress, on_log,
             )
+
+        try:
+            status, msg, diag = _run_attempt(use_cookies)
+            if status == JobStatus.CANCELLED or (is_cancelled is not None and is_cancelled()):
+                job.error_key = "err.cancelled_by_user"
+                job.error_kwargs = {}
+                return JobStatus.CANCELLED, t("err.cancelled_by_user")
             if status == JobStatus.FAILED:
                 translated = translate_error(diag or msg, used_cookies=used_cookies)
                 is_auth_or_block = (
@@ -1784,11 +1848,14 @@ class YTDLPEngine:
                         on_log(t("log.auth_retry"))
                         cleanup_staging_dir(staging_dir)
                         used_cookies = True
-                        status, msg, diag = self._execute_download_attempt(
-                            job, has_separate_audio, staging_dir, True, on_progress, on_log
-                        )
+                        status, msg, diag = _run_attempt(True)
                     elif translated.category == ErrorCategory.AUTH_REQUIRED and on_auth_required is not None:
                         if not on_auth_required() or not self.config.check_environment().cookies_ok:
+                            cleanup_staging_dir(staging_dir)
+                            job.error_key = "err.cancelled_by_user"
+                            job.error_kwargs = {}
+                            return JobStatus.CANCELLED, t("err.cancelled_by_user")
+                        if is_cancelled is not None and is_cancelled():
                             cleanup_staging_dir(staging_dir)
                             job.error_key = "err.cancelled_by_user"
                             job.error_kwargs = {}
@@ -1796,9 +1863,12 @@ class YTDLPEngine:
                         on_log(t("log.auth_loaded_retry"))
                         cleanup_staging_dir(staging_dir)
                         used_cookies = True
-                        status, msg, diag = self._execute_download_attempt(
-                            job, has_separate_audio, staging_dir, True, on_progress, on_log
-                        )
+                        status, msg, diag = _run_attempt(True)
+
+            if status == JobStatus.CANCELLED or (is_cancelled is not None and is_cancelled()):
+                job.error_key = "err.cancelled_by_user"
+                job.error_kwargs = {}
+                return JobStatus.CANCELLED, t("err.cancelled_by_user")
 
             if status == JobStatus.COMPLETED:
                 moved = self._move_staged_outputs(staging_dir / "out", job)
@@ -1812,10 +1882,6 @@ class YTDLPEngine:
                 job.error_kwargs = dict(final_t.reason_kwargs)
                 return JobStatus.FAILED, final_t.reason
 
-            if status == JobStatus.CANCELLED:
-                job.error_key = "err.cancelled_by_user"
-                job.error_kwargs = {}
-
             return status, msg
         finally:
             cleanup_staging_dir(staging_dir)
@@ -1823,18 +1889,14 @@ class YTDLPEngine:
     def cancel_active_download(self) -> bool:
         """Kill the active yt-dlp process tree (including child ffmpeg.exe)."""
         with self._lock:
-            proc = self._active_proc
-            if proc is None or proc.poll() is not None:
-                return False
             self._cancelled = True
+            proc = self._active_proc
+        if proc is None:
+            return False
         try:
-            subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T", "/F"], creationflags=CREATE_NO_WINDOW,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
-            )
+            if proc.poll() is not None:
+                return False
         except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+            pass
+        self._terminate_proc(proc)
         return True

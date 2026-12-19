@@ -1321,12 +1321,21 @@ class MediaCard(ctk.CTkFrame):
     def _on_options_changed(self) -> None:
         self._update_add_state()
 
+    def _localize_switch_label(self) -> str:
+        if (
+            self.meta is not None
+            and self.meta.is_playlist
+            and (self.meta.entry_count or len(self.meta.entries)) >= 2
+        ):
+            return t("media.localize_titles_plural")
+        return t("media.localize_title")
+
     def apply_language(self) -> None:
         self.video_lbl.configure(text=t("media.video_quality"))
         self.audio_lbl.configure(text=t("media.audio_tracks"))
         self.sub_lbl.configure(text=t("media.subtitles"))
         self.mkv_switch.configure(text=t("media.compat_mode"))
-        self.localize_title_switch.configure(text=t("media.localize_title"))
+        self.localize_title_switch.configure(text=self._localize_switch_label())
         self.sponsorblock_switch.configure(text=t("media.remove_ads"))
         self._update_add_state()
         self._skip_tooltip.set_text(t("media.tooltip.skip_video"))
@@ -1530,6 +1539,7 @@ class MediaCard(ctk.CTkFrame):
         self._last_error = ""
         self.meta = None
         self._current_thumb_url = None
+        self.localize_title_switch.configure(text=self._localize_switch_label())
         self.reset_btn.configure(state="normal")
         self.reset_btn.grid()
         if self._playlist_wizard_step is not None:
@@ -1571,6 +1581,7 @@ class MediaCard(ctk.CTkFrame):
         self._last_error = ""
         self.meta = None
         self._current_thumb_url = None
+        self.localize_title_switch.configure(text=self._localize_switch_label())
         self.reset_btn.grid_remove()
         self._reset_tooltip.hide()
         self._reset_tooltip.set_text(t("media.tooltip.reset"))
@@ -1640,6 +1651,7 @@ class MediaCard(ctk.CTkFrame):
         self._is_localizing = False
         self._state = "loaded"
         self.meta = meta
+        self.localize_title_switch.configure(text=self._localize_switch_label())
         self.reset_btn.configure(state="normal")
         self.reset_btn.grid()
         if self._playlist_wizard_step is not None:
@@ -1811,6 +1823,7 @@ class MediaCard(ctk.CTkFrame):
                 "quality_label": v.label,
                 "audio_langs": audio_langs,
                 "include_default_audio": include_default_audio,
+                "selected_audios": list(sel_audios),
                 "subtitles": subtitles,
                 "keep_mkv": keep_mkv,
                 "remove_sponsors": remove_sponsors,
@@ -1822,6 +1835,7 @@ class MediaCard(ctk.CTkFrame):
             "quality_label": t("media.quality_best"),
             "audio_langs": [],
             "include_default_audio": True,
+            "selected_audios": [],
             "subtitles": [],
             "keep_mkv": keep_mkv,
             "remove_sponsors": remove_sponsors,

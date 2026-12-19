@@ -16,14 +16,24 @@ from ..i18n import SUPPORTED_LANGUAGES, code_from_label, get_language_label, t
 class _HoverTooltip:
     """Lightweight borderless tooltip shown below a widget on mouse hover."""
 
-    def __init__(self, widget: tk.Misc) -> None:
+    def __init__(
+        self,
+        widget: tk.Misc,
+        wraplength: int = 0,
+        bounds_widget: tk.Misc | None = None,
+        extra_widgets: tuple[tk.Misc, ...] = (),
+    ) -> None:
         self._widget = widget
         self._text = ""
+        self._wraplength = wraplength
+        self._bounds_widget = bounds_widget
         self._win: tk.Toplevel | None = None
-        widget.bind("<Enter>", self._show, add="+")
-        widget.bind("<Leave>", self.hide, add="+")
-        widget.bind("<ButtonPress>", self.hide, add="+")
-        widget.bind("<Destroy>", self.hide, add="+")
+        self._last_geometry: tuple[int, int, int, int] | None = None
+        for target in (widget, *extra_widgets):
+            target.bind("<Enter>", self._show, add="+")
+            target.bind("<Leave>", self.hide, add="+")
+            target.bind("<ButtonPress>", self.hide, add="+")
+            target.bind("<Destroy>", self.hide, add="+")
 
     def set_text(self, text: str) -> None:
         self._text = text
@@ -33,8 +43,6 @@ class _HoverTooltip:
             return
         self.hide()
         try:
-            x = self._widget.winfo_rootx()
-            y = self._widget.winfo_rooty() + self._widget.winfo_height() + 6
             win = tk.Toplevel(self._widget)
             win.wm_overrideredirect(True)
             win.attributes("-topmost", True)
@@ -45,11 +53,35 @@ class _HoverTooltip:
                 inner,
                 text=self._text,
                 justify="left",
+                wraplength=self._wraplength,
                 bg=THEME["surface"],
                 fg=THEME["text"],
                 font=("Consolas", 9),
             ).pack()
+            win.update_idletasks()
+            tip_w = win.winfo_reqwidth()
+            tip_h = win.winfo_reqheight()
+            x = self._widget.winfo_rootx()
+            y = self._widget.winfo_rooty() + self._widget.winfo_height() + 6
+            if self._bounds_widget is not None:
+                try:
+                    if self._bounds_widget.winfo_exists() and self._bounds_widget.winfo_width() > 1:
+                        bx = self._bounds_widget.winfo_rootx()
+                        bw = self._bounds_widget.winfo_width()
+                        left = bx + 8
+                        right = bx + bw - 8
+                        max_x = max(left, right - tip_w)
+                        x = max(left, min(x, max_x))
+                except Exception:
+                    pass
+            screen_w = self._widget.winfo_screenwidth()
+            screen_h = self._widget.winfo_screenheight()
+            if screen_w > 1:
+                x = max(0, min(x, max(0, screen_w - tip_w - 8)))
+            if screen_h > 1 and y + tip_h > screen_h - 8:
+                y = max(0, self._widget.winfo_rooty() - tip_h - 6)
             win.wm_geometry(f"+{x}+{y}")
+            self._last_geometry = (x, y, tip_w, tip_h)
             self._win = win
         except Exception:
             self._win = None

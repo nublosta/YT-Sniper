@@ -5910,6 +5910,368 @@ class LocalizationAndUITests(unittest.TestCase):
                     app_saved.on_close(force=True)
         set_language(prev_lang)
 
+    def test_tool_auto_update_detection_config_intervals_ui_and_tooltip(self) -> None:
+        from yt_sniper.config import THEME, get_locales_dir
+        from yt_sniper.models import EnvironmentStatus, ToolUpdateInfo
+        from yt_sniper.tool_updater import (
+            clear_updatability_cache,
+            detect_tool_updatability,
+            is_update_due,
+            run_background_auto_updates,
+        )
+        from yt_sniper.ui.dialogs import ToolsAndCookiesDialog
+
+        # 1) All 9 locale files have non-empty auto-update, per-module tooltip, and 5-state subtitle keys
+        locales_dir = get_locales_dir()
+        required_keys = (
+            "tools.auto_update_on",
+            "tools.auto_update_off",
+            "tools.tooltip.ytdlp",
+            "tools.tooltip.ffmpeg",
+            "tools.tooltip.aria2c",
+            "tools.tooltip.deno",
+            "dialog.tools.subtitle.all_auto_on",
+            "dialog.tools.subtitle.all_auto_some_off",
+            "dialog.tools.subtitle.none_updatable",
+            "dialog.tools.subtitle.some_auto_all_on",
+            "dialog.tools.subtitle.some_auto_some_off",
+        )
+        for code in SUPPORTED_CODES:
+            raw = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+            self.assertNotIn("tools.auto_update_tooltip", raw, f"obsolete key still in {code}.json")
+            for key in required_keys:
+                self.assertIn(key, raw, f"{key} missing in {code}.json")
+                self.assertTrue(str(raw[key]).strip(), f"{key} empty in {code}.json")
+
+        # 2) Updatability detection
+        clear_updatability_cache()
+        self.assertEqual(
+            detect_tool_updatability("yt-dlp", Path("C:/app/yt-dlp.exe"), "local"),
+            ToolUpdateInfo(True, "local-self"),
+        )
+        self.assertEqual(
+            detect_tool_updatability("ffmpeg", Path("C:/app/ffmpeg.exe"), "local"),
+            ToolUpdateInfo(True, "local-download"),
+        )
+        self.assertEqual(
+            detect_tool_updatability("aria2c", None, "missing"),
+            ToolUpdateInfo(False, None),
+        )
+
+        # Fast-path winget & choco
+        with patch("yt_sniper.tool_updater.shutil.which", side_effect=lambda name: f"C:/bin/{name}.exe" if name == "winget" else None):
+            self.assertEqual(
+                detect_tool_updatability(
+                    "ffmpeg",
+                    Path("C:/Users/u/AppData/Local/Microsoft/WinGet/Links/ffmpeg.exe"),
+                    "PATH",
+                ),
+                ToolUpdateInfo(True, "winget"),
+            )
+        with patch("yt_sniper.tool_updater.shutil.which", side_effect=lambda name: f"C:/bin/{name}.exe" if name == "choco" else None):
+            self.assertEqual(
+                detect_tool_updatability("aria2c", Path("C:/ProgramData/chocolatey/bin/aria2c.exe"), "PATH"),
+                ToolUpdateInfo(True, "choco"),
+            )
+
+        # Fast-path pipx & pip for yt-dlp
+        with patch("yt_sniper.tool_updater.shutil.which", side_effect=lambda name: f"C:/bin/{name}.exe" if name == "pipx" else None):
+            self.assertEqual(
+                detect_tool_updatability("yt-dlp", Path("C:/Users/u/.local/pipx/venvs/yt-dlp/Scripts/yt-dlp.exe"), "PATH"),
+                ToolUpdateInfo(True, "pipx"),
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            scripts_dir = Path(td) / "Python312" / "Scripts"
+            scripts_dir.mkdir(parents=True)
+            ytdlp_exe = scripts_dir / "yt-dlp.exe"
+            pip_exe = scripts_dir / "pip.exe"
+            ytdlp_exe.write_bytes(b"")
+            pip_exe.write_bytes(b"")
+            self.assertEqual(
+                detect_tool_updatability("yt-dlp", ytdlp_exe, "PATH"),
+                ToolUpdateInfo(True, "pip"),
+            )
+
+            # Unmanaged PATH without probe_managers -> False
+            portable_exe = Path(td) / "custom" / "deno.exe"
+            portable_exe.parent.mkdir(parents=True)
+            portable_exe.write_bytes(b"")
+            with patch("yt_sniper.tool_updater.shutil.which", return_value=None):
+                self.assertEqual(
+                    detect_tool_updatability("deno", portable_exe, "PATH", probe_managers=False),
+                    ToolUpdateInfo(False, None),
+                )
+                self.assertEqual(
+                    detect_tool_updatability("deno", portable_exe, "PATH", probe_managers=True),
+                    ToolUpdateInfo(False, None),
+                )
+
+            # Subprocess probe finds winget for arbitrary PATH binary
+            clear_updatability_cache()
+            arbitrary_ffmpeg = Path(td) / "bin" / "ffmpeg.exe"
+            arbitrary_ffmpeg.parent.mkdir(parents=True)
+            arbitrary_ffmpeg.write_bytes(b"")
+            with patch("yt_sniper.tool_updater.shutil.which", side_effect=lambda n: "C:/bin/winget.exe" if n == "winget" else None):
+                with patch("yt_sniper.tool_updater._run_quiet_cmd", return_value=(0, "FFmpeg Gyan.FFmpeg 7.1")) as mock_cmd:
+                    self.assertEqual(
+                        detect_tool_updatability("ffmpeg", arbitrary_ffmpeg, "PATH", probe_managers=True),
+                        ToolUpdateInfo(True, "winget"),
+                    )
+                    # Cached on subsequent calls
+                    self.assertEqual(
+                        detect_tool_updatability("ffmpeg", arbitrary_ffmpeg, "PATH", probe_managers=False),
+                        ToolUpdateInfo(True, "winget"),
+                    )
+                    mock_cmd.assert_called_once()
+
+            # 3) Config defaults, persistence, intervals, and background update runner
+            settings_path = Path(td) / "settings.json"
+            cfg = AppConfig(settings_path=settings_path)
+            self.assertTrue(cfg.is_tool_auto_update_enabled("yt-dlp"))
+            self.assertTrue(cfg.is_tool_auto_update_enabled("ffmpeg"))
+            self.assertFalse(cfg.is_tool_auto_update_enabled("aria2c"))
+            self.assertFalse(cfg.is_tool_auto_update_enabled("deno"))
+
+            cfg.set_tool_auto_update("yt-dlp", False)
+            cfg.set_tool_auto_update("aria2c", True)
+            cfg.set_tool_last_update_check("ffmpeg", timestamp=1000.0)
+            cfg2 = AppConfig(settings_path=settings_path)
+            self.assertFalse(cfg2.is_tool_auto_update_enabled("yt-dlp"))
+            self.assertTrue(cfg2.is_tool_auto_update_enabled("ffmpeg"))
+            self.assertTrue(cfg2.is_tool_auto_update_enabled("aria2c"))
+            self.assertFalse(cfg2.is_tool_auto_update_enabled("deno"))
+            self.assertEqual(cfg2.last_update_check.get("ffmpeg"), 1000.0)
+
+            # Interval gating
+            self.assertTrue(is_update_due("yt-dlp", 1_000_000.0, now=1_000_001.0))
+            self.assertFalse(is_update_due("ffmpeg", 1000.0, now=1000.0 + 5 * 86400.0))
+            self.assertTrue(is_update_due("ffmpeg", 1000.0, now=1000.0 + 10 * 86400.0))
+            self.assertFalse(is_update_due("aria2c", 1000.0, now=1000.0 + 20 * 86400.0))
+            self.assertTrue(is_update_due("aria2c", 1000.0, now=1000.0 + 30 * 86400.0))
+            self.assertFalse(is_update_due("deno", 1000.0, now=1000.0 + 29 * 86400.0))
+            self.assertTrue(is_update_due("deno", 1000.0, now=1000.0 + 30 * 86400.0))
+
+            # Background runner updates last_update_check ONLY on success and never raises
+            bg_cfg = AppConfig(settings_path=Path(td) / "bg_settings.json")
+            bg_cfg.yt_dlp_path = ytdlp_exe
+            bg_cfg.yt_dlp_source = "local"
+            bg_cfg.ffmpeg_path = arbitrary_ffmpeg
+            bg_cfg.ffmpeg_source = "local"
+            bg_cfg.ffprobe_path = arbitrary_ffmpeg
+            bg_cfg.ffprobe_source = "local"
+            bg_cfg.aria2c_path = portable_exe
+            bg_cfg.aria2c_source = "PATH"
+            bg_cfg.deno_path = portable_exe
+            bg_cfg.deno_source = "local"
+
+            bg_env = EnvironmentStatus(
+                yt_dlp_ok=True,
+                ffmpeg_ok=True,
+                ffprobe_ok=True,
+                cookies_ok=False,
+                cookies_path=Path(td) / "cookies.txt",
+                base_dir=Path(td),
+                aria2c_ok=True,
+                deno_ok=True,
+                tool_update_info={
+                    "yt-dlp": ToolUpdateInfo(True, "local-self"),
+                    "ffmpeg": ToolUpdateInfo(True, "local-download"),
+                    "aria2c": ToolUpdateInfo(False, None),
+                    "deno": ToolUpdateInfo(True, "local-download"),
+                },
+            )
+            logs: list[str] = []
+            updated_cb = []
+
+            def _fake_update(key, _path, _method, _base):
+                if key == "yt-dlp":
+                    return True, "up to date"
+                if key == "ffmpeg":
+                    return False, "offline"
+                raise AssertionError(f"Unexpected update attempt for {key}")
+
+            with patch.object(bg_cfg, "check_environment", return_value=bg_env):
+                with patch.object(bg_cfg, "probe_tool_updatability", return_value=dict(bg_env.tool_update_info)):
+                    with patch("yt_sniper.tool_updater.run_tool_update", side_effect=_fake_update):
+                        res = run_background_auto_updates(
+                            bg_cfg,
+                            on_log=logs.append,
+                            on_updated=lambda: updated_cb.append(True),
+                            now=5000.0,
+                        )
+            self.assertEqual(res, {"yt-dlp": True, "ffmpeg": False})
+            self.assertEqual(bg_cfg.last_update_check.get("yt-dlp"), 5000.0)
+            self.assertNotIn("ffmpeg", bg_cfg.last_update_check)
+            self.assertEqual(len(updated_cb), 1)
+            self.assertTrue(any("offline" in line for line in logs))
+
+            # 4) UI toggle visibility, coral/grey styling, persistence, and [?] tooltip
+            prev_lang = get_language()
+            set_language("uk")
+            ui_cfg = AppConfig(settings_path=Path(td) / "ui_settings.json")
+            ui_cfg.yt_dlp_source = "local"
+            ui_cfg.ffmpeg_source = "PATH"
+            ui_cfg.aria2c_source = "PATH"
+            ui_cfg.deno_source = "missing"
+            app = YTSniperApp(ui_cfg, start_hidden=True)
+            dlg = None
+            try:
+                dlg = ToolsAndCookiesDialog(
+                    app,
+                    ui_cfg,
+                    app.engine,
+                    ui_call=lambda fn: fn(),
+                    on_log=lambda _m: None,
+                    on_refresh_env=ui_cfg.check_environment,
+                    on_select_cookies=lambda: False,
+                    on_open_dep_guide=lambda _k: "",
+                )
+                # Backwards-compat: _tool_widgets remains (pill, guide_btn)
+                for key in ("yt-dlp", "ffmpeg", "aria2c", "deno"):
+                    self.assertEqual(len(dlg._tool_widgets[key]), 2)
+
+                # Tighter dialog width, wraplengths, and right-aligned close button
+                self.assertEqual(dlg._modal_w, 505)
+                self.assertEqual(dlg.subtitle_lbl.cget("wraplength"), 440)
+                self.assertEqual(dlg.cookies_path_lbl.cget("wraplength"), 416)
+                self.assertEqual(dlg.close_btn.pack_info().get("side"), "right")
+
+                # Single section '?' badge removed; per-module '?' badges and tooltips present
+                self.assertFalse(hasattr(dlg, "auto_update_help_badge"))
+                self.assertEqual(set(dlg._tool_help_badges.keys()), {"yt-dlp", "ffmpeg", "aria2c", "deno"})
+                self.assertEqual(set(dlg._tool_tooltips.keys()), {"yt-dlp", "ffmpeg", "aria2c", "deno"})
+                for key, tip_key in (
+                    ("yt-dlp", "tools.tooltip.ytdlp"),
+                    ("ffmpeg", "tools.tooltip.ffmpeg"),
+                    ("aria2c", "tools.tooltip.aria2c"),
+                    ("deno", "tools.tooltip.deno"),
+                ):
+                    self.assertEqual(dlg._tool_tooltips[key]._text, t(tip_key))
+                    self.assertIs(dlg._tool_tooltips[key]._bounds_widget, dlg)
+
+                # State 4: some installed support auto-update & all updatable enabled
+                ui_env = EnvironmentStatus(
+                    yt_dlp_ok=True,
+                    ffmpeg_ok=True,
+                    ffprobe_ok=True,
+                    cookies_ok=False,
+                    cookies_path=Path(td) / "cookies.txt",
+                    base_dir=Path(td),
+                    aria2c_ok=True,
+                    deno_ok=False,
+                    tool_update_info={
+                        "yt-dlp": ToolUpdateInfo(True, "local-self"),
+                        "ffmpeg": ToolUpdateInfo(True, "winget"),
+                        "aria2c": ToolUpdateInfo(False, None),
+                        "deno": ToolUpdateInfo(False, None),
+                    },
+                )
+                dlg._apply_env_status(ui_env)
+                dlg.update_idletasks()
+                self.assertEqual(dlg.subtitle_lbl.cget("text"), t("dialog.tools.subtitle.some_auto_all_on"))
+
+                ytdlp_btn = dlg._auto_update_buttons["yt-dlp"]
+                ffmpeg_btn = dlg._auto_update_buttons["ffmpeg"]
+                aria_btn = dlg._auto_update_buttons["aria2c"]
+                deno_btn = dlg._auto_update_buttons["deno"]
+
+                # Visible for updatable tools, completely hidden for non-updatable/missing tools
+                self.assertEqual(ytdlp_btn.winfo_manager(), "grid")
+                self.assertEqual(ffmpeg_btn.winfo_manager(), "grid")
+                self.assertEqual(aria_btn.winfo_manager(), "")
+                self.assertEqual(deno_btn.winfo_manager(), "")
+
+                # Default ON state -> coral/accent + checkmark label
+                self.assertEqual(ytdlp_btn.cget("text"), t("tools.auto_update_on"))
+                self.assertEqual(ytdlp_btn.cget("fg_color"), THEME["accent"])
+
+                # State 5: some support auto-update & 1+ updatable disabled
+                dlg._toggle_tool_auto_update("yt-dlp")
+                self.assertFalse(ui_cfg.is_tool_auto_update_enabled("yt-dlp"))
+                self.assertEqual(ytdlp_btn.cget("text"), t("tools.auto_update_off"))
+                self.assertEqual(ytdlp_btn.cget("fg_color"), THEME["secondary"])
+                self.assertEqual(dlg.subtitle_lbl.cget("text"), t("dialog.tools.subtitle.some_auto_some_off"))
+
+                # Toggle back ON -> State 4 restored immediately
+                dlg._toggle_tool_auto_update("yt-dlp")
+                self.assertTrue(ui_cfg.is_tool_auto_update_enabled("yt-dlp"))
+                self.assertEqual(ytdlp_btn.cget("text"), t("tools.auto_update_on"))
+                self.assertEqual(ytdlp_btn.cget("fg_color"), THEME["accent"])
+                self.assertEqual(dlg.subtitle_lbl.cget("text"), t("dialog.tools.subtitle.some_auto_all_on"))
+
+                # State 1: all installed support auto-update & all enabled
+                all_auto_env = EnvironmentStatus(
+                    yt_dlp_ok=True,
+                    ffmpeg_ok=True,
+                    ffprobe_ok=True,
+                    cookies_ok=False,
+                    cookies_path=Path(td) / "cookies.txt",
+                    base_dir=Path(td),
+                    aria2c_ok=False,
+                    deno_ok=False,
+                    tool_update_info={
+                        "yt-dlp": ToolUpdateInfo(True, "local-self"),
+                        "ffmpeg": ToolUpdateInfo(True, "winget"),
+                    },
+                )
+                dlg._apply_env_status(all_auto_env)
+                self.assertEqual(dlg.subtitle_lbl.cget("text"), t("dialog.tools.subtitle.all_auto_on"))
+
+                # State 2: all installed support auto-update & 1+ disabled
+                dlg._toggle_tool_auto_update("ffmpeg")
+                self.assertEqual(dlg.subtitle_lbl.cget("text"), t("dialog.tools.subtitle.all_auto_some_off"))
+                dlg._toggle_tool_auto_update("ffmpeg")
+                self.assertEqual(dlg.subtitle_lbl.cget("text"), t("dialog.tools.subtitle.all_auto_on"))
+
+                # State 3: none support auto-update
+                none_auto_env = EnvironmentStatus(
+                    yt_dlp_ok=True,
+                    ffmpeg_ok=True,
+                    ffprobe_ok=True,
+                    cookies_ok=False,
+                    cookies_path=Path(td) / "cookies.txt",
+                    base_dir=Path(td),
+                    aria2c_ok=True,
+                    deno_ok=False,
+                    tool_update_info={
+                        "yt-dlp": ToolUpdateInfo(False, None),
+                        "ffmpeg": ToolUpdateInfo(False, None),
+                        "aria2c": ToolUpdateInfo(False, None),
+                    },
+                )
+                dlg._apply_env_status(none_auto_env)
+                self.assertEqual(dlg.subtitle_lbl.cget("text"), t("dialog.tools.subtitle.none_updatable"))
+                self.assertEqual(ytdlp_btn.winfo_manager(), "")
+                self.assertEqual(ffmpeg_btn.winfo_manager(), "")
+                self.assertEqual(aria_btn.winfo_manager(), "")
+
+                # Per-module hover tooltip opens, stays clamped within dialog bounds, and hides cleanly
+                tip = dlg._tool_tooltips["ffmpeg"]
+                self.assertIsNone(tip._win)
+                with patch.object(dlg, "winfo_rootx", return_value=100), \
+                     patch.object(dlg, "winfo_width", return_value=505), \
+                     patch.object(tip._widget, "winfo_rootx", return_value=620):
+                    tip._show()
+                    self.assertIsNotNone(tip._win)
+                    self.assertTrue(tip._win.winfo_exists())
+                    self.assertIsNotNone(tip._last_geometry)
+                    tx, _ty, tw, _th = tip._last_geometry
+                    self.assertGreaterEqual(tx, 108)
+                    self.assertLessEqual(tx + tw, 100 + 505 - 8)
+                tip.hide()
+                self.assertIsNone(tip._win)
+            finally:
+                if dlg is not None:
+                    dlg.destroy()
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+                clear_updatability_cache()
+
 
 if __name__ == "__main__":
     unittest.main()

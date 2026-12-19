@@ -274,5 +274,16 @@
   "dialog.missing_deps.header": "Faltan componentes requeridos",
   "dialog.missing_deps.message": "No se puede continuar porque faltan los siguientes componentes obligatorios: {missing}.\n\nAbre Herramientas y Cookies para instalarlos.",
   "dialog.missing_deps.btn_open_tools": "Ir a Herramientas y Cookies",
-  "log.title_localize_failed": "[localize] No se pudo localizar el título: {reason}"
+  "log.title_localize_failed": "[localize] No se pudo localizar el título: {reason}",
+  "tools.auto_update_on": "✓ Autoactualizar",
+  "tools.auto_update_off": "Autoactualizar",
+  "tools.tooltip.ytdlp": "Descarga video, audio y metadatos de YouTube y sitios compatibles.",
+  "tools.tooltip.ffmpeg": "Combina flujos de video y audio, inserta metadatos y convierte formatos para compatibilidad.",
+  "tools.tooltip.aria2c": "Acelera las descargas con conexiones paralelas múltiples.",
+  "tools.tooltip.deno": "Ejecuta desafíos JavaScript requeridos por los extractores de YouTube.",
+  "dialog.tools.subtitle.all_auto_on": "YT-Sniper mantiene todo actualizado automáticamente. Puedes cerrar esta ventana.",
+  "dialog.tools.subtitle.all_auto_some_off": "Activa la actualización automática para garantizar la estabilidad de YT-Sniper.",
+  "dialog.tools.subtitle.none_updatable": "Recuerda actualizar los módulos a tiempo para garantizar la estabilidad de YT-Sniper.",
+  "dialog.tools.subtitle.some_auto_all_on": "Algunos módulos deberán actualizarse manualmente para garantizar la estabilidad de YT-Sniper.",
+  "dialog.tools.subtitle.some_auto_some_off": "YT-Sniper puede actualizar algunos módulos automáticamente, mientras que el resto deberá actualizarse manualmente para garantizar la estabilidad de YT-Sniper."
 }

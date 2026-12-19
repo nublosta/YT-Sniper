@@ -274,5 +274,16 @@
   "dialog.missing_deps.header": "Не вистачає обов'язкових компонентів",
   "dialog.missing_deps.message": "Неможливо продовжити, оскільки відсутні такі обов'язкові компоненти: {missing}.\n\nВідкрийте «Інструменти та куки», щоб встановити їх.",
   "dialog.missing_deps.btn_open_tools": "Перейти у Інструменти та куки",
-  "log.title_localize_failed": "[localize] Не вдалося локалізувати назву: {reason}"
+  "log.title_localize_failed": "[localize] Не вдалося локалізувати назву: {reason}",
+  "tools.auto_update_on": "✓ Автооновлення",
+  "tools.auto_update_off": "Автооновлення",
+  "tools.tooltip.ytdlp": "Завантажує відео, аудіо та метадані з YouTube і підтримуваних сайтів.",
+  "tools.tooltip.ffmpeg": "Об'єднує відео й аудіопотоки, вбудовує метадані та конвертує формати для сумісності.",
+  "tools.tooltip.aria2c": "Прискорює завантаження завдяки багатопотоковому паралельному скачуванню.",
+  "tools.tooltip.deno": "Виконує JavaScript-перевірки, необхідні для роботи екстракторів YouTube.",
+  "dialog.tools.subtitle.all_auto_on": "YT-Sniper сам слідкує за тим, щоб усе було останньої версії. Можете закрити це вікно",
+  "dialog.tools.subtitle.all_auto_some_off": "Увімкніть автооновлення, щоб гарантувати стабільність роботи YT-Sniper",
+  "dialog.tools.subtitle.none_updatable": "Не забувайте вчасно оновлювати модулі, щоб гарантувати стабільність роботи YT-Sniper",
+  "dialog.tools.subtitle.some_auto_all_on": "Деякі модулі доведеться оновлювати вручну, щоб гарантувати стабільність роботи YT-Sniper",
+  "dialog.tools.subtitle.some_auto_some_off": "YT-Sniper може оновлювати деякі модулі автоматично, поки решту все одно доведеться оновлювати вручну, щоб гарантувати стабільність роботи YT-Sniper"
 }

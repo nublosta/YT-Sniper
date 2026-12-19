@@ -4,9 +4,11 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
-from .models import EnvironmentStatus
+from .models import EnvironmentStatus, ToolUpdateInfo
+from .tool_updater import DEFAULT_AUTO_UPDATE, MANAGED_TOOLS, detect_tool_updatability
 
 
 def resolve_binary(base_dir: Path, name: str) -> tuple[Path | None, str]:
@@ -103,6 +105,9 @@ class AppConfig:
         self._cookies_cleared: bool = False
         self.downloads_dir: Path = get_downloads_dir()
         self.download_dir_setting: str | None = None
+        self.auto_update: dict[str, bool] = dict(DEFAULT_AUTO_UPDATE)
+        self.last_update_check: dict[str, float] = {}
+        self.tool_update_info: dict[str, ToolUpdateInfo] = {}
         self.load_settings()
         self.refresh_binaries()
 
@@ -127,12 +132,31 @@ class AppConfig:
                     else:
                         self.downloads_dir = get_downloads_dir()
                         self.download_dir_setting = None
+                raw_auto = data.get("auto_update")
+                if isinstance(raw_auto, dict):
+                    merged = dict(DEFAULT_AUTO_UPDATE)
+                    for key in MANAGED_TOOLS:
+                        if key in raw_auto:
+                            merged[key] = bool(raw_auto[key])
+                    self.auto_update = merged
+                raw_last = data.get("last_update_check")
+                if isinstance(raw_last, dict):
+                    parsed_last: dict[str, float] = {}
+                    for key in MANAGED_TOOLS:
+                        val = raw_last.get(key)
+                        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+                            parsed_last[key] = float(val)
+                    self.last_update_check = parsed_last
         except (OSError, json.JSONDecodeError, TypeError):
             pass
 
     def save_settings(self) -> None:
         """Persist current UI settings to disk."""
-        payload: dict[str, object] = {"log_collapsed": bool(self.log_collapsed)}
+        payload: dict[str, object] = {
+            "log_collapsed": bool(self.log_collapsed),
+            "auto_update": {key: bool(self.auto_update.get(key, DEFAULT_AUTO_UPDATE.get(key, False))) for key in MANAGED_TOOLS},
+            "last_update_check": {key: float(v) for key, v in self.last_update_check.items() if key in MANAGED_TOOLS and v > 0},
+        }
         if self.language:
             payload["language"] = self.language
         if self.download_dir_setting:
@@ -150,6 +174,44 @@ class AppConfig:
     def set_log_collapsed(self, collapsed: bool) -> None:
         self.log_collapsed = bool(collapsed)
         self.save_settings()
+
+    def is_tool_auto_update_enabled(self, tool_key: str) -> bool:
+        return bool(self.auto_update.get(tool_key, DEFAULT_AUTO_UPDATE.get(tool_key, False)))
+
+    def set_tool_auto_update(self, tool_key: str, enabled: bool) -> None:
+        if tool_key not in MANAGED_TOOLS:
+            return
+        self.auto_update[tool_key] = bool(enabled)
+        self.save_settings()
+
+    def set_tool_last_update_check(self, tool_key: str, timestamp: float | None = None) -> None:
+        if tool_key not in MANAGED_TOOLS:
+            return
+        self.last_update_check[tool_key] = float(time.time() if timestamp is None else timestamp)
+        self.save_settings()
+
+    def _compute_tool_update_info(self, *, probe_managers: bool = False) -> dict[str, ToolUpdateInfo]:
+        entries = (
+            ("yt-dlp", self.yt_dlp_path, self.yt_dlp_source),
+            ("ffmpeg", self.ffmpeg_path, self.ffmpeg_source),
+            ("aria2c", self.aria2c_path, self.aria2c_source),
+            ("deno", self.deno_path, self.deno_source),
+        )
+        info_map: dict[str, ToolUpdateInfo] = {}
+        for key, path, src in entries:
+            if key == "ffmpeg" and (self.ffprobe_path is None or not self.ffprobe_path.is_file()):
+                info_map[key] = ToolUpdateInfo(can_auto_update=False, update_method=None)
+                continue
+            info_map[key] = detect_tool_updatability(key, path, src, probe_managers=probe_managers)
+        return info_map
+
+    def probe_tool_updatability(self, env: EnvironmentStatus | None = None) -> dict[str, ToolUpdateInfo]:
+        """Run non-invasive package-manager probes for installed PATH tools off the UI thread."""
+        info_map = self._compute_tool_update_info(probe_managers=True)
+        self.tool_update_info = info_map
+        if env is not None:
+            env.tool_update_info = dict(info_map)
+        return dict(info_map)
 
     def set_downloads_dir(self, path: Path) -> bool:
         """Persist a new existing download directory, returning True on success."""
@@ -196,6 +258,7 @@ class AppConfig:
 
     def check_environment(self) -> EnvironmentStatus:
         self.refresh_binaries()
+        self.tool_update_info = self._compute_tool_update_info(probe_managers=False)
         return EnvironmentStatus(
             yt_dlp_ok=self.yt_dlp_path is not None and self.yt_dlp_path.is_file(),
             ffmpeg_ok=self.ffmpeg_path is not None and self.ffmpeg_path.is_file(),
@@ -205,4 +268,5 @@ class AppConfig:
             base_dir=self.base_dir,
             aria2c_ok=self.aria2c_path is not None and self.aria2c_path.is_file(),
             deno_ok=self.deno_path is not None and self.deno_path.is_file(),
+            tool_update_info=dict(self.tool_update_info),
         )

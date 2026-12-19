@@ -274,5 +274,16 @@
   "dialog.missing_deps.header": "Gerekli Bileşenler Eksik",
   "dialog.missing_deps.message": "Aşağıdaki zorunlu bileşenler eksik olduğu için devam edilemiyor: {missing}.\n\nYüklemek için Araçlar ve Cookies penceresini açın.",
   "dialog.missing_deps.btn_open_tools": "Araçlar ve Cookies'e Git",
-  "log.title_localize_failed": "[localize] Başlık yerelleştirilemedi: {reason}"
+  "log.title_localize_failed": "[localize] Başlık yerelleştirilemedi: {reason}",
+  "tools.auto_update_on": "✓ Oto-güncelle",
+  "tools.auto_update_off": "Oto-güncelle",
+  "tools.tooltip.ytdlp": "YouTube ve desteklenen sitelerden video, ses ve meta veri indirir.",
+  "tools.tooltip.ffmpeg": "Video/ses akışlarını birleştirir, meta verileri gömer ve uyumluluk için biçimleri dönüştürür.",
+  "tools.tooltip.aria2c": "Çoklu paralel bağlantıyla indirmeleri hızlandırır.",
+  "tools.tooltip.deno": "YouTube ayıklayıcılarının gerektirdiği JavaScript doğrulamalarını çalıştırır.",
+  "dialog.tools.subtitle.all_auto_on": "YT-Sniper her şeyi otomatik olarak güncel tutar. Bu pencereyi kapatabilirsiniz.",
+  "dialog.tools.subtitle.all_auto_some_off": "YT-Sniper kararlılığını sağlamak için otomatik güncellemeyi etkinleştirin.",
+  "dialog.tools.subtitle.none_updatable": "YT-Sniper kararlılığını sağlamak için modülleri zamanında güncellemeyi unutmayın.",
+  "dialog.tools.subtitle.some_auto_all_on": "YT-Sniper kararlılığını sağlamak için bazı modüllerin elle güncellenmesi gerekecektir.",
+  "dialog.tools.subtitle.some_auto_some_off": "YT-Sniper bazı modülleri otomatik olarak güncelleyebilir, ancak geri kalanların kararlılık için yine elle güncellenmesi gerekecektir."
 }

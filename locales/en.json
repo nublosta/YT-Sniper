@@ -274,5 +274,16 @@
   "dialog.missing_deps.header": "Required Components Missing",
   "dialog.missing_deps.message": "Cannot continue because the following required components are missing: {missing}.\n\nOpen Tools & Cookies to install them.",
   "dialog.missing_deps.btn_open_tools": "Go to Tools & Cookies",
-  "log.title_localize_failed": "[localize] Could not localize title: {reason}"
+  "log.title_localize_failed": "[localize] Could not localize title: {reason}",
+  "tools.auto_update_on": "✓ Auto-update",
+  "tools.auto_update_off": "Auto-update",
+  "tools.tooltip.ytdlp": "Downloads video, audio, and metadata from YouTube and supported sites.",
+  "tools.tooltip.ffmpeg": "Merges video/audio streams, embeds metadata, and converts formats for compatibility.",
+  "tools.tooltip.aria2c": "Accelerates downloads with multi-connection parallel downloading.",
+  "tools.tooltip.deno": "Runs JavaScript challenges required by YouTube extractors.",
+  "dialog.tools.subtitle.all_auto_on": "YT-Sniper keeps everything up to date automatically. You can close this window.",
+  "dialog.tools.subtitle.all_auto_some_off": "Enable auto-update to keep YT-Sniper running reliably.",
+  "dialog.tools.subtitle.none_updatable": "Remember to update modules on time to keep YT-Sniper running reliably.",
+  "dialog.tools.subtitle.some_auto_all_on": "Some modules will need to be updated manually to keep YT-Sniper running reliably.",
+  "dialog.tools.subtitle.some_auto_some_off": "YT-Sniper can auto-update some modules, while the rest must still be updated manually to keep YT-Sniper running reliably."
 }

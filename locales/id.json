@@ -274,5 +274,16 @@
   "dialog.missing_deps.header": "Komponen Diperlukan Tidak Ada",
   "dialog.missing_deps.message": "Tidak dapat melanjutkan karena komponen wajib berikut hilang: {missing}.\n\nBuka Alat & Cookies untuk menginstalnya.",
   "dialog.missing_deps.btn_open_tools": "Buka Alat & Cookies",
-  "log.title_localize_failed": "[localize] Gagal melokalkan judul: {reason}"
+  "log.title_localize_failed": "[localize] Gagal melokalkan judul: {reason}",
+  "tools.auto_update_on": "✓ Perbarui otomatis",
+  "tools.auto_update_off": "Perbarui otomatis",
+  "tools.tooltip.ytdlp": "Mengunduh video, audio, dan metadata dari YouTube serta situs yang didukung.",
+  "tools.tooltip.ffmpeg": "Menggabungkan aliran video/audio, menyematkan metadata, dan mengonversi format demi kompatibilitas.",
+  "tools.tooltip.aria2c": "Mempercepat unduhan dengan unduhan paralel multi-koneksi.",
+  "tools.tooltip.deno": "Menjalankan tantangan JavaScript yang diperlukan oleh ekstraktor YouTube.",
+  "dialog.tools.subtitle.all_auto_on": "YT-Sniper menjaga semuanya tetap mutakhir secara otomatis. Anda dapat menutup jendela ini.",
+  "dialog.tools.subtitle.all_auto_some_off": "Aktifkan pembaruan otomatis untuk menjamin stabilitas YT-Sniper.",
+  "dialog.tools.subtitle.none_updatable": "Ingatlah untuk memperbarui modul tepat waktu agar YT-Sniper tetap stabil.",
+  "dialog.tools.subtitle.some_auto_all_on": "Beberapa modul perlu diperbarui secara manual agar YT-Sniper tetap stabil.",
+  "dialog.tools.subtitle.some_auto_some_off": "YT-Sniper dapat memperbarui beberapa modul secara otomatis, sementara sisanya tetap perlu diperbarui secara manual agar YT-Sniper tetap stabil."
 }

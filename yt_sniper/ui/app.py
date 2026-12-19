@@ -32,6 +32,7 @@ from ..models import (
 )
 from ..queue_manager import DownloadQueueManager
 from ..title_localizer import get_tier2_cooldown_state, is_title_in_locale
+from ..tool_updater import run_background_auto_updates
 from .console_window import ConsoleLogWindow
 from .dialogs import (
     AuthRequiredDialog,
@@ -188,8 +189,19 @@ class YTSniperApp(ctk.CTk):
         self._restore_ready = True
         self.bind("<Unmap>", self._on_root_unmap, add="+")
         self.bind("<Map>", self._on_root_map, add="+")
+        if not self._start_hidden:
+            self._start_background_auto_updates()
 
     # ----------------------------------------------------------------- helpers
+    def _start_background_auto_updates(self) -> None:
+        def _worker() -> None:
+            run_background_auto_updates(
+                self.config_,
+                on_log=lambda msg: self.ui_call(lambda m=msg: self.log(m)),
+                on_updated=lambda: self.ui_call(self._on_env_changed),
+            )
+
+        threading.Thread(target=_worker, name="tool-auto-update", daemon=True).start()
     def _scale(self) -> float:
         try:
             return float(self._get_window_scaling()) or 1.0

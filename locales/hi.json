@@ -274,5 +274,16 @@
   "dialog.missing_deps.header": "जरूरी घटक नहीं मिले",
   "dialog.missing_deps.message": "आगे नहीं बढ़ सकते क्योंकि ये आवश्यक घटक अनुपस्थित हैं: {missing}।\n\nउन्हें इंस्टॉल करने के लिए टूल और Cookies खोलें।",
   "dialog.missing_deps.btn_open_tools": "टूल और Cookies पर जाएं",
-  "log.title_localize_failed": "[localize] शीर्षक का अनुवाद नहीं हो सका: {reason}"
+  "log.title_localize_failed": "[localize] शीर्षक का अनुवाद नहीं हो सका: {reason}",
+  "tools.auto_update_on": "✓ स्वतः अपडेट",
+  "tools.auto_update_off": "स्वतः अपडेट",
+  "tools.tooltip.ytdlp": "YouTube और समर्थित साइटों से वीडियो, ऑडियो और मेटाडेटा डाउनलोड करता है।",
+  "tools.tooltip.ffmpeg": "वीडियो/ऑडियो स्ट्रीम मर्ज करता है, मेटाडेटा एम्बेड करता है और संगतता के लिए फ़ॉर्मैट बदलता है।",
+  "tools.tooltip.aria2c": "मल्टी-कनेक्शन समानांतर डाउनलोडिंग से डाउनलोड तेज़ करता है।",
+  "tools.tooltip.deno": "YouTube एक्सट्रैक्टर के लिए आवश्यक JavaScript चुनौतियाँ चलाता है।",
+  "dialog.tools.subtitle.all_auto_on": "YT-Sniper सब कुछ अपने-आप नवीनतम रखता है। आप यह विंडो बंद कर सकते हैं।",
+  "dialog.tools.subtitle.all_auto_some_off": "YT-Sniper की स्थिरता सुनिश्चित करने के लिए स्वतः अपडेट चालू करें।",
+  "dialog.tools.subtitle.none_updatable": "YT-Sniper की स्थिरता के लिए मॉड्यूल को समय पर अपडेट करना न भूलें।",
+  "dialog.tools.subtitle.some_auto_all_on": "YT-Sniper की स्थिरता के लिए कुछ मॉड्यूल को मैन्युअल रूप से अपडेट करना होगा।",
+  "dialog.tools.subtitle.some_auto_some_off": "YT-Sniper कुछ मॉड्यूल को अपने-आप अपडेट कर सकता है, जबकि बाकी को स्थिरता के लिए मैन्युअल रूप से अपडेट करना होगा।"
 }

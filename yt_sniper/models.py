@@ -26,6 +26,12 @@ class TranslatedError:
     reason_kwargs: dict[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class ToolUpdateInfo:
+    can_auto_update: bool = False
+    update_method: str | None = None
+
+
 @dataclass
 class EnvironmentStatus:
     yt_dlp_ok: bool
@@ -36,6 +42,7 @@ class EnvironmentStatus:
     base_dir: Path
     aria2c_ok: bool = False
     deno_ok: bool = False
+    tool_update_info: dict[str, ToolUpdateInfo] = field(default_factory=dict)
 
 
 @dataclass

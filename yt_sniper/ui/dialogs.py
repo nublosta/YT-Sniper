@@ -16,7 +16,8 @@ import customtkinter as ctk
 from ..config import THEME, AppConfig, get_icon_path
 from ..engine import YTDLPEngine
 from ..i18n import t
-from ..models import EnvironmentStatus, TranslatedError
+from ..models import EnvironmentStatus, ToolUpdateInfo, TranslatedError
+from .top_bar import _HoverTooltip
 
 DEPENDENCY_SPECS: dict[str, dict[str, str]] = {
     "yt-dlp": {
@@ -848,7 +849,7 @@ class ToolsAndCookiesDialog(DarkModal):
         on_closed: Callable[[], None] | None = None,
         trigger_widgets: list[tk.Misc] | None = None,
     ) -> None:
-        super().__init__(master, title=t("dialog.tools.title"), width=590, height=505)
+        super().__init__(master, title=t("dialog.tools.title"), width=505, height=550)
         self._deactivate_windows_window_header_manipulation = True
         try:
             self.attributes("-alpha", 0.0)
@@ -877,6 +878,7 @@ class ToolsAndCookiesDialog(DarkModal):
         self._failsafe_reveal_after_id: str | None = None
         self._poll_after_id: str | None = None
         self._result_queue: queue.Queue[tuple[int, object]] = queue.Queue()
+        self._last_env: EnvironmentStatus | None = None
 
         ctk.CTkLabel(
             self.card,
@@ -884,12 +886,25 @@ class ToolsAndCookiesDialog(DarkModal):
             font=ctk.CTkFont(size=17, weight="bold"),
             text_color=THEME["text"],
             anchor="w",
-        ).grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 10))
+        ).grid(row=0, column=0, sticky="ew", padx=18, pady=(14, 2))
+
+        self.subtitle_lbl = ctk.CTkLabel(
+            self.card,
+            text="",
+            font=ctk.CTkFont(size=12),
+            text_color=THEME["text_muted"],
+            anchor="w",
+            justify="left",
+            wraplength=440,
+        )
+        self.subtitle_lbl.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 10))
 
         # Section 1: Tools & Runtime
         tools_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
-        tools_card.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 10))
-        tools_card.columnconfigure(1, weight=1)
+        tools_card.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 10))
+        tools_card.columnconfigure(0, minsize=130, weight=0)
+        tools_card.columnconfigure(1, minsize=116, weight=0)
+        tools_card.columnconfigure(2, weight=1)
 
         ctk.CTkLabel(
             tools_card,
@@ -900,21 +915,44 @@ class ToolsAndCookiesDialog(DarkModal):
         ).grid(row=0, column=0, columnspan=3, sticky="ew", padx=12, pady=(10, 6))
 
         self._tool_widgets: dict[str, tuple[ctk.CTkLabel, ctk.CTkButton | None]] = {}
+        self._auto_update_buttons: dict[str, ctk.CTkButton] = {}
+        self._tool_help_badges: dict[str, ctk.CTkLabel] = {}
+        self._tool_tooltips: dict[str, _HoverTooltip] = {}
         tool_defs = (
-            ("yt-dlp", "yt-dlp", True),
-            ("ffmpeg", "ffmpeg / ffprobe", True),
-            ("aria2c", "aria2c", True),
-            ("deno", "deno", True),
+            ("yt-dlp", "yt-dlp", True, "tools.tooltip.ytdlp"),
+            ("ffmpeg", "ffmpeg / ffprobe", True, "tools.tooltip.ffmpeg"),
+            ("aria2c", "aria2c", True, "tools.tooltip.aria2c"),
+            ("deno", "deno", True, "tools.tooltip.deno"),
         )
-        for idx, (key, display_name, has_guide) in enumerate(tool_defs, start=1):
-            ctk.CTkLabel(
-                tools_card,
+        for idx, (key, display_name, has_guide, tooltip_key) in enumerate(tool_defs, start=1):
+            name_cell = ctk.CTkFrame(tools_card, fg_color="transparent")
+            name_cell.grid(row=idx, column=0, padx=(12, 6), pady=5, sticky="w")
+
+            name_lbl = ctk.CTkLabel(
+                name_cell,
                 text=display_name,
                 font=ctk.CTkFont(size=12, weight="bold"),
                 text_color=THEME["text"],
                 anchor="w",
-                width=125,
-            ).grid(row=idx, column=0, padx=(12, 8), pady=5, sticky="w")
+            )
+            name_lbl.pack(side="left")
+
+            help_badge = ctk.CTkLabel(
+                name_cell,
+                text="?",
+                width=18,
+                height=18,
+                corner_radius=9,
+                fg_color=THEME["secondary"],
+                text_color=THEME["text_muted"],
+                font=ctk.CTkFont(size=10, weight="bold"),
+                cursor="question_arrow",
+            )
+            help_badge.pack(side="left", padx=(6, 0))
+            tip = _HoverTooltip(name_lbl, wraplength=300, bounds_widget=self, extra_widgets=(help_badge,))
+            tip.set_text(t(tooltip_key))
+            self._tool_help_badges[key] = help_badge
+            self._tool_tooltips[key] = tip
 
             pill = ctk.CTkLabel(
                 tools_card,
@@ -924,7 +962,7 @@ class ToolsAndCookiesDialog(DarkModal):
                 padx=10,
                 font=ctk.CTkFont(size=11, weight="bold"),
             )
-            pill.grid(row=idx, column=1, padx=4, pady=5, sticky="w")
+            pill.grid(row=idx, column=1, padx=(4, 8), pady=5, sticky="w")
 
             guide_btn: ctk.CTkButton | None = None
             if has_guide:
@@ -938,14 +976,30 @@ class ToolsAndCookiesDialog(DarkModal):
                     font=ctk.CTkFont(size=11),
                     command=lambda k=key: self._open_install(k),
                 )
-                guide_btn.grid(row=idx, column=2, padx=(4, 12), pady=5, sticky="e")
+                guide_btn.grid(row=idx, column=2, padx=(6, 12), pady=5, sticky="")
+
+            auto_btn = ctk.CTkButton(
+                tools_card,
+                text=t("tools.auto_update_off"),
+                height=24,
+                width=104,
+                corner_radius=8,
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["text_muted"],
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=lambda k=key: self._toggle_tool_auto_update(k),
+            )
+            auto_btn.grid(row=idx, column=2, padx=(6, 12), pady=5, sticky="")
+            auto_btn.grid_remove()
+            self._auto_update_buttons[key] = auto_btn
             self._tool_widgets[key] = (pill, guide_btn)
 
-        ctk.CTkFrame(tools_card, fg_color="transparent", height=4).grid(row=5, column=0)
+        ctk.CTkFrame(tools_card, fg_color="transparent", width=1, height=4).grid(row=5, column=0)
 
         # Section 2: Cookies
         cookies_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
-        cookies_card.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 10))
+        cookies_card.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 10))
         cookies_card.columnconfigure(0, weight=1)
 
         c_top = ctk.CTkFrame(cookies_card, fg_color="transparent")
@@ -975,7 +1029,7 @@ class ToolsAndCookiesDialog(DarkModal):
             font=ctk.CTkFont(family="Consolas", size=11),
             text_color=THEME["text_muted"],
             anchor="w",
-            wraplength=530,
+            wraplength=416,
         )
         self.cookies_path_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 8))
 
@@ -1008,13 +1062,13 @@ class ToolsAndCookiesDialog(DarkModal):
             font=ctk.CTkFont(size=11),
             text_color=THEME["text_muted"],
             anchor="w",
-            wraplength=540,
+            wraplength=440,
         )
-        self.feedback_lbl.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 6))
+        self.feedback_lbl.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 6))
 
-        self.card.rowconfigure(4, weight=1)
+        self.card.rowconfigure(5, weight=1)
         footer = ctk.CTkFrame(self.card, fg_color="transparent")
-        footer.grid(row=5, column=0, sticky="ew", padx=18, pady=(0, 16))
+        footer.grid(row=6, column=0, sticky="ew", padx=18, pady=(0, 16))
 
         self.refresh_btn = ctk.CTkButton(
             footer,
@@ -1055,17 +1109,87 @@ class ToolsAndCookiesDialog(DarkModal):
     def _style_pill(pill: ctk.CTkLabel, text: str, bg_color: str, dark_fg: bool) -> None:
         pill.configure(text=text, fg_color=bg_color, text_color="#06120D" if dark_fg else "#FFFFFF")
 
+    def _style_auto_update_button(self, key: str) -> None:
+        btn = self._auto_update_buttons.get(key)
+        if btn is None:
+            return
+        enabled = self.app_config.is_tool_auto_update_enabled(key)
+        if enabled:
+            btn.configure(
+                text=t("tools.auto_update_on"),
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                text_color="#FFFFFF",
+            )
+        else:
+            btn.configure(
+                text=t("tools.auto_update_off"),
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["text_muted"],
+            )
+
+    def _compute_summary_subtitle_key(self, env: EnvironmentStatus) -> str:
+        update_info_map = env.tool_update_info or self.app_config.tool_update_info
+        installed_keys = [
+            key
+            for key, ok in (
+                ("yt-dlp", env.yt_dlp_ok),
+                ("ffmpeg", env.ffmpeg_ok and env.ffprobe_ok),
+                ("aria2c", env.aria2c_ok),
+                ("deno", env.deno_ok),
+            )
+            if ok
+        ]
+        updatable_keys = [
+            key
+            for key in installed_keys
+            if (info := update_info_map.get(key)) is not None and info.can_auto_update
+        ]
+        if not installed_keys or not updatable_keys:
+            return "dialog.tools.subtitle.none_updatable"
+        all_enabled = all(self.app_config.is_tool_auto_update_enabled(key) for key in updatable_keys)
+        if len(updatable_keys) == len(installed_keys):
+            return (
+                "dialog.tools.subtitle.all_auto_on"
+                if all_enabled
+                else "dialog.tools.subtitle.all_auto_some_off"
+            )
+        return (
+            "dialog.tools.subtitle.some_auto_all_on"
+            if all_enabled
+            else "dialog.tools.subtitle.some_auto_some_off"
+        )
+
+    def _update_summary_subtitle(self, env: EnvironmentStatus | None) -> None:
+        if env is None:
+            self.subtitle_lbl.configure(text="")
+            return
+        self.subtitle_lbl.configure(text=t(self._compute_summary_subtitle_key(env)))
+
+    def _toggle_tool_auto_update(self, key: str) -> None:
+        new_val = not self.app_config.is_tool_auto_update_enabled(key)
+        self.app_config.set_tool_auto_update(key, new_val)
+        self._style_auto_update_button(key)
+        self._update_summary_subtitle(self._last_env)
+
     def _set_checking_state(self) -> None:
         checking_txt = t("dialog.tools.status_checking")
-        for pill, guide_btn in self._tool_widgets.values():
+        for key, (pill, guide_btn) in self._tool_widgets.items():
             self._style_pill(pill, checking_txt, THEME["secondary"], False)
             if guide_btn is not None:
                 guide_btn.grid_remove()
+            auto_btn = self._auto_update_buttons.get(key)
+            if auto_btn is not None:
+                auto_btn.grid_remove()
         self._style_pill(self.cookies_pill, checking_txt, THEME["secondary"], False)
         self.cookies_path_lbl.configure(text="")
         self.clear_cookies_btn.configure(state="disabled")
+        self._update_summary_subtitle(None)
 
     def _apply_env_status(self, env: EnvironmentStatus) -> None:
+        self._last_env = env
+        update_info_map = env.tool_update_info or self.app_config.tool_update_info
         rows = (
             ("yt-dlp", env.yt_dlp_ok, self.app_config.yt_dlp_source, True),
             ("ffmpeg", env.ffmpeg_ok and env.ffprobe_ok, self.app_config.ffmpeg_source, True),
@@ -1074,16 +1198,28 @@ class ToolsAndCookiesDialog(DarkModal):
         )
         for key, ok, src, required in rows:
             pill, guide_btn = self._tool_widgets[key]
+            auto_btn = self._auto_update_buttons.get(key)
             if ok:
                 self._style_pill(pill, t("dialog.tools.status_ready", source=src), THEME["success"], True)
                 if guide_btn is not None:
                     guide_btn.grid_remove()
+                info = update_info_map.get(key)
+                if auto_btn is not None:
+                    if info is not None and info.can_auto_update:
+                        self._style_auto_update_button(key)
+                        auto_btn.grid()
+                    else:
+                        auto_btn.grid_remove()
             elif required:
                 self._style_pill(pill, t("dialog.tools.status_missing"), THEME["error"], False)
+                if auto_btn is not None:
+                    auto_btn.grid_remove()
                 if guide_btn is not None:
                     guide_btn.grid()
             else:
                 self._style_pill(pill, t("dialog.tools.status_optional"), THEME["warning"], True)
+                if auto_btn is not None:
+                    auto_btn.grid_remove()
                 if guide_btn is not None:
                     guide_btn.grid()
 
@@ -1095,6 +1231,7 @@ class ToolsAndCookiesDialog(DarkModal):
             self._style_pill(self.cookies_pill, t("top.badge.cookies_missing"), THEME["warning"], True)
             self.cookies_path_lbl.configure(text=t("dialog.tools.cookies_none"))
             self.clear_cookies_btn.configure(state="disabled")
+        self._update_summary_subtitle(env)
 
     def _cancel_poll(self) -> None:
         if self._poll_after_id is not None:
@@ -1147,6 +1284,16 @@ class ToolsAndCookiesDialog(DarkModal):
         def work() -> None:
             try:
                 env = self.app_config.check_environment()
+                needs_probe = (not env.tool_update_info) or any(
+                    getattr(self.app_config, f"{k.replace('-', '_')}_source", "missing") == "PATH"
+                    and not env.tool_update_info.get(k, ToolUpdateInfo()).can_auto_update
+                    for k in ("yt-dlp", "ffmpeg", "aria2c", "deno")
+                )
+                if needs_probe:
+                    try:
+                        self.app_config.probe_tool_updatability(env)
+                    except Exception:
+                        pass
             except Exception:
                 return
             self._result_queue.put((gen, env))
@@ -1320,6 +1467,8 @@ class ToolsAndCookiesDialog(DarkModal):
         self._destroyed = True
         self._check_gen += 1
         self._reveal_gen += 1
+        for tip in getattr(self, "_tool_tooltips", {}).values():
+            tip.hide()
         for attr in ("_lift_after_id", "_arm_after_id", "_reveal_after_id", "_failsafe_reveal_after_id", "_poll_after_id"):
             aid = getattr(self, attr, None)
             if aid is not None:

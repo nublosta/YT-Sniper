@@ -42,8 +42,11 @@ A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-d
     - When `cookies.txt` is loaded (`Cookies: Auto-Fallback`), cleans partial temp files and automatically retries at **8 threads** with strict quality/audio constraints — reporting an explicit error if YouTube's SABR experiment blocks the requested formats instead of silently downgrading to 360p (format `18`).
     - When `cookies.txt` is not configured, prompts you directly with a dark **Select cookies.txt** dialog.
 - **Live Streams & Premieres**: Supports active live streams and upcoming premieres (`/live/...` and `/watch?v=...` with `is_live` / `is_upcoming`). Changes the primary button to **Download when finished**, polls `live_status` in the background without blocking other queued jobs until the broadcast finishes (`post_live` / `was_live`), automatically starts downloading with your selected settings, and strips the trailing `YYYY-MM-DD HH:MM` timestamp that `yt-dlp` appends to active stream and premiere titles.
-- **Playlist & YouTube Show Support**: Recognizes both standard `/playlist?list=...` and `/show/VL...` URLs via fast `--flat-playlist` discovery, then opens a mode selector (`PlaylistModeDialog`) and scrollable checklist (`PlaylistSelectDialog` with **Select All** / **Deselect All**):
-  - **One by one** (all playlists and shows): steps through selected videos individually inside the media card (`1 / N`) with background prefetching, queueing each via **Next**, skipping only the current item with `🗑`, or cancelling the remaining flow with `×`.
+- **YouTube Channels, Playlists & Shows**: Recognizes standard playlists (`/playlist?list=...`), YouTube shows (`/show/VL...`), and channel URLs (`/@handle`, `/channel/UC...`, `/c/...`, `/user/...`) via fast `--flat-playlist` discovery:
+  - **YouTube Channels**: Opens a dedicated **Channel detected** confirmation dialog (`PlaylistModeDialog`) and a **Select videos from channel** window (`PlaylistSelectDialog`) with **Videos / Shorts / Streams** tabs for channel roots (and direct tab loading for `/videos`, `/shorts`, `/streams`). Pasting a channel's `/playlists` index URL shows a helpful inline prompt (`Please select a specific playlist`) instead of a generic error.
+  - **50-Item Default Preview & "Show all"**: Fetches the first 50 items by default (`--playlist-end 50`) for fast response on large channels and playlists, with a one-click **Show all** toggle to load the full list in the background while keeping **Cancel** active.
+  - **Virtualized List, Pagination & Smart Title Localization**: Renders lists in a dark-styled `ttk.Treeview` with custom Pillow `PhotoImage` checkboxes (50 items per page), an editable page-jump input (`Enter` to jump/clamp, `FocusOut` or `Esc` to revert), cross-tab/cross-page selection persistence, and list-level **Localize titles** backed by a 24-hour Tier 2 rate-limit cooldown (`today` / `tomorrow at HH:MM`; keeps Tier 1 active on **Show all** while disabling/reverting Tier 2/3 fallback).
+  - **One by one** (channels, playlists, and shows): steps through selected videos individually inside the media card (`1 / N`) with background prefetching, queueing each via **Next**, skipping only the current item with `🗑`, or cancelling the remaining flow with `×`.
   - **One for all** (batch mode for `/show/` series): keeps the loading card visible while probing the first selected episode for real audio tracks and subtitles, then enqueues all selected episodes with shared settings (including batch title localization and safe default-audio fallback).
 - **Human-Readable Error Diagnostics**: Translates raw `yt-dlp`, `ffmpeg`, and `aria2c` errors (missing/expired cookies, HTTP 403 / PO-token blocks, SABR format restrictions, unavailable formats/tracks, geo-locks, live streams, network timeouts) into clear plain-English modal dialogs with a **Copy Raw Log** button. Modal and error dialogs are clamped to the visible screen work area (staying clear of the taskbar) and cleanly release focus (`grab_release()`) on `Escape` or window close to prevent off-screen soft-locks.
 - **Guided Component Installation Flow**:
@@ -120,6 +123,28 @@ Place `YT-Sniper.exe` alongside `yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe` (and o
 4. Click **Download** (or **Add to Queue** when busy, **Next** in one-by-one playlist mode, or **Download when finished** for active live streams and upcoming premieres) to queue the job. Finished files are saved to your configured destination folder (`Downloads` by default, changeable via **Change Folder**).
 5. Manage queued and active jobs with **Pause / Resume** (preserving `.part` files), **Download Now** (preempting the active job cleanly), **Open Folder**, **Cancel All**, or **Clear ▾**, and click **Log** (or its red **Errors: N** counter) in the top bar to inspect live logs.
 6. Click **Cancel** at any time to terminate child processes and delete the job's temporary staging files immediately.
+
+## Keyboard Shortcuts & Accessibility
+
+YT-Sniper supports full keyboard-first navigation across the main window and dialogs:
+
+- **Explicit `Tab` / `Shift+Tab` cycle**: Traverses interactive controls in order, skipping disabled or hidden widgets and eliminating focus traps on the Language dropdown.
+- **Arrow-key navigation (`↑` / `↓` / `←` / `→`)**: Moves focus between controls, with `↑` / `↓` escaping single-line text entries (such as the URL bar and page-jump field) while `←` / `→` continue moving the text cursor normally.
+- **Unified solid white focus rings**: Focusable controls display a consistent solid white border (`#FFFFFF`, `border_width=2`) when focused via keyboard.
+- **Keyboard-friendly list interaction**: Inside playlist and channel lists, the `ttk.Treeview` container shows its white accessibility border only on keyboard focus (staying visually clean on mouse clicks), and `Space` includes key-repeat protection so holding the key never causes checkbox flickering.
+
+### Layout-Independent Shortcuts (EN / UA, NumLock-safe)
+
+| Shortcut | Context | Action |
+| --- | --- | --- |
+| `Enter` | URL bar (or focused **Fetch**) | Fetch metadata |
+| `Ctrl+Shift+V` (`Ctrl+Shift+М`) | Main window | Paste & Fetch |
+| `Ctrl+Enter` | Main window (global) | Download / Add to Queue (when metadata is loaded and button is enabled) |
+| `Ctrl+A` / `Ctrl+Ф` | Playlist / channel list | Toggle Select All / Deselect All (selects text when inside the page-jump input) |
+| `Ctrl+L` (`Ctrl+Д`) | Main window | Open / focus Log window |
+| `Ctrl+T` (`Ctrl+Е`) | Main window | Open / focus Tools & Cookies |
+| `Space` | Focused list row / control | Toggle focused row selection (with key-repeat protection) or activate focused control |
+| `Esc` | Active dialog / page-jump input | Close active dialog (restoring focus) or cancel page-jump edit |
 
 ## Optional Cookies Configuration
 

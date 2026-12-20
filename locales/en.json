@@ -328,5 +328,6 @@
   "dialog.playlist_select.btn_prev_page": "‹ Prev",
   "dialog.playlist_select.btn_next_page": "Next ›",
   "dialog.playlist_select.page_prefix": "Page",
-  "dialog.playlist_select.page_suffix": "/ {pages} ({start}–{end} of {total})"
+  "dialog.playlist_select.page_suffix": "/ {pages} ({start}–{end} of {total})",
+  "dialog.playlist_mode.btn_searching": "Searching..."
 }

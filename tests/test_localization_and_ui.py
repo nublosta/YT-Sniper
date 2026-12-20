@@ -8979,6 +8979,458 @@ class LocalizationAndUITests(unittest.TestCase):
                 except Exception:
                     pass
 
+    def test_tier1_title_localization_prefetch_single_playlist_channel_and_cancel(self) -> None:
+        from datetime import datetime
+        import threading
+        import time as _t
+
+        from yt_sniper.title_localizer import (
+            LocalizedMetadataResult,
+            Tier1CacheStatus,
+            Tier1PrefetchCache,
+            record_tier2_rate_limit,
+        )
+        from yt_sniper.ui.dialogs import PlaylistModeDialog, PlaylistSelectDialog
+
+        # 1) All 9 locales define dialog.playlist_mode.btn_searching
+        locales_dir = get_locales_dir()
+        for code, _label in SUPPORTED_LANGUAGES:
+            data = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+            self.assertTrue(
+                str(data.get("dialog.playlist_mode.btn_searching", "")).strip(),
+                f"Missing dialog.playlist_mode.btn_searching in {code}",
+            )
+        self.assertEqual(
+            json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))["dialog.playlist_mode.btn_searching"],
+            "Searching...",
+        )
+        self.assertEqual(
+            json.loads((locales_dir / "uk.json").read_text(encoding="utf-8"))["dialog.playlist_mode.btn_searching"],
+            "Шукаємо...",
+        )
+
+        # 2) Tier1PrefetchCache: 3-state semantics, in-flight deduplication, 50-item batch cap
+        cache = Tier1PrefetchCache()
+        self.assertEqual(cache.get_status("https://youtu.be/abc12345", "uk"), Tier1CacheStatus.NOT_FETCHED)
+
+        dedup_started = threading.Event()
+        dedup_release = threading.Event()
+        dedup_calls = 0
+        dedup_lock = threading.Lock()
+
+        def _dedup_fetcher(url: str, lang: str, _orig: str) -> tuple[str | None, str | None]:
+            nonlocal dedup_calls
+            with dedup_lock:
+                dedup_calls += 1
+            dedup_started.set()
+            dedup_release.wait(timeout=2.0)
+            return ("Офіційна назва", "https://i.ytimg.com/vi/abc12345/uk.jpg")
+
+        results: list = []
+
+        def _caller() -> None:
+            results.append(
+                cache.get_or_fetch(
+                    "https://youtu.be/abc12345",
+                    "uk",
+                    "Official Title",
+                    fetcher=_dedup_fetcher,
+                )
+            )
+
+        t1 = threading.Thread(target=_caller)
+        t2 = threading.Thread(target=_caller)
+        t1.start()
+        self.assertTrue(dedup_started.wait(timeout=1.0))
+        self.assertTrue(cache.is_inflight("https://www.youtube.com/watch?v=abc12345", "uk"))
+        t2.start()
+        _t.sleep(0.05)
+        dedup_release.set()
+        t1.join(timeout=2.0)
+        t2.join(timeout=2.0)
+        self.assertEqual(dedup_calls, 1)
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0].status, Tier1CacheStatus.HIT)
+        self.assertEqual(results[1].status, Tier1CacheStatus.HIT)
+        self.assertEqual(
+            cache.get_status("https://www.youtube.com/watch?v=abc12345", "uk"),
+            Tier1CacheStatus.HIT,
+        )
+
+        # Batch prefetch capped strictly at entries[:50]; items 51+ stay NOT_FETCHED
+        batch_cache = Tier1PrefetchCache()
+        batch_items = [(f"https://youtu.be/vid{i:03d}xyz", f"Video {i} Title") for i in range(1, 61)]
+        seen_batch_urls: list[str] = []
+        seen_lock = threading.Lock()
+
+        def _batch_fetcher(url: str, _lang: str, _orig: str) -> tuple[str | None, str | None]:
+            with seen_lock:
+                seen_batch_urls.append(url)
+            if url.endswith("001xyz") or url.endswith("050xyz"):
+                return (f"Локалізоване {url[-9:]}", None)
+            return (None, None)
+
+        done_count = batch_cache.prefetch_batch(
+            batch_items,
+            "uk",
+            max_items=50,
+            max_workers=6,
+            fetcher=_batch_fetcher,
+        )
+        self.assertEqual(done_count, 50)
+        self.assertEqual(len(seen_batch_urls), 50)
+        self.assertEqual(batch_cache.get_status(batch_items[0][0], "uk"), Tier1CacheStatus.HIT)
+        self.assertEqual(batch_cache.get_status(batch_items[1][0], "uk"), Tier1CacheStatus.MISS)
+        self.assertEqual(batch_cache.get_status(batch_items[49][0], "uk"), Tier1CacheStatus.HIT)
+        for idx in range(50, 60):
+            self.assertEqual(
+                batch_cache.get_status(batch_items[idx][0], "uk"),
+                Tier1CacheStatus.NOT_FETCHED,
+            )
+
+        # 3) Single-video prefetch (HIT, MISS, in-flight reuse) + dialogs
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            cfg.set_language("uk")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+                mc = app.media_card
+
+                # 3a) Single-video HIT prefetch -> instant display on toggle ON with zero extra Tier 1 call
+                t1_hit_calls = 0
+                t1_hit_done = threading.Event()
+                hit_meta = VideoMetadata(
+                    url="https://youtu.be/hitvid0123",
+                    title="Deep Space Secrets Explained",
+                    channel="AstroLab",
+                    duration_seconds=180,
+                    duration_text="3:00",
+                    thumbnail_url="https://i.ytimg.com/vi/hitvid0123/orig.jpg",
+                    video_options=[VideoFormatOption("1080p", 1080, 30, "137", "137")],
+                    audio_options=[AudioTrackOption("EN", "en", "Original", "140", "140")],
+                    has_separate_audio=True,
+                    original_title="Deep Space Secrets Explained",
+                    original_thumbnail_url="https://i.ytimg.com/vi/hitvid0123/orig.jpg",
+                )
+
+                def _hit_checker(_m: VideoMetadata, _l: str) -> tuple[str | None, str | None]:
+                    nonlocal t1_hit_calls
+                    t1_hit_calls += 1
+                    try:
+                        return ("Таємниці глибокого космосу", "https://i.ytimg.com/vi/hitvid0123/uk.jpg")
+                    finally:
+                        t1_hit_done.set()
+
+                mc.set_tier1_checker(_hit_checker)
+                mc.set_title_localizer(lambda _m, _l: (_ for _ in ()).throw(AssertionError("Localizer must not run on Tier 1 HIT")))
+                with patch.object(mc, "_load_thumb"):
+                    tok = mc.begin_loading(hit_meta.url)
+                    mc.show_metadata(tok, hit_meta, prefetch_tier1=True)
+                    self.assertTrue(t1_hit_done.wait(timeout=2.0))
+                    deadline = _t.monotonic() + 1.0
+                    while _t.monotonic() < deadline and app.tier1_cache.get_status(hit_meta.url, "uk") == Tier1CacheStatus.NOT_FETCHED:
+                        _t.sleep(0.01)
+                    mc.localize_title_switch.select()
+                    # Instant synchronous update without waiting on a worker thread
+                    self.assertFalse(mc.is_localizing)
+                    self.assertEqual(mc.title_lbl.cget("text"), "Таємниці глибокого космосу")
+                    self.assertEqual(mc.meta.thumbnail_url, "https://i.ytimg.com/vi/hitvid0123/uk.jpg")
+                    self.assertEqual(t1_hit_calls, 1)
+                    # Toggle OFF restores original title and thumbnail immediately
+                    mc.localize_title_switch.deselect()
+                    self.assertEqual(mc.title_lbl.cget("text"), "Deep Space Secrets Explained")
+                    self.assertEqual(mc.meta.thumbnail_url, "https://i.ytimg.com/vi/hitvid0123/orig.jpg")
+
+                # 3b) Single-video MISS prefetch -> toggle ON falls back directly to Tier 2 (no second Tier 1 HTTP)
+                t1_miss_calls = 0
+                t1_miss_done = threading.Event()
+                miss_meta = VideoMetadata(
+                    url="https://youtu.be/missvid123",
+                    title="Random Science Experiment Today",
+                    channel="Lab",
+                    duration_seconds=120,
+                    duration_text="2:00",
+                    thumbnail_url="https://i.ytimg.com/vi/missvid123/orig.jpg",
+                    video_options=[VideoFormatOption("1080p", 1080, 30, "137", "137")],
+                    audio_options=[AudioTrackOption("EN", "en", "Original", "140", "140")],
+                    has_separate_audio=True,
+                    original_title="Random Science Experiment Today",
+                    original_thumbnail_url="https://i.ytimg.com/vi/missvid123/orig.jpg",
+                )
+
+                def _miss_checker(_m: VideoMetadata, _l: str) -> tuple[str | None, str | None]:
+                    nonlocal t1_miss_calls
+                    t1_miss_calls += 1
+                    try:
+                        return (None, None)
+                    finally:
+                        t1_miss_done.set()
+
+                mc.set_tier1_checker(_miss_checker)
+                mc.set_title_localizer(None)
+                with patch.object(mc, "_load_thumb"):
+                    tok_m = mc.begin_loading(miss_meta.url)
+                    mc.show_metadata(tok_m, miss_meta, prefetch_tier1=True)
+                    self.assertTrue(t1_miss_done.wait(timeout=2.0))
+                    deadline = _t.monotonic() + 1.0
+                    while _t.monotonic() < deadline and app.tier1_cache.get_status(miss_meta.url, "uk") == Tier1CacheStatus.NOT_FETCHED:
+                        _t.sleep(0.01)
+                    self.assertEqual(app.tier1_cache.get_status(miss_meta.url, "uk"), Tier1CacheStatus.MISS)
+                    with patch("yt_sniper.title_localizer._fetch_localized_meta_tier1_with_source") as mock_t1_http, \
+                         patch("yt_sniper.title_localizer.translate_title_tier2", return_value="Випадковий науковий експеримент") as mock_t2:
+                        mc.localize_title_switch.select()
+                        deadline = _t.monotonic() + 2.0
+                        while _t.monotonic() < deadline and mc.title_lbl.cget("text") != "Випадковий науковий експеримент":
+                            app.update()
+                            _t.sleep(0.01)
+                        mock_t1_http.assert_not_called()
+                        mock_t2.assert_called_once()
+                    self.assertEqual(t1_miss_calls, 1)
+                    self.assertEqual(mc.title_lbl.cget("text"), "Випадковий науковий експеримент")
+
+                # 3c) Single-video in-flight reuse: toggle ON while prefetch is running -> only 1 Tier 1 call
+                mc.localize_title_switch.deselect()
+                app.update()
+                inf_started = threading.Event()
+                inf_release = threading.Event()
+                inf_calls = 0
+                inf_meta = VideoMetadata(
+                    url="https://youtu.be/inflight01",
+                    title="Future Of Quantum Chips",
+                    channel="Tech",
+                    duration_seconds=150,
+                    duration_text="2:30",
+                    thumbnail_url="https://i.ytimg.com/vi/inflight01/orig.jpg",
+                    video_options=[VideoFormatOption("1080p", 1080, 30, "137", "137")],
+                    audio_options=[AudioTrackOption("EN", "en", "Original", "140", "140")],
+                    has_separate_audio=True,
+                    original_title="Future Of Quantum Chips",
+                    original_thumbnail_url="https://i.ytimg.com/vi/inflight01/orig.jpg",
+                )
+
+                def _inf_http(_url: str, _lang: str, **_kw):
+                    nonlocal inf_calls
+                    inf_calls += 1
+                    inf_started.set()
+                    inf_release.wait(timeout=2.0)
+                    return ("Майбутнє квантових чипів", None, "ytInitialData", False)
+
+                mc.set_tier1_checker(None)
+                with patch("yt_sniper.title_localizer._fetch_localized_meta_tier1_with_source", side_effect=_inf_http):
+                    mc.set_tier1_checker(
+                        lambda m, l: _inf_http(m.url, l)[:2]
+                    )
+                    with patch.object(mc, "_load_thumb"):
+                        tok_i = mc.begin_loading(inf_meta.url)
+                        mc.show_metadata(tok_i, inf_meta, prefetch_tier1=True)
+                        self.assertTrue(inf_started.wait(timeout=1.0))
+                        # Now toggle ON while prefetch is still blocked in flight
+                        mc.localize_title_switch.select()
+                        self.assertTrue(mc.is_localizing)
+                        inf_release.set()
+                        deadline = _t.monotonic() + 2.0
+                        while _t.monotonic() < deadline and mc.title_lbl.cget("text") != "Майбутнє квантових чипів":
+                            app.update()
+                            _t.sleep(0.01)
+                self.assertEqual(inf_calls, 1)
+                self.assertEqual(mc.title_lbl.cget("text"), "Майбутнє квантових чипів")
+                mc.localize_title_switch.deselect()
+                mc.set_tier1_checker(None)
+                app.update()
+
+                # 4) PlaylistModeDialog button transitions + auto-proceed + cancel
+                def _mk_entries(n: int) -> list[dict]:
+                    return [{"id": f"ep{i:03d}abcd", "title": f"Episode {i} in English", "duration": 100} for i in range(1, n + 1)]
+
+                ch_meta = parse_metadata(
+                    "https://www.youtube.com/@OpenSciLab/videos",
+                    {"_type": "playlist", "title": "OpenSciLab - Videos", "uploader": "OpenSciLab", "entries": _mk_entries(60)},
+                    playlist_limit=50,
+                )
+                set_language("uk")
+                pm_started = threading.Event()
+                pm_release = threading.Event()
+
+                def _pm_runner(cancel_ev: threading.Event) -> None:
+                    pm_started.set()
+                    pm_release.wait(timeout=2.0)
+
+                pmd = PlaylistModeDialog(app, ch_meta, prefetch_runner=_pm_runner)
+                try:
+                    app.update()
+                    self.assertTrue(pm_started.wait(timeout=1.0))
+                    self.assertEqual(pmd.individual_btn.cget("text"), "Шукаємо...")
+                    self.assertEqual(pmd.cancel_btn.cget("state"), "normal")
+                    pm_release.set()
+                    deadline = _t.monotonic() + 2.0
+                    while _t.monotonic() < deadline and pmd._prefetch_running:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertEqual(pmd.individual_btn.cget("text"), "Перейти до вибору відео")
+                    self.assertEqual(pmd.individual_btn.cget("state"), "normal")
+                finally:
+                    pmd.destroy()
+                    app.update()
+
+                # Clicking confirm while Searching... waits and auto-finishes once prefetch completes
+                set_language("en")
+                pm2_started = threading.Event()
+                pm2_release = threading.Event()
+
+                def _pm2_runner(_cancel_ev: threading.Event) -> None:
+                    pm2_started.set()
+                    pm2_release.wait(timeout=2.0)
+
+                pmd2 = PlaylistModeDialog(app, ch_meta, prefetch_runner=_pm2_runner)
+                try:
+                    app.update()
+                    self.assertTrue(pm2_started.wait(timeout=1.0))
+                    self.assertEqual(pmd2.individual_btn.cget("text"), "Searching...")
+                    pmd2._choose_individual()
+                    self.assertEqual(pmd2._pending_choice, "individual")
+                    self.assertEqual(pmd2.individual_btn.cget("state"), "disabled")
+                    pm2_release.set()
+                    deadline = _t.monotonic() + 2.0
+                    while _t.monotonic() < deadline and pmd2.winfo_exists():
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertEqual(pmd2.result, "individual")
+                finally:
+                    if pmd2.winfo_exists():
+                        pmd2.destroy()
+                        app.update()
+
+                # Cancel immediately aborts pending prefetch without blocking
+                cancel_seen = threading.Event()
+
+                def _pm3_runner(cancel_ev: threading.Event) -> None:
+                    cancel_ev.wait(timeout=2.0)
+                    if cancel_ev.is_set():
+                        cancel_seen.set()
+
+                pmd3 = PlaylistModeDialog(app, ch_meta, prefetch_runner=_pm3_runner)
+                try:
+                    app.update()
+                    self.assertEqual(pmd3.individual_btn.cget("text"), "Searching...")
+                    pmd3._finish("cancel")
+                    self.assertTrue(cancel_seen.wait(timeout=1.0))
+                finally:
+                    if pmd3.winfo_exists():
+                        pmd3.destroy()
+                        app.update()
+
+                # 5) PlaylistSelectDialog: instant batch Tier 1 HITs on page 1, Tier 2/3 ONLY for MISSes,
+                #    and page 2 (items 51+) remains NOT_FETCHED -> standard 1 -> 2 -> 3 pipeline.
+                set_language("uk")
+                list_meta = parse_metadata(
+                    "https://www.youtube.com/playlist?list=PLprefTest",
+                    {"_type": "playlist", "title": "Mixed 60", "uploader": "Ch", "entries": _mk_entries(60)},
+                    playlist_limit=None,
+                )
+                list_meta.playlist_limit_applied = 50
+                list_meta.has_more_entries = False
+                sel_cache = Tier1PrefetchCache()
+                for idx in range(50):
+                    e = list_meta.entries[idx]
+                    if idx % 2 == 0:
+                        sel_cache.put_hit(e.url, "uk", f"Офіційна {idx + 1}")
+                    else:
+                        sel_cache.put_miss(e.url, "uk")
+
+                tier2_only_calls: list[str] = []
+                full_loc_calls: list[str] = []
+
+                def _on_t2_only(entry: PlaylistEntry, _lang: str) -> LocalizedMetadataResult:
+                    tier2_only_calls.append(entry.id)
+                    return LocalizedMetadataResult(f"Переклад {entry.id}", None, "tier2")
+
+                def _on_full_loc(entry: PlaylistEntry, _lang: str) -> LocalizedMetadataResult:
+                    full_loc_calls.append(entry.id)
+                    return LocalizedMetadataResult(f"Повний123 {entry.id}", None, "tier1")
+
+                dlg_sel = PlaylistSelectDialog(
+                    app,
+                    list_meta,
+                    mode="individual",
+                    tier1_cache=sel_cache,
+                    on_localize_entry=_on_full_loc,
+                    on_translate_tier2_entry=_on_t2_only,
+                )
+                try:
+                    app.update()
+                    dlg_sel.localize_var.set(True)
+                    dlg_sel._on_localize_toggled()
+                    # Immediately after toggle (before pumping worker queue), ALL Tier 1 HITs are already visible!
+                    hit_key_0 = dlg_sel._entry_key(list_meta.entries[0])
+                    hit_key_48 = dlg_sel._entry_key(list_meta.entries[48])
+                    self.assertIn("Офіційна 1", dlg_sel.get_displayed_row_title(hit_key_0) or "")
+                    self.assertIn("Офіційна 49", dlg_sel.get_displayed_row_title(hit_key_48) or "")
+
+                    deadline = _t.monotonic() + 3.0
+                    while _t.monotonic() < deadline and dlg_sel._localize_active:
+                        app.update()
+                        _t.sleep(0.01)
+                    # Only the 25 MISS entries on page 1 went through Tier 2; ZERO page-1 entries ran full 1->2->3
+                    self.assertEqual(len(tier2_only_calls), 25)
+                    self.assertEqual(full_loc_calls, [])
+                    miss_key_1 = dlg_sel._entry_key(list_meta.entries[1])
+                    self.assertIn("Переклад ep002abcd", dlg_sel.get_displayed_row_title(miss_key_1) or "")
+
+                    # Now navigate to page 2 (items 51-60, NOT_FETCHED) -> uses standard 1->2->3 pipeline
+                    dlg_sel.go_to_page(1)
+                    deadline = _t.monotonic() + 3.0
+                    while _t.monotonic() < deadline and dlg_sel._localize_active:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertEqual(len(full_loc_calls), 10)
+                    p2_key = dlg_sel._entry_key(list_meta.entries[50])
+                    self.assertIn("Повний123 ep051abcd", dlg_sel.get_displayed_row_title(p2_key) or "")
+                finally:
+                    dlg_sel.destroy()
+                    app.update()
+
+                # Respect active 24h cooldown: cached HITs still apply and are NOT reverted by MISSes
+                record_tier2_rate_limit(state_path=self._state_path, now=datetime.now())
+                cd_t2_calls: list[str] = []
+
+                def _cd_t2_only(entry: PlaylistEntry, _lang: str) -> LocalizedMetadataResult:
+                    cd_t2_calls.append(entry.id)
+                    return LocalizedMetadataResult(entry.title, None, "original", rate_limited_until="23:59")
+
+                dlg_cd = PlaylistSelectDialog(
+                    app,
+                    list_meta,
+                    mode="individual",
+                    tier1_cache=sel_cache,
+                    on_translate_tier2_entry=_cd_t2_only,
+                )
+                try:
+                    app.update()
+                    self.assertFalse(dlg_cd._localize_blocked_by_cooldown)
+                    self.assertEqual(dlg_cd.localize_switch.cget("state"), "normal")
+                    dlg_cd.localize_var.set(True)
+                    dlg_cd._on_localize_toggled()
+                    deadline = _t.monotonic() + 2.0
+                    while _t.monotonic() < deadline and dlg_cd._localize_active:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertIn("Офіційна 1", dlg_cd.get_displayed_row_title(hit_key_0) or "")
+                    self.assertTrue(dlg_cd.localize_var.get())
+                    self.assertEqual(len(cd_t2_calls), 1)
+                finally:
+                    dlg_cd.destroy()
+                    app.update()
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
 
 
 

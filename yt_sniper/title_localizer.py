@@ -4,10 +4,12 @@ import html
 import json
 import os
 import re
+import threading
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait as wait_futures
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 from urllib.parse import parse_qs, urlparse
 
 import requests
@@ -535,6 +537,249 @@ class LocalizedMetadataResult:
     thumbnail_url: str | None
     tier_used: str = "original"  # "tier1" | "tier2" | "original"
     rate_limited_until: str | None = None
+
+
+class Tier1CacheStatus:
+    HIT = "hit"
+    MISS = "miss"
+    NOT_FETCHED = "not_fetched"
+
+
+@dataclass(frozen=True)
+class Tier1CacheEntry:
+    status: str  # Tier1CacheStatus.HIT | Tier1CacheStatus.MISS
+    title: str | None = None
+    thumbnail_url: str | None = None
+
+
+class Tier1PrefetchCache:
+    """Thread-safe 3-state (HIT / MISS / NOT_FETCHED) Tier 1 cache with in-flight deduplication."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[tuple[str, str], Tier1CacheEntry] = {}
+        self._inflight: dict[tuple[str, str], threading.Event] = {}
+
+    @staticmethod
+    def make_key(url: str, target_lang: str) -> tuple[str, str]:
+        vid = extract_youtube_video_id(url)
+        norm_url = vid if vid else (url or "").strip()
+        norm_lang = (target_lang or "en").strip().lower()
+        return (norm_url, norm_lang)
+
+    def get(self, url: str, target_lang: str) -> Tier1CacheEntry | None:
+        key = self.make_key(url, target_lang)
+        with self._lock:
+            return self._entries.get(key)
+
+    def get_status(self, url: str, target_lang: str) -> str:
+        entry = self.get(url, target_lang)
+        if entry is None:
+            return Tier1CacheStatus.NOT_FETCHED
+        return entry.status
+
+    def is_inflight(self, url: str, target_lang: str) -> bool:
+        key = self.make_key(url, target_lang)
+        with self._lock:
+            return key in self._inflight
+
+    def put_hit(
+        self,
+        url: str,
+        target_lang: str,
+        title: str,
+        thumbnail_url: str | None = None,
+    ) -> Tier1CacheEntry:
+        entry = Tier1CacheEntry(
+            status=Tier1CacheStatus.HIT,
+            title=title,
+            thumbnail_url=thumbnail_url,
+        )
+        key = self.make_key(url, target_lang)
+        with self._lock:
+            self._entries[key] = entry
+        return entry
+
+    def put_miss(self, url: str, target_lang: str) -> Tier1CacheEntry:
+        entry = Tier1CacheEntry(status=Tier1CacheStatus.MISS)
+        key = self.make_key(url, target_lang)
+        with self._lock:
+            self._entries[key] = entry
+        return entry
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def get_or_fetch(
+        self,
+        url: str,
+        target_lang: str,
+        original_title: str = "",
+        *,
+        fetcher: Callable[[str, str, str], tuple[str | None, str | None]] | None = None,
+        cookies_path: Path | None = None,
+        timeout: float = 6.0,
+        on_log: Callable[[str], None] | None = None,
+    ) -> Tier1CacheEntry:
+        if not url:
+            return Tier1CacheEntry(status=Tier1CacheStatus.MISS)
+        key = self.make_key(url, target_lang)
+        while True:
+            wait_ev: threading.Event | None = None
+            with self._lock:
+                cached = self._entries.get(key)
+                if cached is not None:
+                    return cached
+                existing_ev = self._inflight.get(key)
+                if existing_ev is not None:
+                    wait_ev = existing_ev
+                else:
+                    my_ev = threading.Event()
+                    self._inflight[key] = my_ev
+            if wait_ev is not None:
+                wait_ev.wait(timeout=max(1.0, float(timeout) + 2.0))
+                with self._lock:
+                    cached = self._entries.get(key)
+                    if cached is not None:
+                        return cached
+                    if key in self._inflight:
+                        return Tier1CacheEntry(status=Tier1CacheStatus.MISS)
+                continue
+            break
+
+        try:
+            raised = False
+            t1_title: str | None = None
+            t1_thumb: str | None = None
+            t1_source: str | None = None
+            used_cookies = False
+            try:
+                if fetcher is not None:
+                    t1_title, t1_thumb = fetcher(url, target_lang, original_title)
+                else:
+                    active_cookies = (
+                        cookies_path
+                        if (cookies_path is not None and cookies_path.is_file())
+                        else None
+                    )
+                    t1_title, t1_thumb, t1_source, used_cookies = (
+                        _fetch_localized_meta_tier1_with_source(
+                            url,
+                            target_lang,
+                            cookies_path=active_cookies,
+                            original_title=original_title,
+                            timeout=timeout,
+                            on_log=on_log,
+                        )
+                    )
+            except Exception:
+                raised = True
+
+            if raised:
+                return Tier1CacheEntry(status=Tier1CacheStatus.MISS)
+
+            if t1_title and (not original_title or not _titles_equivalent(t1_title, original_title)):
+                if fetcher is None and on_log is not None:
+                    src_label = f", {t1_source}" if t1_source else ""
+                    cookies_tag = "cookies=yes" if used_cookies else "cookies=no"
+                    on_log(
+                        f'[localize] Tier 1 ({target_lang}{src_label}): "{t1_title}" ({cookies_tag})'
+                    )
+                entry = Tier1CacheEntry(
+                    status=Tier1CacheStatus.HIT,
+                    title=t1_title,
+                    thumbnail_url=t1_thumb,
+                )
+            else:
+                entry = Tier1CacheEntry(status=Tier1CacheStatus.MISS)
+            with self._lock:
+                self._entries[key] = entry
+            return entry
+        finally:
+            with self._lock:
+                ev = self._inflight.pop(key, None)
+                if ev is not None:
+                    ev.set()
+
+    def prefetch_batch(
+        self,
+        items: Sequence[tuple[str, str]],
+        target_lang: str,
+        *,
+        max_items: int = 50,
+        max_workers: int = 6,
+        cancel_event: threading.Event | None = None,
+        fetcher: Callable[[str, str, str], tuple[str | None, str | None]] | None = None,
+        cookies_path: Path | None = None,
+        timeout: float = 6.0,
+        on_log: Callable[[str], None] | None = None,
+    ) -> int:
+        if cancel_event is not None and cancel_event.is_set():
+            return 0
+        pending: list[tuple[str, str]] = []
+        seen_keys: set[tuple[str, str]] = set()
+        for url, orig_title in items[:max_items]:
+            clean_url = (url or "").strip()
+            if not clean_url:
+                continue
+            if orig_title and is_title_in_locale(orig_title, target_lang):
+                continue
+            key = self.make_key(clean_url, target_lang)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            if self.get(clean_url, target_lang) is not None:
+                continue
+            pending.append((clean_url, orig_title or ""))
+        if not pending:
+            return 0
+
+        worker_count = max(1, min(int(max_workers), len(pending)))
+        completed = 0
+
+        def _task(task_url: str, task_title: str) -> bool:
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            self.get_or_fetch(
+                task_url,
+                target_lang,
+                task_title,
+                fetcher=fetcher,
+                cookies_path=cookies_path,
+                timeout=timeout,
+                on_log=on_log,
+            )
+            return True
+
+        executor = ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="tier1-batch")
+        futures: set[Future[bool]] = set()
+        cancelled = False
+        try:
+            for task_url, task_title in pending:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
+                futures.add(executor.submit(_task, task_url, task_title))
+
+            remaining = futures
+            while remaining:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
+                done, remaining = wait_futures(remaining, timeout=0.05, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    try:
+                        if fut.result():
+                            completed += 1
+                    except Exception:
+                        pass
+        finally:
+            if cancelled:
+                executor.shutdown(wait=False, cancel_futures=True)
+            else:
+                executor.shutdown(wait=True, cancel_futures=False)
+        return completed
 
 
 def to_http_accept_language(ui_lang: str) -> str:
@@ -1130,30 +1375,53 @@ def localize_video_metadata(
     cookies_path: Path | None = None,
     on_log: Callable[[str], None] | None = None,
     timeout: float = 6.0,
+    *,
+    tier1_cache: Tier1PrefetchCache | None = None,
+    skip_tier1: bool = False,
 ) -> LocalizedMetadataResult:
     """Resolve localized title (and optional Tier 1 thumbnail) using Tier 1 then Tier 2."""
-    if url:
+    if not skip_tier1 and url:
         active_cookies = cookies_path if (cookies_path is not None and cookies_path.is_file()) else None
-        t1_title, t1_thumb, t1_source, used_cookies = _fetch_localized_meta_tier1_with_source(
-            url,
-            target_lang,
-            cookies_path=active_cookies,
-            original_title=original_title,
-            timeout=timeout,
-            on_log=on_log,
-        )
-        if t1_title and not _titles_equivalent(t1_title, original_title):
-            if on_log is not None:
-                src_label = f", {t1_source}" if t1_source else ""
-                cookies_tag = "cookies=yes" if used_cookies else "cookies=no"
-                on_log(
-                    f'[localize] Tier 1 ({target_lang}{src_label}): "{t1_title}" ({cookies_tag})'
-                )
-            return LocalizedMetadataResult(
-                title=t1_title,
-                thumbnail_url=t1_thumb or original_thumbnail_url,
-                tier_used="tier1",
+        if tier1_cache is not None:
+            t1_entry = tier1_cache.get_or_fetch(
+                url,
+                target_lang,
+                original_title,
+                cookies_path=active_cookies,
+                timeout=timeout,
+                on_log=on_log,
             )
+            if (
+                t1_entry.status == Tier1CacheStatus.HIT
+                and t1_entry.title
+                and not _titles_equivalent(t1_entry.title, original_title)
+            ):
+                return LocalizedMetadataResult(
+                    title=t1_entry.title,
+                    thumbnail_url=t1_entry.thumbnail_url or original_thumbnail_url,
+                    tier_used="tier1",
+                )
+        else:
+            t1_title, t1_thumb, t1_source, used_cookies = _fetch_localized_meta_tier1_with_source(
+                url,
+                target_lang,
+                cookies_path=active_cookies,
+                original_title=original_title,
+                timeout=timeout,
+                on_log=on_log,
+            )
+            if t1_title and not _titles_equivalent(t1_title, original_title):
+                if on_log is not None:
+                    src_label = f", {t1_source}" if t1_source else ""
+                    cookies_tag = "cookies=yes" if used_cookies else "cookies=no"
+                    on_log(
+                        f'[localize] Tier 1 ({target_lang}{src_label}): "{t1_title}" ({cookies_tag})'
+                    )
+                return LocalizedMetadataResult(
+                    title=t1_title,
+                    thumbnail_url=t1_thumb or original_thumbnail_url,
+                    tier_used="tier1",
+                )
 
     t2_title = translate_title_tier2(
         original_title, target_lang, on_log=on_log, timeout=timeout

@@ -328,5 +328,6 @@
   "dialog.playlist_select.btn_prev_page": "‹ Попередня",
   "dialog.playlist_select.btn_next_page": "Наступна ›",
   "dialog.playlist_select.page_prefix": "Сторінка",
-  "dialog.playlist_select.page_suffix": "/ {pages} ({start}–{end} із {total})"
+  "dialog.playlist_select.page_suffix": "/ {pages} ({start}–{end} із {total})",
+  "dialog.playlist_mode.btn_searching": "Шукаємо..."
 }

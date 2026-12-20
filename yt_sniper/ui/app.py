@@ -41,7 +41,8 @@ from ..models import (
 )
 from ..queue_manager import DownloadQueueManager
 from ..title_localizer import (
-    fetch_localized_meta_tier1,
+    Tier1CacheStatus,
+    Tier1PrefetchCache,
     get_tier2_cooldown_state,
     is_title_in_locale,
     localize_video_metadata,
@@ -141,6 +142,7 @@ class YTSniperApp(ctk.CTk):
             self.after(250, lambda p=icon_str: self._apply_icon(p))
 
         self.engine = YTDLPEngine(self.config_)
+        self.tier1_cache = Tier1PrefetchCache()
         self._fetch_gen = 0
         self._playlist_wizard_active: bool = False
         self._playlist_wizard_entries: list[PlaylistEntry] = []
@@ -185,6 +187,7 @@ class YTSniperApp(ctk.CTk):
             on_add_playlist_batch=self.add_playlist_batch_jobs,
             on_skip_playlist_item=self.skip_playlist_wizard_current,
             on_exit_playlist=self.exit_playlist_wizard,
+            tier1_cache=self.tier1_cache,
         )
         self.media_card.grid(row=2, column=0, sticky="ew", padx=14, pady=6)
         self.bind("<Escape>", self._on_escape_key, add="+")
@@ -997,6 +1000,7 @@ class YTSniperApp(ctk.CTk):
                     target_lang=target_lang,
                     is_cancelled=lambda: self._closing or gen != self._fetch_gen,
                     playlist_limit=DEFAULT_PLAYLIST_LIMIT,
+                    tier1_cache=self.tier1_cache,
                 )
                 if ch_info is not None:
                     meta.is_playlist = True
@@ -1014,7 +1018,7 @@ class YTSniperApp(ctk.CTk):
                                 tier1_probe_result = (meta.title, meta.thumbnail_url)
                         elif get_tier2_cooldown_state()[0]:
                             tier1_probe_result = self.engine.check_tier1_localization(
-                                meta, target_lang=target_lang
+                                meta, target_lang=target_lang, tier1_cache=self.tier1_cache
                             )
                             tier1_checked = True
                 if _is_stale():
@@ -1072,6 +1076,7 @@ class YTSniperApp(ctk.CTk):
                     meta,
                     tier1_probe_result=tier1_probe_result,
                     tier1_checked=tier1_checked,
+                    prefetch_tier1=True,
                 )
                 self._finish_fetch(token, gen)
                 self.log(t("log.loaded", title=meta.title))
@@ -1083,17 +1088,42 @@ class YTSniperApp(ctk.CTk):
         threading.Thread(target=work, daemon=True).start()
 
     # ---------------------------------------------------------------- playlists
+    def _active_cookies_path(self) -> Path | None:
+        env = self.config_.check_environment()
+        if env.cookies_ok and env.cookies_path and env.cookies_path.is_file():
+            return env.cookies_path
+        return None
+
     def _prompt_playlist_mode(self, meta: VideoMetadata) -> str:
-        return PlaylistModeDialog(self, meta).show()
+        target_lang = get_language()
+        first_50 = list(meta.entries[:50])
+        needs_prefetch = any(
+            bool(e.url)
+            and not is_title_in_locale(e.title, target_lang)
+            and self.tier1_cache.get(e.url, target_lang) is None
+            for e in first_50
+        )
+        prefetch_runner: Callable[[threading.Event], None] | None = None
+        if needs_prefetch:
+            cookies_path = self._active_cookies_path()
+            items = [(e.url, e.title) for e in first_50]
+
+            def _run_prefetch(cancel_ev: threading.Event) -> None:
+                self.tier1_cache.prefetch_batch(
+                    items,
+                    target_lang,
+                    max_items=50,
+                    max_workers=6,
+                    cancel_event=cancel_ev,
+                    cookies_path=cookies_path,
+                )
+
+            prefetch_runner = _run_prefetch
+        return PlaylistModeDialog(self, meta, prefetch_runner=prefetch_runner).show()
 
     def _prompt_playlist_selection(self, meta: VideoMetadata, mode: str) -> list[PlaylistEntry] | None:
         is_ch_root = meta.playlist_kind == "channel_root"
-        env = self.config_.check_environment()
-        cookies_path = (
-            env.cookies_path
-            if (env.cookies_ok and env.cookies_path and env.cookies_path.is_file())
-            else None
-        )
+        cookies_path = self._active_cookies_path()
 
         def _localize_entry(entry: PlaylistEntry, target_lang: str):
             return localize_video_metadata(
@@ -1103,15 +1133,41 @@ class YTSniperApp(ctk.CTk):
                 target_lang,
                 cookies_path=cookies_path,
                 on_log=None,
+                tier1_cache=self.tier1_cache,
+            )
+
+        def _translate_tier2_entry(entry: PlaylistEntry, target_lang: str):
+            return localize_video_metadata(
+                entry.url,
+                entry.title,
+                entry.thumbnail_url,
+                target_lang,
+                cookies_path=cookies_path,
+                on_log=None,
+                tier1_cache=self.tier1_cache,
+                skip_tier1=True,
             )
 
         def _check_tier1_entry(entry: PlaylistEntry, target_lang: str):
-            return fetch_localized_meta_tier1(
+            cached = self.tier1_cache.get_or_fetch(
                 entry.url,
                 target_lang,
+                entry.title,
                 cookies_path=cookies_path,
-                original_title=entry.title,
                 on_log=None,
+            )
+            if cached.status == Tier1CacheStatus.HIT:
+                return cached.title, cached.thumbnail_url
+            return None, None
+
+        def _prefetch_tab_tier1(entries: list[PlaylistEntry], target_lang: str, cancel_ev: threading.Event) -> None:
+            self.tier1_cache.prefetch_batch(
+                [(e.url, e.title) for e in entries[:50]],
+                target_lang,
+                max_items=50,
+                max_workers=6,
+                cancel_event=cancel_ev,
+                cookies_path=cookies_path,
             )
 
         dlg = PlaylistSelectDialog(
@@ -1136,6 +1192,9 @@ class YTSniperApp(ctk.CTk):
             initial_localize_titles=bool(self.media_card.localize_title_switch.get()),
             on_localize_entry=_localize_entry,
             on_check_tier1_entry=_check_tier1_entry,
+            tier1_cache=self.tier1_cache,
+            on_translate_tier2_entry=_translate_tier2_entry,
+            on_prefetch_tab_tier1=_prefetch_tab_tier1,
         )
         if dlg.show() != "ok":
             return None
@@ -1430,6 +1489,7 @@ class YTSniperApp(ctk.CTk):
                     target_lang=target_lang,
                     is_cancelled=lambda: self._closing or prefetch_gen != self._playlist_prefetch_gen,
                     track_active=False,
+                    tier1_cache=self.tier1_cache,
                 )
                 if self._closing or prefetch_gen != self._playlist_prefetch_gen:
                     return
@@ -1442,7 +1502,9 @@ class YTSniperApp(ctk.CTk):
                         if meta.title != orig_title or meta.thumbnail_url != meta.original_thumbnail_url:
                             t1_res = (meta.title, meta.thumbnail_url)
                     elif get_tier2_cooldown_state()[0]:
-                        t1_res = self.engine.check_tier1_localization(meta, target_lang=target_lang)
+                        t1_res = self.engine.check_tier1_localization(
+                            meta, target_lang=target_lang, tier1_cache=self.tier1_cache
+                        )
                         t1_checked = True
                 if self._closing or prefetch_gen != self._playlist_prefetch_gen:
                     return
@@ -1474,6 +1536,7 @@ class YTSniperApp(ctk.CTk):
                 meta,
                 tier1_probe_result=t1_res,
                 tier1_checked=t1_checked,
+                prefetch_tier1=True,
             )
             self.log(t("log.loaded", title=meta.title))
             self._schedule_next_playlist_prefetch()

@@ -23,6 +23,9 @@ from ..i18n import get_language, t
 from ..models import EnvironmentStatus, PlaylistEntry, ToolUpdateInfo, TranslatedError, VideoMetadata
 from ..title_localizer import (
     LocalizedMetadataResult,
+    Tier1CacheStatus,
+    Tier1PrefetchCache,
+    _titles_equivalent,
     format_tier2_cooldown_hint,
     get_tier2_cooldown_details,
     is_title_in_locale,
@@ -1775,12 +1778,27 @@ def _extract_channel_display_name(meta: VideoMetadata) -> str:
 class PlaylistModeDialog(_RevealDarkModal):
     """Step 1 modal asking whether to configure a playlist in batch or individual mode."""
 
-    def __init__(self, master, playlist_meta: VideoMetadata) -> None:
+    def __init__(
+        self,
+        master,
+        playlist_meta: VideoMetadata,
+        *,
+        prefetch_runner: Callable[[threading.Event], None] | None = None,
+        prefetch_timeout_s: float = 20.0,
+    ) -> None:
         self._is_channel = playlist_meta.playlist_kind in ("channel_root", "channel_tab")
         self._allow_batch = (not self._is_channel) and bool(
             playlist_meta.is_show or playlist_meta.playlist_kind == "show"
         )
         self._batch_tooltip: _HoverTooltip | None = None
+        self._prefetch_timeout_s = max(0.05, float(prefetch_timeout_s))
+        self._prefetch_running = False
+        self._prefetch_gen = 0
+        self._prefetch_cancel = threading.Event()
+        self._prefetch_queue: queue.Queue[int] = queue.Queue()
+        self._prefetch_poll_id: str | None = None
+        self._prefetch_timeout_id: str | None = None
+        self._pending_choice: str | None = None
         super().__init__(
             master,
             title=t("dialog.playlist_mode.channel_title") if self._is_channel else t("dialog.playlist_mode.title"),
@@ -1866,7 +1884,7 @@ class PlaylistModeDialog(_RevealDarkModal):
                 hover_color=THEME["accent_hover"],
                 text_color="#FFFFFF",
                 font=ctk.CTkFont(weight="bold"),
-                command=lambda: self._finish("individual"),
+                command=self._choose_individual,
             )
             self.individual_btn.pack(side="right")
         elif self._allow_batch:
@@ -1889,7 +1907,7 @@ class PlaylistModeDialog(_RevealDarkModal):
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary_hover"],
                 text_color="#FFFFFF",
-                command=lambda: self._finish("individual"),
+                command=self._choose_individual,
             )
             self.individual_btn.pack(side="right", padx=(0, 8))
         else:
@@ -1916,22 +1934,155 @@ class PlaylistModeDialog(_RevealDarkModal):
                 hover_color=THEME["accent_hover"],
                 text_color="#FFFFFF",
                 font=ctk.CTkFont(weight="bold"),
-                command=lambda: self._finish("individual"),
+                command=self._choose_individual,
             )
             self.individual_btn.pack(side="right", padx=(0, 8))
+        self._individual_default_text = str(self.individual_btn.cget("text"))
+        self._batch_default_text = str(self.batch_btn.cget("text")) if self.batch_btn is not None else ""
         install_focus_rings_recursive(self)
         self._step_focus = bind_tab_traversal(
             self,
             lambda: [w for w in (self.cancel_btn, self.individual_btn, self.batch_btn) if w is not None],
             enable_arrows=True,
         )
+        if prefetch_runner is not None:
+            self.start_tier1_prefetch(prefetch_runner)
+
+    def _primary_confirm_btn(self) -> ctk.CTkButton:
+        if self._allow_batch and self.batch_btn is not None:
+            return self.batch_btn
+        return self.individual_btn
+
+    def _cancel_prefetch_timers(self) -> None:
+        for attr in ("_prefetch_poll_id", "_prefetch_timeout_id"):
+            aid = getattr(self, attr, None)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+    def _stop_prefetch(self) -> None:
+        self._prefetch_gen += 1
+        self._prefetch_running = False
+        self._prefetch_cancel.set()
+        self._cancel_prefetch_timers()
+
+    def _complete_prefetch(self) -> None:
+        if not self._prefetch_running:
+            return
+        self._prefetch_running = False
+        self._cancel_prefetch_timers()
+        pending = self._pending_choice
+        self._pending_choice = None
+        if not self._destroyed:
+            try:
+                if self.winfo_exists():
+                    self.individual_btn.configure(
+                        text=self._individual_default_text,
+                        state="normal",
+                    )
+                    if self.batch_btn is not None:
+                        self.batch_btn.configure(
+                            text=self._batch_default_text,
+                            state="normal" if self._allow_batch else "disabled",
+                        )
+            except Exception:
+                pass
+        if pending in ("individual", "batch") and not self._destroyed:
+            self._finish(pending)
+
+    def _poll_prefetch(self) -> None:
+        self._prefetch_poll_id = None
+        if self._destroyed or not self._prefetch_running:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        done = False
+        while True:
+            try:
+                gen = self._prefetch_queue.get_nowait()
+            except queue.Empty:
+                break
+            if gen == self._prefetch_gen:
+                done = True
+        if done:
+            self._complete_prefetch()
+            return
+        self._prefetch_poll_id = self.after(15, self._poll_prefetch)
+
+    def _on_prefetch_timeout(self, gen: int) -> None:
+        self._prefetch_timeout_id = None
+        if self._destroyed or not self._prefetch_running or gen != self._prefetch_gen:
+            return
+        self._prefetch_cancel.set()
+        self._complete_prefetch()
+
+    def start_tier1_prefetch(self, runner: Callable[[threading.Event], None]) -> None:
+        """Start a cancellable background Tier 1 prefetch, showing Searching... on confirm button."""
+        self._stop_prefetch()
+        self._prefetch_cancel = threading.Event()
+        cancel_ev = self._prefetch_cancel
+        gen = self._prefetch_gen
+        self._pending_choice = None
+        self._prefetch_running = True
+        searching_txt = t("dialog.playlist_mode.btn_searching")
+        try:
+            self._primary_confirm_btn().configure(text=searching_txt)
+            self.cancel_btn.configure(state="normal")
+        except Exception:
+            pass
+
+        def _work() -> None:
+            try:
+                runner(cancel_ev)
+            except Exception:
+                pass
+            self._prefetch_queue.put(gen)
+
+        threading.Thread(target=_work, name="playlist-tier1-prefetch", daemon=True).start()
+        timeout_ms = max(50, int(round(self._prefetch_timeout_s * 1000)))
+        self._prefetch_timeout_id = self.after(timeout_ms, lambda g=gen: self._on_prefetch_timeout(g))
+        self._prefetch_poll_id = self.after(15, self._poll_prefetch)
+
+    def _choose_individual(self) -> None:
+        if self._prefetch_running:
+            self._pending_choice = "individual"
+            try:
+                self.individual_btn.configure(state="disabled")
+                if self.batch_btn is not None:
+                    self.batch_btn.configure(state="disabled")
+                self._primary_confirm_btn().configure(text=t("dialog.playlist_mode.btn_searching"))
+            except Exception:
+                pass
+            return
+        self._finish("individual")
 
     def _choose_batch(self) -> None:
         if not self._allow_batch:
             return
+        if self._prefetch_running:
+            self._pending_choice = "batch"
+            try:
+                self.individual_btn.configure(state="disabled")
+                if self.batch_btn is not None:
+                    self.batch_btn.configure(state="disabled")
+                self._primary_confirm_btn().configure(text=t("dialog.playlist_mode.btn_searching"))
+            except Exception:
+                pass
+            return
         self._finish("batch")
 
+    def _finish(self, result: str) -> None:
+        self._stop_prefetch()
+        super()._finish(result)
+
     def destroy(self) -> None:
+        self._stop_prefetch()
         if self._batch_tooltip is not None:
             self._batch_tooltip.hide()
         super().destroy()
@@ -2009,6 +2160,9 @@ class PlaylistSelectDialog(_RevealDarkModal):
         initial_localize_titles: bool = False,
         on_localize_entry: Callable[[PlaylistEntry, str], LocalizedMetadataResult] | None = None,
         on_check_tier1_entry: Callable[[PlaylistEntry, str], tuple[str | None, str | None]] | None = None,
+        tier1_cache: Tier1PrefetchCache | None = None,
+        on_translate_tier2_entry: Callable[[PlaylistEntry, str], LocalizedMetadataResult] | None = None,
+        on_prefetch_tab_tier1: Callable[[list[PlaylistEntry], str, threading.Event], None] | None = None,
     ) -> None:
         self._channel_base_url = (channel_base_url or "").strip() or None
         self._is_channel_root = bool(self._channel_base_url) or playlist_meta.playlist_kind == "channel_root"
@@ -2024,6 +2178,10 @@ class PlaylistSelectDialog(_RevealDarkModal):
         self._on_cancel_load = on_cancel_load
         self._on_localize_entry = on_localize_entry
         self._on_check_tier1_entry = on_check_tier1_entry
+        self._tier1_cache = tier1_cache
+        self._on_translate_tier2_entry = on_translate_tier2_entry
+        self._on_prefetch_tab_tier1 = on_prefetch_tab_tier1
+        self._tab_prefetch_cancel = threading.Event()
         self._active_tab = initial_tab if initial_tab in CHANNEL_TABS else "videos"
         self._load_gen = 0
         self._localize_gen = 0
@@ -2479,7 +2637,11 @@ class PlaylistSelectDialog(_RevealDarkModal):
             self.localize_var.get()
             and not self._localize_blocked_by_cooldown
             and not self._tab_localize_disabled_show_all.get(self._active_tab)
-            and self._on_localize_entry is not None
+            and (
+                self._on_localize_entry is not None
+                or self._on_check_tier1_entry is not None
+                or self._tier1_cache is not None
+            )
         ):
             self._on_localize_toggled()
 
@@ -2657,9 +2819,15 @@ class PlaylistSelectDialog(_RevealDarkModal):
                     self.localize_var.get()
                     and not self._localize_blocked_by_cooldown
                     and not self._tab_localize_disabled_show_all.get(tab_name)
-                    and self._on_localize_entry is not None
+                    and (
+                        self._on_localize_entry is not None
+                        or self._on_check_tier1_entry is not None
+                        or self._tier1_cache is not None
+                    )
                 ):
                     self._start_list_localization(tier1_only=False)
+                elif self._on_prefetch_tab_tier1 is not None and meta.entries:
+                    self._start_tab_tier1_prefetch(list(meta.entries[:50]))
             elif kind == "localize_item":
                 _kind, lgen, tab_name, key, new_title, tier_used = item
                 if lgen != self._localize_gen:
@@ -2806,6 +2974,23 @@ class PlaylistSelectDialog(_RevealDarkModal):
             orig = self._original_titles.get(key, "")
             self._apply_row_title(key, orig)
 
+    def _cancel_tab_prefetch(self) -> None:
+        self._tab_prefetch_cancel.set()
+
+    def _start_tab_tier1_prefetch(self, entries: list[PlaylistEntry]) -> None:
+        if self._on_prefetch_tab_tier1 is None or not entries:
+            return
+        self._cancel_tab_prefetch()
+        self._tab_prefetch_cancel = threading.Event()
+        cancel_ev = self._tab_prefetch_cancel
+        lang = get_language()
+        runner = self._on_prefetch_tab_tier1
+        threading.Thread(
+            target=lambda: runner(entries[:50], lang, cancel_ev),
+            name="tab-tier1-prefetch",
+            daemon=True,
+        ).start()
+
     def _refresh_localize_availability(self) -> None:
         tab_name = self._active_tab
         if self._tab_localize_disabled_show_all.get(tab_name, False):
@@ -2818,13 +3003,33 @@ class PlaylistSelectDialog(_RevealDarkModal):
             self._localize_blocked_by_cooldown = False
             self._set_localize_switch_ui(enabled=True, hint="")
             return
+        lang = get_language()
+        if self._tier1_cache is not None:
+            non_locale_entries = [
+                e for e, _v in self._entry_vars[:50]
+                if not is_title_in_locale(self._original_titles.get(self._entry_key(e), e.title), lang)
+            ]
+            if not non_locale_entries:
+                self._localize_blocked_by_cooldown = False
+                self._set_localize_switch_ui(enabled=True, hint="")
+                return
+            statuses = [self._tier1_cache.get_status(e.url, lang) for e in non_locale_entries]
+            if any(st == Tier1CacheStatus.HIT for st in statuses):
+                self._localize_blocked_by_cooldown = False
+                self._set_localize_switch_ui(enabled=True, hint="")
+                return
+            if all(st == Tier1CacheStatus.MISS for st in statuses):
+                self._localize_blocked_by_cooldown = True
+                self.localize_var.set(False)
+                self.localize_titles_enabled = False
+                self._set_localize_switch_ui(enabled=False, hint=format_tier2_cooldown_hint())
+                return
         if self._on_check_tier1_entry is None:
             self._localize_blocked_by_cooldown = True
             self.localize_var.set(False)
             self.localize_titles_enabled = False
             self._set_localize_switch_ui(enabled=False, hint=format_tier2_cooldown_hint())
             return
-        lang = get_language()
         candidate = next(
             (e for e, _v in self._entry_vars if not is_title_in_locale(self._original_titles.get(self._entry_key(e), e.title), lang)),
             None,
@@ -2853,9 +3058,18 @@ class PlaylistSelectDialog(_RevealDarkModal):
     def _start_list_localization(self, *, tier1_only: bool = False) -> None:
         if self._tab_localize_disabled_show_all.get(self._active_tab, False):
             return
-        if tier1_only and self._on_check_tier1_entry is None:
+        if (
+            tier1_only
+            and self._on_check_tier1_entry is None
+            and self._tier1_cache is None
+        ):
             return
-        if (not tier1_only) and self._on_localize_entry is None:
+        if (
+            (not tier1_only)
+            and self._on_localize_entry is None
+            and self._on_translate_tier2_entry is None
+            and self._tier1_cache is None
+        ):
             return
         lang = get_language()
         tab_name = self._active_tab
@@ -2864,37 +3078,97 @@ class PlaylistSelectDialog(_RevealDarkModal):
         entries_snapshot = [e for e, _v in self._entry_vars[start:end]]
         if not entries_snapshot:
             return
+
+        # Instant batch pass on the Tk main thread: apply all cached results and Tier 1 HITs immediately.
+        any_localized_sync = False
+        used_tier2_sync = bool(self._tab_used_tier2.get(tab_name, False))
+        remaining: list[tuple[PlaylistEntry, bool]] = []
+        for entry in entries_snapshot:
+            key = self._entry_key(entry)
+            orig = self._original_titles.get(key, entry.title)
+            if key in self._localized_titles:
+                cached_title, cached_tier = self._localized_titles[key]
+                if cached_title and not _titles_equivalent(cached_title, orig):
+                    any_localized_sync = True
+                    if cached_tier not in ("tier1", "original"):
+                        used_tier2_sync = True
+                    if self.localize_var.get():
+                        self._apply_row_title(key, cached_title)
+                continue
+            if is_title_in_locale(orig, lang):
+                continue
+            t1_cached = self._tier1_cache.get(entry.url, lang) if self._tier1_cache is not None else None
+            if t1_cached is not None:
+                if (
+                    t1_cached.status == Tier1CacheStatus.HIT
+                    and t1_cached.title
+                    and not _titles_equivalent(t1_cached.title, orig)
+                ):
+                    self._localized_titles[key] = (t1_cached.title, "tier1")
+                    any_localized_sync = True
+                    if self.localize_var.get():
+                        self._apply_row_title(key, t1_cached.title)
+                    continue
+                if t1_cached.status == Tier1CacheStatus.MISS:
+                    if not tier1_only and (
+                        self._on_translate_tier2_entry is not None
+                        or self._on_localize_entry is not None
+                    ):
+                        remaining.append((entry, True))
+                    continue
+            if tier1_only:
+                if self._on_check_tier1_entry is not None:
+                    remaining.append((entry, False))
+            elif self._on_localize_entry is not None:
+                remaining.append((entry, False))
+
+        if used_tier2_sync:
+            self._tab_used_tier2[tab_name] = True
+
         self._localize_gen += 1
         lgen = self._localize_gen
+        if not remaining:
+            self._localize_active = False
+            return
+
         self._localize_active = True
         self._ensure_poll_timer()
 
         def work() -> None:
-            any_localized = False
-            used_tier2 = bool(self._tab_used_tier2.get(tab_name, False))
+            any_localized = any_localized_sync
+            used_tier2 = used_tier2_sync
             rate_limit_hhmm: str | None = None
-            for entry in entries_snapshot:
+            for entry, skip_tier1 in remaining:
                 if self._destroyed or lgen != self._localize_gen:
                     return
                 key = self._entry_key(entry)
                 orig = self._original_titles.get(key, entry.title)
-                if key in self._localized_titles:
-                    cached_title, cached_tier = self._localized_titles[key]
-                    if cached_title and cached_title != orig:
-                        any_localized = True
-                        if cached_tier not in ("tier1", "original"):
-                            used_tier2 = True
-                        self._result_queue.put(("localize_item", lgen, tab_name, key, cached_title, cached_tier))
-                    continue
-                if is_title_in_locale(orig, lang):
-                    continue
                 try:
-                    if tier1_only:
+                    if skip_tier1:
+                        if self._on_translate_tier2_entry is not None:
+                            res = self._on_translate_tier2_entry(entry, lang)
+                        else:
+                            res = self._on_localize_entry(entry, lang) if self._on_localize_entry is not None else None
+                        if res is not None:
+                            tier_used = str(res.tier_used or "original")
+                            if tier_used not in ("tier1", "original"):
+                                used_tier2 = True
+                            if res.title and res.title.strip().casefold() != orig.strip().casefold():
+                                any_localized = True
+                                self._result_queue.put(("localize_item", lgen, tab_name, key, res.title, tier_used))
+                            if res.rate_limited_until:
+                                rate_limit_hhmm = res.rate_limited_until
+                                break
+                    elif tier1_only:
+                        if self._on_check_tier1_entry is None:
+                            continue
                         t1_title, _t1_thumb = self._on_check_tier1_entry(entry, lang)
                         if t1_title and t1_title.strip().casefold() != orig.strip().casefold():
                             any_localized = True
                             self._result_queue.put(("localize_item", lgen, tab_name, key, t1_title, "tier1"))
                     else:
+                        if self._on_localize_entry is None:
+                            continue
                         res = self._on_localize_entry(entry, lang)
                         if res is not None:
                             tier_used = str(res.tier_used or "original")
@@ -2925,7 +3199,11 @@ class PlaylistSelectDialog(_RevealDarkModal):
             self._localize_active = False
             self._revert_visible_titles()
             return
-        if self._on_localize_entry is not None:
+        if (
+            self._on_localize_entry is not None
+            or self._on_translate_tier2_entry is not None
+            or self._tier1_cache is not None
+        ):
             self._start_list_localization(tier1_only=False)
         elif self._on_check_tier1_entry is not None:
             self._start_list_localization(tier1_only=True)
@@ -3212,8 +3490,19 @@ class PlaylistSelectDialog(_RevealDarkModal):
                 global_idx = global_i + 1
                 key = self._entry_key(entry)
                 display_title = self._original_titles.get(key, entry.title)
-                if self.localize_var.get() and key in self._localized_titles:
-                    display_title = self._localized_titles[key][0]
+                if self.localize_var.get():
+                    if key in self._localized_titles:
+                        display_title = self._localized_titles[key][0]
+                    elif self._tier1_cache is not None:
+                        t1_cached = self._tier1_cache.get(entry.url, get_language())
+                        if (
+                            t1_cached is not None
+                            and t1_cached.status == Tier1CacheStatus.HIT
+                            and t1_cached.title
+                            and not _titles_equivalent(t1_cached.title, display_title)
+                        ):
+                            self._localized_titles[key] = (t1_cached.title, "tier1")
+                            display_title = t1_cached.title
                 checked = choice_var.get()
                 iid = f"row_{global_i}"
                 self.tree.insert(
@@ -3358,6 +3647,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
             return
         if tab_name == self._active_tab:
             return
+        self._cancel_tab_prefetch()
         self._sync_selection_memory()
         prev_state = self._tab_state.get(self._active_tab)
         if prev_state is not None:
@@ -3448,6 +3738,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
         self._load_gen += 1
         self._localize_gen += 1
         self._localize_active = False
+        self._cancel_tab_prefetch()
         self._cancel_poll_timer()
         if self._loading_active and self._on_cancel_load is not None:
             self._loading_active = False
@@ -3461,6 +3752,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
         self._load_gen += 1
         self._localize_gen += 1
         self._localize_active = False
+        self._cancel_tab_prefetch()
         self._cancel_poll_timer()
         if self._loading_active and self._on_cancel_load is not None:
             self._loading_active = False

@@ -328,5 +328,6 @@
   "dialog.playlist_select.btn_prev_page": "‹ पिछला",
   "dialog.playlist_select.btn_next_page": "अगला ›",
   "dialog.playlist_select.page_prefix": "पृष्ठ",
-  "dialog.playlist_select.page_suffix": "/ {pages} ({total} में से {start}–{end})"
+  "dialog.playlist_select.page_suffix": "/ {pages} ({total} में से {start}–{end})",
+  "dialog.playlist_mode.btn_searching": "खोज रहे हैं..."
 }

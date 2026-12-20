@@ -328,5 +328,6 @@
   "dialog.playlist_select.btn_prev_page": "‹ Önceki",
   "dialog.playlist_select.btn_next_page": "Sonraki ›",
   "dialog.playlist_select.page_prefix": "Sayfa",
-  "dialog.playlist_select.page_suffix": "/ {pages} ({total} içinden {start}–{end})"
+  "dialog.playlist_select.page_suffix": "/ {pages} ({total} içinden {start}–{end})",
+  "dialog.playlist_mode.btn_searching": "Aranıyor..."
 }

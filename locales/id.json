@@ -328,5 +328,6 @@
   "dialog.playlist_select.btn_prev_page": "‹ Sebelumnya",
   "dialog.playlist_select.btn_next_page": "Berikutnya ›",
   "dialog.playlist_select.page_prefix": "Halaman",
-  "dialog.playlist_select.page_suffix": "/ {pages} ({start}–{end} dari {total})"
+  "dialog.playlist_select.page_suffix": "/ {pages} ({start}–{end} dari {total})",
+  "dialog.playlist_mode.btn_searching": "Mencari..."
 }

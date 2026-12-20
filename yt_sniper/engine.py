@@ -31,6 +31,8 @@ from .models import (
 )
 from .title_localizer import (
     LocalizedMetadataResult,
+    Tier1CacheStatus,
+    Tier1PrefetchCache,
     fetch_localized_meta_tier1,
     is_title_in_locale,
     localize_video_metadata,
@@ -1404,6 +1406,8 @@ class YTDLPEngine:
         self,
         meta: VideoMetadata,
         target_lang: str | None = None,
+        *,
+        tier1_cache: Tier1PrefetchCache | None = None,
     ) -> tuple[str | None, str | None]:
         """Run a quiet Tier 1 official-translation check (cookies.txt optional)."""
         env = self.config.check_environment()
@@ -1413,9 +1417,21 @@ class YTDLPEngine:
             else None
         )
         orig_title = meta.original_title or meta.title
+        lang = target_lang or get_language()
+        if tier1_cache is not None:
+            entry = tier1_cache.get_or_fetch(
+                meta.url,
+                lang,
+                orig_title,
+                cookies_path=cookies_path,
+                on_log=None,
+            )
+            if entry.status == Tier1CacheStatus.HIT:
+                return entry.title, entry.thumbnail_url
+            return None, None
         return fetch_localized_meta_tier1(
             meta.url,
-            target_lang or get_language(),
+            lang,
             cookies_path=cookies_path,
             original_title=orig_title,
             on_log=None,
@@ -1426,6 +1442,9 @@ class YTDLPEngine:
         meta: VideoMetadata,
         target_lang: str | None = None,
         on_log: Callable[[str], None] | None = None,
+        *,
+        tier1_cache: Tier1PrefetchCache | None = None,
+        skip_tier1: bool = False,
     ) -> LocalizedMetadataResult:
         env = self.config.check_environment()
         cookies_path = env.cookies_path if env.cookies_ok else None
@@ -1438,6 +1457,8 @@ class YTDLPEngine:
             target_lang or get_language(),
             cookies_path=cookies_path,
             on_log=on_log,
+            tier1_cache=tier1_cache,
+            skip_tier1=skip_tier1,
         )
 
     def fetch_metadata(
@@ -1451,6 +1472,7 @@ class YTDLPEngine:
         is_cancelled: Callable[[], bool] | None = None,
         track_active: bool = True,
         playlist_limit: int | None = DEFAULT_PLAYLIST_LIMIT,
+        tier1_cache: Tier1PrefetchCache | None = None,
     ) -> VideoMetadata:
         if track_active:
             with self._fetch_lock:
@@ -1496,7 +1518,12 @@ class YTDLPEngine:
         if localize_title and not meta.is_playlist:
             lang = target_lang or get_language()
             if not is_title_in_locale(meta.original_title or meta.title, lang):
-                localized = self.localize_metadata(meta, target_lang=lang, on_log=on_log)
+                localized = self.localize_metadata(
+                    meta,
+                    target_lang=lang,
+                    on_log=on_log,
+                    tier1_cache=tier1_cache,
+                )
                 _check_cancelled()
                 meta.title = localized.title
                 meta.thumbnail_url = localized.thumbnail_url

@@ -17,12 +17,27 @@ from ..i18n import get_language, t
 from ..models import AudioTrackOption, DownloadJob, PlaylistEntry, SubtitleTrackOption, VideoMetadata
 from ..title_localizer import (
     LocalizedMetadataResult,
+    Tier1CacheStatus,
+    Tier1PrefetchCache,
     _titles_equivalent,
     format_tier2_cooldown_hint,
     get_tier2_cooldown_state,
     is_title_in_locale,
 )
 from .top_bar import _HoverTooltip
+
+
+class _LinkedLocalizedCache(dict):
+    """dict subclass that also clears the linked Tier1PrefetchCache on .clear()."""
+
+    def __init__(self, on_clear: Callable[[], None] | None = None) -> None:
+        super().__init__()
+        self._on_clear = on_clear
+
+    def clear(self) -> None:
+        super().clear()
+        if self._on_clear is not None:
+            self._on_clear()
 
 THUMB_SIZE = (256, 144)
 
@@ -666,6 +681,7 @@ class MediaCard(ctk.CTkFrame):
         on_add_playlist_batch: Callable[[list[PlaylistEntry], dict], None] | None = None,
         on_skip_playlist_item: Callable[[], None] | None = None,
         on_exit_playlist: Callable[[], None] | None = None,
+        tier1_cache: Tier1PrefetchCache | None = None,
     ) -> None:
         super().__init__(master, fg_color=THEME["surface"], corner_radius=12,
                          border_width=1, border_color=THEME["border"])
@@ -689,7 +705,12 @@ class MediaCard(ctk.CTkFrame):
         self._cookies_ok = False
         self._queue_mode = False
         self._title_localizer: Callable[[VideoMetadata, str], LocalizedMetadataResult] | None = None
-        self._localized_cache: dict[tuple[str, str], tuple[str, str | None]] = {}
+        self._tier1_cache: Tier1PrefetchCache = (
+            tier1_cache if tier1_cache is not None else Tier1PrefetchCache()
+        )
+        self._localized_cache: dict[tuple[str, str], tuple[str, str | None]] = _LinkedLocalizedCache(
+            on_clear=self._tier1_cache.clear
+        )
         self._thumb_cache: dict[str, ctk.CTkImage] = {}
         self._current_thumb_url: str | None = None
         self._localize_gen = 0
@@ -931,6 +952,39 @@ class MediaCard(ctk.CTkFrame):
             return (lambda meta, lang: engine.check_tier1_localization(meta, target_lang=lang)), True
         return None, False
 
+    def start_tier1_prefetch(
+        self,
+        meta: VideoMetadata | None = None,
+        lang: str | None = None,
+    ) -> bool:
+        """Start a quiet background Tier 1 prefetch for a single video if not cached or in flight."""
+        target_meta = meta if meta is not None else self.meta
+        if target_meta is None or target_meta.is_playlist or not target_meta.url:
+            return False
+        target_lang = lang or get_language()
+        if _is_video_already_in_locale(target_meta, target_lang):
+            return False
+        if (
+            self._tier1_cache.get(target_meta.url, target_lang) is not None
+            or self._tier1_cache.is_inflight(target_meta.url, target_lang)
+        ):
+            return False
+        checker, can_probe = self._get_tier1_checker()
+        if checker is None or not can_probe:
+            return False
+        orig_title = target_meta.original_title or target_meta.title
+
+        def _prefetch_work() -> None:
+            self._tier1_cache.get_or_fetch(
+                target_meta.url,
+                target_lang,
+                orig_title,
+                fetcher=lambda _u, _l, _o: checker(target_meta, _l),
+            )
+
+        threading.Thread(target=_prefetch_work, name="tier1-prefetch", daemon=True).start()
+        return True
+
     def _cancel_tier1_probe(self) -> None:
         self._is_probing_tier1 = False
         if self._tier1_probe_after_id is not None:
@@ -1083,10 +1137,40 @@ class MediaCard(ctk.CTkFrame):
             t1_title, t1_thumb = tier1_probe_result if tier1_probe_result is not None else (None, None)
             if t1_title and not _titles_equivalent(t1_title, orig_title):
                 resolved_thumb = t1_thumb or meta.original_thumbnail_url
+                self._tier1_cache.put_hit(meta.url, lang, t1_title, t1_thumb)
                 self._localized_cache[(meta.url, lang)] = (t1_title, resolved_thumb)
                 self._set_localize_switch_state(enabled=True, hint="")
                 if bool(self.localize_title_switch.get()):
                     meta.title = t1_title
+                    meta.thumbnail_url = resolved_thumb
+                    self.title_lbl.configure(text=meta.title)
+                    self._apply_thumb_url(self._token, meta.thumbnail_url)
+            else:
+                self._tier1_cache.put_miss(meta.url, lang)
+                self._localize_gen += 1
+                self._cancel_localize_poll()
+                self._is_localizing = False
+                self._restore_original_title_ui(self._token, meta)
+                self._set_localize_switch_state(
+                    enabled=False,
+                    checked=False,
+                    hint=format_tier2_cooldown_hint(fallback_hhmm=cd_time),
+                )
+            self._update_add_state()
+            return
+
+        cached_t1 = self._tier1_cache.get(meta.url, lang)
+        if cached_t1 is not None:
+            if (
+                cached_t1.status == Tier1CacheStatus.HIT
+                and cached_t1.title
+                and not _titles_equivalent(cached_t1.title, orig_title)
+            ):
+                resolved_thumb = cached_t1.thumbnail_url or meta.original_thumbnail_url
+                self._localized_cache[(meta.url, lang)] = (cached_t1.title, resolved_thumb)
+                self._set_localize_switch_state(enabled=True, hint="")
+                if bool(self.localize_title_switch.get()):
+                    meta.title = cached_t1.title
                     meta.thumbnail_url = resolved_thumb
                     self.title_lbl.configure(text=meta.title)
                     self._apply_thumb_url(self._token, meta.thumbnail_url)
@@ -1123,10 +1207,13 @@ class MediaCard(ctk.CTkFrame):
         self._set_localize_switch_state(enabled=False, hint="")
 
         def probe_work() -> None:
-            try:
-                res = checker(meta, lang)
-            except Exception:
-                res = (None, None)
+            entry = self._tier1_cache.get_or_fetch(
+                meta.url,
+                lang,
+                orig_title,
+                fetcher=lambda _u, _l, _o: checker(meta, _l),
+            )
+            res = (entry.title, entry.thumbnail_url) if entry.status == Tier1CacheStatus.HIT else (None, None)
             self._tier1_probe_queue.put((token, probe_gen, meta, lang, cd_time, res))
 
         threading.Thread(target=probe_work, name="tier1-probe", daemon=True).start()
@@ -1141,7 +1228,12 @@ class MediaCard(ctk.CTkFrame):
             log_cb = getattr(master, "log", None)
             def _default_localizer(meta: VideoMetadata, lang: str) -> LocalizedMetadataResult:
                 on_log = self._localize_log_queue.put if callable(log_cb) else None
-                return engine.localize_metadata(meta, target_lang=lang, on_log=on_log)
+                return engine.localize_metadata(
+                    meta,
+                    target_lang=lang,
+                    on_log=on_log,
+                    tier1_cache=self._tier1_cache,
+                )
             return _default_localizer
         return None
 
@@ -1302,6 +1394,24 @@ class MediaCard(ctk.CTkFrame):
             self._is_localizing = False
             loc_title, loc_thumb = cached
             meta.title = loc_title
+            meta.thumbnail_url = loc_thumb
+            self.title_lbl.configure(text=meta.title)
+            self._apply_thumb_url(token, meta.thumbnail_url)
+            self._update_add_state()
+            return
+
+        orig_title = meta.original_title or meta.title
+        t1_cached = self._tier1_cache.get(meta.url, lang)
+        if (
+            t1_cached is not None
+            and t1_cached.status == Tier1CacheStatus.HIT
+            and t1_cached.title
+            and not _titles_equivalent(t1_cached.title, orig_title)
+        ):
+            self._is_localizing = False
+            loc_thumb = t1_cached.thumbnail_url or meta.original_thumbnail_url
+            self._localized_cache[cache_key] = (t1_cached.title, loc_thumb)
+            meta.title = t1_cached.title
             meta.thumbnail_url = loc_thumb
             self.title_lbl.configure(text=meta.title)
             self._apply_thumb_url(token, meta.thumbnail_url)
@@ -1658,6 +1768,7 @@ class MediaCard(ctk.CTkFrame):
         *,
         tier1_probe_result: tuple[str | None, str | None] | None = None,
         tier1_checked: bool = False,
+        prefetch_tier1: bool = False,
     ) -> None:
         if token != self._token:
             return
@@ -1720,11 +1831,26 @@ class MediaCard(ctk.CTkFrame):
                 should_trigger_after_refresh = True
         self._current_thumb_url = None
         self._apply_thumb_url(token, meta.thumbnail_url)
+        if tier1_checked and not meta.is_playlist:
+            lang = get_language()
+            orig_title = meta.original_title or meta.title
+            t1_title, t1_thumb = tier1_probe_result if tier1_probe_result is not None else (None, None)
+            if t1_title and not _titles_equivalent(t1_title, orig_title):
+                self._tier1_cache.put_hit(meta.url, lang, t1_title, t1_thumb)
+            else:
+                self._tier1_cache.put_miss(meta.url, lang)
         self._refresh_localize_availability(
             trigger_localize_if_on=should_trigger_after_refresh,
             tier1_probe_result=tier1_probe_result,
             tier1_checked=tier1_checked,
         )
+        if (
+            prefetch_tier1
+            and not meta.is_playlist
+            and not bool(self.localize_title_switch.get())
+            and not self._is_probing_tier1
+        ):
+            self.start_tier1_prefetch(meta)
 
     def _on_audio_selection_changed(self) -> None:
         if not self.meta or not self.meta.subtitles:

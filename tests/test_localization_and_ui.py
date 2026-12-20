@@ -4713,7 +4713,7 @@ class LocalizationAndUITests(unittest.TestCase):
         # 0) Verify media.localize_try_tomorrow exists with {time} in all 9 locales
         locales_dir = get_locales_dir()
         expected_hints = {
-            "uk": "Спробуйте завтра о {time}",
+            "uk": "Спробуйте знову завтра о {time}",
             "en": "Try again tomorrow at {time}",
             "de": "Morgen um {time} erneut versuchen",
             "es": "Inténtalo de nuevo mañana a las {time}",
@@ -4835,7 +4835,7 @@ class LocalizationAndUITests(unittest.TestCase):
                 app._on_language_changed("uk")
                 app.update()
                 self.assertEqual(mc.localize_title_switch.cget("state"), "disabled")
-                self.assertEqual(mc.localize_hint_lbl.cget("text"), f"Спробуйте завтра о {cd_hhmm}")
+                self.assertEqual(mc.localize_hint_lbl.cget("text"), f"Спробуйте знову завтра о {cd_hhmm}")
 
                 # Same-language title (Ukrainian while UI is uk) -> disabled, OFF, EMPTY hint text
                 uk_meta = VideoMetadata(
@@ -4927,7 +4927,7 @@ class LocalizationAndUITests(unittest.TestCase):
                                 _t.sleep(0.01)
                 self.assertEqual(mc.localize_title_switch.get(), 0)
                 self.assertEqual(mc.localize_title_switch.cget("state"), "disabled")
-                self.assertEqual(mc.localize_hint_lbl.cget("text"), f"Спробуйте завтра о {cd_hhmm}")
+                self.assertEqual(mc.localize_hint_lbl.cget("text"), f"Спробуйте знову завтра о {cd_hhmm}")
 
                 # Switching UI language to en on this English video -> Priority 1 (same language) wins: empty hint!
                 app._on_language_changed("en")
@@ -4982,7 +4982,7 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertEqual(mc.title_lbl.cget("text"), "How Black Holes Actually Work")
                 self.assertEqual(mc.localize_title_switch.get(), 0)
                 self.assertEqual(mc.localize_title_switch.cget("state"), "disabled")
-                self.assertEqual(mc.localize_hint_lbl.cget("text"), f"Спробуйте завтра о {cd_live_hhmm}")
+                self.assertEqual(mc.localize_hint_lbl.cget("text"), f"Спробуйте знову завтра о {cd_live_hhmm}")
             finally:
                 set_language(prev_lang)
                 try:
@@ -7669,6 +7669,7 @@ class LocalizationAndUITests(unittest.TestCase):
                 finally:
                     app._start_hidden = True
                     dlg.destroy()
+                    app.update()
 
                 self.assertEqual(len(captured_geom), 1)
                 m_geom = re.match(r"^540x240\+(\-?\d+)\+(\-?\d+)$", captured_geom[0])
@@ -7707,6 +7708,797 @@ class LocalizationAndUITests(unittest.TestCase):
                         app.on_close(force=True)
                 except Exception:
                     pass
+
+    def test_channel_urls_classification_tabs_and_50_item_pagination(self) -> None:
+        import threading
+        import time as _t
+
+        from yt_sniper.clipboard import (
+            build_channel_tab_url,
+            classify_youtube_url,
+            extract_channel_base_and_tab,
+            is_flat_list_url,
+        )
+        from yt_sniper.engine import DEFAULT_PLAYLIST_LIMIT
+        from yt_sniper.ui.dialogs import PlaylistSelectDialog
+
+        # 1) URL classification & helpers
+        cases = [
+            ("https://www.youtube.com/@mkbhd", "channel_root"),
+            ("youtube.com/@mkbhd", "channel_root"),
+            ("https://www.youtube.com/@mkbhd/featured", "channel_root"),
+            ("https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ", "channel_root"),
+            ("https://www.youtube.com/c/Veritasium", "channel_root"),
+            ("https://www.youtube.com/user/Vsauce", "channel_root"),
+            ("https://www.youtube.com/@mkbhd/videos", "channel_tab"),
+            ("https://www.youtube.com/@mkbhd/shorts", "channel_tab"),
+            ("https://www.youtube.com/@mkbhd/streams", "channel_tab"),
+            ("https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ/videos", "channel_tab"),
+            ("https://www.youtube.com/c/Veritasium/shorts", "channel_tab"),
+            ("https://www.youtube.com/user/Vsauce/streams", "channel_tab"),
+            ("https://www.youtube.com/@mkbhd/playlists", "channel_playlists"),
+            ("https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ/playlists", "channel_playlists"),
+            ("https://www.youtube.com/c/Veritasium/playlists", "channel_playlists"),
+            ("https://www.youtube.com/user/Vsauce/playlists", "channel_playlists"),
+            ("https://www.youtube.com/playlist?list=PL1234567890", "playlist"),
+            ("https://www.youtube.com/show/VLPLxyz987654", "show"),
+            ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "single"),
+            ("https://youtu.be/dQw4w9WgXcQ", "single"),
+            ("https://www.youtube.com/shorts/abcdefghijk", "single"),
+            ("https://www.youtube.com/live/dQw4w9WgXcQ", "single"),
+        ]
+        for raw_url, expected in cases:
+            self.assertEqual(classify_youtube_url(raw_url), expected, f"Misclassified {raw_url!r}")
+            self.assertTrue(is_valid_youtube_url(raw_url), f"Should be valid: {raw_url!r}")
+
+        self.assertEqual(
+            extract_channel_base_and_tab("https://www.youtube.com/@mkbhd/videos"),
+            ("https://www.youtube.com/@mkbhd", "videos"),
+        )
+        self.assertEqual(
+            extract_channel_base_and_tab("https://www.youtube.com/@mkbhd"),
+            ("https://www.youtube.com/@mkbhd", None),
+        )
+        self.assertEqual(
+            extract_channel_base_and_tab("https://www.youtube.com/c/Veritasium/playlists"),
+            ("https://www.youtube.com/c/Veritasium", "playlists"),
+        )
+        self.assertEqual(
+            build_channel_tab_url("https://www.youtube.com/@mkbhd", "shorts"),
+            "https://www.youtube.com/@mkbhd/shorts",
+        )
+        self.assertTrue(is_flat_list_url("https://www.youtube.com/@mkbhd/videos"))
+        self.assertTrue(is_flat_list_url("https://www.youtube.com/@mkbhd"))
+        self.assertTrue(is_flat_list_url("https://www.youtube.com/playlist?list=PL123456"))
+        self.assertTrue(is_flat_list_url("https://www.youtube.com/show/VLPL123456"))
+        self.assertFalse(is_flat_list_url("https://www.youtube.com/@mkbhd/playlists"))
+        self.assertFalse(is_flat_list_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            fake_ytdlp = Path(td) / "yt-dlp.exe"
+            fake_ytdlp.write_bytes(b"")
+            cfg.yt_dlp_path = fake_ytdlp
+            cfg.yt_dlp_source = "local"
+            cfg.set_language("en")
+            fake_env = EnvironmentStatus(
+                yt_dlp_ok=True,
+                ffmpeg_ok=True,
+                ffprobe_ok=True,
+                cookies_ok=False,
+                cookies_path=Path(td) / "cookies.txt",
+                base_dir=Path(td),
+                aria2c_ok=False,
+                deno_ok=False,
+            )
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+
+                # 2) /playlists index URL shows localized prompt without triggering fetch/yt-dlp
+                playlists_url = "https://www.youtube.com/@user/playlists"
+                with patch.object(app.url_bar, "on_fetch") as mock_fetch:
+                    app.url_bar._set_text(playlists_url)
+                    app.url_bar.fetch()
+                    mock_fetch.assert_not_called()
+                    self.assertEqual(app.url_bar.validation_lbl.cget("text"), "Please select a specific playlist")
+                    self.assertNotEqual(app.url_bar.validation_lbl.cget("text"), t("url.invalid_input"))
+
+                    app._on_language_changed("uk")
+                    self.assertEqual(app.url_bar.validation_lbl.cget("text"), "Оберіть якийсь певний плейлист")
+                    app._on_language_changed("en")
+
+                # 3) Engine --playlist-end 50 default vs playlist_limit=None (Show all)
+                with patch.object(cfg, "check_environment", return_value=fake_env):
+                    for target in (
+                        "https://www.youtube.com/playlist?list=PL123456",
+                        "https://www.youtube.com/show/VLPL123456",
+                        "https://www.youtube.com/@mkbhd/videos",
+                    ):
+                        cmd_capped = app.engine.build_metadata_command(target)
+                        self.assertIn("--flat-playlist", cmd_capped)
+                        self.assertIn("-J", cmd_capped)
+                        self.assertIn("--playlist-end", cmd_capped)
+                        idx_end = cmd_capped.index("--playlist-end")
+                        self.assertEqual(cmd_capped[idx_end + 1], str(DEFAULT_PLAYLIST_LIMIT))
+
+                        cmd_all = app.engine.build_metadata_command(target, playlist_limit=None)
+                        self.assertIn("--flat-playlist", cmd_all)
+                        self.assertIn("-J", cmd_all)
+                        self.assertNotIn("--playlist-end", cmd_all)
+
+                def _make_entries(prefix: str, count: int) -> list[dict]:
+                    return [
+                        {"id": f"{prefix}{i:03d}", "title": f"{prefix} Item {i}", "duration": 60 + i}
+                        for i in range(1, count + 1)
+                    ]
+
+                meta_49 = parse_metadata(
+                    "https://www.youtube.com/@mkbhd/videos",
+                    {"_type": "playlist", "title": "Tab 49", "entries": _make_entries("v", 49)},
+                    playlist_limit=50,
+                )
+                self.assertEqual(meta_49.playlist_kind, "channel_tab")
+                self.assertFalse(meta_49.has_more_entries)
+
+                meta_50 = parse_metadata(
+                    "https://www.youtube.com/@mkbhd/videos",
+                    {"_type": "playlist", "title": "Tab 50", "entries": _make_entries("v", 50)},
+                    playlist_limit=50,
+                )
+                self.assertEqual(meta_50.playlist_kind, "channel_tab")
+                self.assertTrue(meta_50.has_more_entries)
+
+                # 4) Direct channel tab / playlist defaults to all checked; < 50 hides pagination bar
+                dlg_tab = PlaylistSelectDialog(app, meta_49, mode="individual")
+                try:
+                    self.assertTrue(dlg_tab.default_select_all)
+                    self.assertEqual(len(dlg_tab.get_selected_entries()), 49)
+                    self.assertEqual(dlg_tab.pagination_bar.winfo_manager(), "")
+                finally:
+                    dlg_tab.destroy()
+                    app.update()
+
+                # 5) Channel root starts unchecked, shows Videos/Shorts/Streams tabs, preserves cross-tab selections
+                ch_root_meta = parse_metadata(
+                    "https://www.youtube.com/@mkbhd",
+                    {"_type": "playlist", "title": "MKBHD", "entries": _make_entries("vid", 3)},
+                    playlist_limit=50,
+                )
+                ch_root_meta.playlist_kind = "channel_root"
+                shorts_meta = parse_metadata(
+                    "https://www.youtube.com/@mkbhd/shorts",
+                    {"_type": "playlist", "title": "MKBHD Shorts", "entries": _make_entries("sh", 2)},
+                    playlist_limit=50,
+                )
+                fetched_tabs: list[tuple[str, int | None]] = []
+
+                def _fetch_tab(tab_url: str, limit: int | None) -> VideoMetadata:
+                    fetched_tabs.append((tab_url, limit))
+                    return shorts_meta
+
+                dlg_ch = PlaylistSelectDialog(
+                    app,
+                    ch_root_meta,
+                    mode="individual",
+                    channel_base_url="https://www.youtube.com/@mkbhd",
+                    on_fetch_tab=_fetch_tab,
+                )
+                try:
+                    self.assertFalse(dlg_ch.default_select_all)
+                    self.assertEqual(len(dlg_ch.get_selected_entries()), 0)
+                    self.assertEqual(set(dlg_ch.tab_buttons.keys()), {"videos", "shorts", "streams"})
+                    # Select first video on Videos tab
+                    dlg_ch._entry_vars[0][1].set(True)
+                    dlg_ch._on_entry_toggled()
+                    self.assertEqual(len(dlg_ch.get_selected_entries()), 1)
+
+                    # Switch to Shorts tab (lazy fetch with limit=50)
+                    dlg_ch.switch_tab("shorts")
+                    deadline = _t.monotonic() + 2.0
+                    while _t.monotonic() < deadline and dlg_ch._loading_active:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertEqual(fetched_tabs, [("https://www.youtube.com/@mkbhd/shorts", 50)])
+                    self.assertEqual(len(dlg_ch.get_selected_entries()), 1)
+                    # Check first Short too -> both tabs' selections preserved
+                    dlg_ch._entry_vars[0][1].set(True)
+                    dlg_ch._on_entry_toggled()
+                    selected_ids = {e.id for e in dlg_ch.get_selected_entries()}
+                    self.assertEqual(selected_ids, {"vid001", "sh001"})
+                finally:
+                    dlg_ch.destroy()
+                    app.update()
+
+                # 6) 50-item cap shows "Showing first 50" / "Show all" (EN & UK), keeps Cancel active,
+                #    loads all entries on toggle, and calls on_cancel_load if cancelled while loading
+                meta_75 = parse_metadata(
+                    "https://www.youtube.com/@mkbhd/videos",
+                    {"_type": "playlist", "title": "Tab 50", "entries": _make_entries("v", 75)},
+                    playlist_limit=None,
+                )
+                load_started = threading.Event()
+                load_release = threading.Event()
+                load_calls: list[str] = []
+
+                def _slow_load_all(target_url: str) -> VideoMetadata:
+                    load_calls.append(target_url)
+                    load_started.set()
+                    load_release.wait(timeout=2.0)
+                    return meta_75
+
+                dlg_50 = PlaylistSelectDialog(
+                    app,
+                    meta_50,
+                    mode="individual",
+                    on_load_all=_slow_load_all,
+                )
+                try:
+                    self.assertEqual(dlg_50.pagination_bar.winfo_manager(), "grid")
+                    self.assertEqual(dlg_50.showing_first_lbl.cget("text"), "Showing first 50")
+                    self.assertEqual(dlg_50.show_all_cb.cget("text"), "Show all")
+
+                    dlg_50.show_all_var.set(True)
+                    dlg_50._on_show_all_toggled()
+                    self.assertTrue(load_started.wait(timeout=1.5))
+                    self.assertEqual(dlg_50.cancel_btn.cget("state"), "normal")
+                    load_release.set()
+                    deadline = _t.monotonic() + 2.0
+                    while _t.monotonic() < deadline and dlg_50._loading_active:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertEqual(load_calls, [meta_50.url])
+                    self.assertEqual(len(dlg_50._entry_vars), 75)
+                    self.assertEqual(dlg_50.pagination_bar.winfo_manager(), "")
+                finally:
+                    dlg_50.destroy()
+                    app.update()
+
+                # Cancel during Show all calls on_cancel_load
+                cancel_called = [False]
+                c_started = threading.Event()
+                c_release = threading.Event()
+
+                def _blocking_load(_url: str) -> VideoMetadata:
+                    c_started.set()
+                    c_release.wait(timeout=2.0)
+                    return meta_75
+
+                set_language("uk")
+                dlg_cancel = PlaylistSelectDialog(
+                    app,
+                    meta_50,
+                    mode="individual",
+                    on_load_all=_blocking_load,
+                    on_cancel_load=lambda: cancel_called.__setitem__(0, True),
+                )
+                try:
+                    self.assertEqual(dlg_cancel.showing_first_lbl.cget("text"), "Показано перші 50")
+                    self.assertEqual(dlg_cancel.show_all_cb.cget("text"), "Показати усі")
+                    dlg_cancel.show_all_var.set(True)
+                    dlg_cancel._on_show_all_toggled()
+                    self.assertTrue(c_started.wait(timeout=1.5))
+                    self.assertEqual(dlg_cancel.cancel_btn.cget("state"), "normal")
+                    dlg_cancel.cancel_btn.invoke()
+                    self.assertTrue(cancel_called[0])
+                finally:
+                    c_release.set()
+                    if dlg_cancel.winfo_exists():
+                        dlg_cancel.destroy()
+                    app.update()
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
+    def test_channel_mode_dialog_list_localize_show_all_and_relative_cooldown(self) -> None:
+        from datetime import datetime
+        import time as _t
+
+        from yt_sniper.title_localizer import (
+            LocalizedMetadataResult,
+            format_tier2_cooldown_hint,
+            get_tier2_cooldown_details,
+            record_tier2_rate_limit,
+        )
+        from yt_sniper.ui.dialogs import PlaylistModeDialog, PlaylistSelectDialog
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            sp = Path(td) / "state.json"
+
+            # 1) Relative day cooldown formatting: yesterday -> today, today -> tomorrow
+            yday = datetime(2026, 12, 19, 18, 30, 0)
+            record_tier2_rate_limit(state_path=sp, now=yday)
+            now_today = datetime(2026, 12, 20, 10, 0, 0)
+            self.assertEqual(get_tier2_cooldown_details(state_path=sp, now=now_today), (True, "18:30", True))
+            set_language("en")
+            self.assertEqual(format_tier2_cooldown_hint(state_path=sp, now=now_today), "Try again today at 18:30")
+            set_language("uk")
+            self.assertEqual(format_tier2_cooldown_hint(state_path=sp, now=now_today), "Спробуйте знову сьогодні о 18:30")
+
+            # Clear stale & record today
+            sp.unlink(missing_ok=True)
+            today_err = datetime(2026, 12, 20, 14, 15, 0)
+            record_tier2_rate_limit(state_path=sp, now=today_err)
+            later_today = datetime(2026, 12, 20, 16, 0, 0)
+            self.assertEqual(get_tier2_cooldown_details(state_path=sp, now=later_today), (True, "14:15", False))
+            set_language("en")
+            self.assertEqual(format_tier2_cooldown_hint(state_path=sp, now=later_today), "Try again tomorrow at 14:15")
+            set_language("uk")
+            self.assertEqual(format_tier2_cooldown_hint(state_path=sp, now=later_today), "Спробуйте знову завтра о 14:15")
+            sp.unlink(missing_ok=True)
+
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            cfg.set_language("en")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+
+                def _entries(prefix: str, n: int) -> list[dict]:
+                    return [{"id": f"{prefix}{i:03d}", "title": f"Original {prefix} {i}", "duration": 90} for i in range(1, n + 1)]
+
+                ch_root_meta = parse_metadata(
+                    "https://www.youtube.com/@OpenSciLab",
+                    {"_type": "playlist", "title": "OpenSciLab - Videos", "uploader": "OpenSciLab", "entries": _entries("v", 50)},
+                    playlist_limit=50,
+                )
+                ch_root_meta.playlist_kind = "channel_root"
+                ch_root_meta.url = "https://www.youtube.com/@OpenSciLab"
+
+                ch_tab_meta = parse_metadata(
+                    "https://www.youtube.com/@OpenSciLab/videos",
+                    {"_type": "playlist", "title": "OpenSciLab - Videos", "uploader": "OpenSciLab", "entries": _entries("t", 50)},
+                    playlist_limit=50,
+                )
+                self.assertEqual(ch_tab_meta.playlist_kind, "channel_tab")
+
+                # 2) Channel confirmation dialog (both channel_root and channel_tab)
+                for meta_obj in (ch_root_meta, ch_tab_meta):
+                    set_language("en")
+                    md_en = PlaylistModeDialog(app, meta_obj)
+                    try:
+                        self.assertEqual(md_en.title(), "Channel detected")
+                        self.assertEqual(md_en.summary_lbl.cget("text"), meta_obj.title)
+                        self.assertNotIn("50", md_en.summary_lbl.cget("text"))
+                        self.assertIsNone(md_en.batch_btn)
+                        self.assertEqual(md_en.individual_btn.cget("text"), "Go to video selection")
+                        self.assertEqual(
+                            md_en.message_lbl.cget("text"),
+                            "You are about to download content belonging to the channel OpenSciLab",
+                        )
+                        self.assertTrue(md_en.cancel_btn.winfo_exists())
+                    finally:
+                        md_en.destroy()
+                        app.update()
+
+                    set_language("uk")
+                    md_uk = PlaylistModeDialog(app, meta_obj)
+                    try:
+                        self.assertEqual(md_uk.title(), "Виявлено канал")
+                        self.assertEqual(md_uk.summary_lbl.cget("text"), meta_obj.title)
+                        self.assertNotIn("50", md_uk.summary_lbl.cget("text"))
+                        self.assertIsNone(md_uk.batch_btn)
+                        self.assertEqual(md_uk.individual_btn.cget("text"), "Перейти до вибору відео")
+                        self.assertEqual(
+                            md_uk.message_lbl.cget("text"),
+                            "Ви збираєтесь завантажити контент, що належить каналу OpenSciLab",
+                        )
+                    finally:
+                        md_uk.destroy()
+                        app.update()
+
+                # Verify _handle_playlist_loaded does NOT skip mode dialog for channel_root
+                set_language("en")
+                with patch.object(app, "_prompt_playlist_mode", return_value="cancel") as mock_mode:
+                    app._handle_playlist_loaded(ch_root_meta)
+                    mock_mode.assert_called_once_with(ch_root_meta)
+
+                # 3) Visual hierarchy: channel tab buttons are taller than Select All / Deselect All
+                ch_root_small = parse_metadata(
+                    "https://www.youtube.com/@OpenSciLab",
+                    {"_type": "playlist", "title": "OpenSciLab - Videos", "uploader": "OpenSciLab", "entries": _entries("s", 3)},
+                    playlist_limit=50,
+                )
+                ch_root_small.playlist_kind = "channel_root"
+                ch_root_small.url = "https://www.youtube.com/@OpenSciLab"
+                dlg_hier = PlaylistSelectDialog(
+                    app,
+                    ch_root_small,
+                    mode="individual",
+                    channel_base_url=ch_root_small.url,
+                )
+                try:
+                    app.update()
+                    tab_h = int(dlg_hier.tab_buttons["videos"].cget("height"))
+                    sel_h = int(dlg_hier.select_all_btn.cget("height"))
+                    desel_h = int(dlg_hier.deselect_all_btn.cget("height"))
+                    self.assertGreater(tab_h, sel_h)
+                    self.assertGreater(tab_h, desel_h)
+                finally:
+                    dlg_hier.destroy()
+                    app.update()
+
+                # 4a) Localize titles + Show all (Tier 2/3 used -> OFF, disabled, reverted to original)
+                set_language("uk")
+                meta_all_60 = parse_metadata(
+                    ch_tab_meta.url,
+                    {"_type": "playlist", "title": "All 60", "uploader": "OpenSciLab", "entries": _entries("t", 60)},
+                    playlist_limit=None,
+                )
+
+                def _loc_tier2(entry: PlaylistEntry, _lang: str) -> LocalizedMetadataResult:
+                    return LocalizedMetadataResult(
+                        title=f"Переклад {entry.id}",
+                        thumbnail_url=entry.thumbnail_url,
+                        tier_used="tier2",
+                    )
+
+                dlg_t2 = PlaylistSelectDialog(
+                    app,
+                    ch_tab_meta,
+                    mode="individual",
+                    on_load_all=lambda _u: meta_all_60,
+                    on_localize_entry=_loc_tier2,
+                )
+                try:
+                    dlg_t2.localize_var.set(True)
+                    dlg_t2._on_localize_toggled()
+                    deadline = _t.monotonic() + 3.0
+                    while _t.monotonic() < deadline and dlg_t2._localize_active:
+                        app.update()
+                        _t.sleep(0.01)
+                    first_key = dlg_t2._entry_key(ch_tab_meta.entries[0])
+                    self.assertIn("Переклад t001", dlg_t2.get_displayed_row_title(first_key) or "")
+                    self.assertTrue(dlg_t2._tab_used_tier2.get("videos"))
+
+                    dlg_t2.show_all_var.set(True)
+                    dlg_t2._on_show_all_toggled()
+                    deadline = _t.monotonic() + 3.0
+                    while _t.monotonic() < deadline and dlg_t2._loading_active:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertFalse(dlg_t2.localize_var.get())
+                    self.assertEqual(dlg_t2.localize_switch.cget("state"), "disabled")
+                    self.assertIn("Original t 1", dlg_t2.get_displayed_row_title(first_key) or "")
+                finally:
+                    dlg_t2.destroy()
+                    app.update()
+
+                # 4b) Localize titles + Show all (Tier 1 ONLY -> stays ON and enabled)
+                def _loc_tier1(entry: PlaylistEntry, _lang: str) -> LocalizedMetadataResult:
+                    return LocalizedMetadataResult(
+                        title=f"Офіційна назва {entry.id}",
+                        thumbnail_url=entry.thumbnail_url,
+                        tier_used="tier1",
+                    )
+
+                dlg_t1 = PlaylistSelectDialog(
+                    app,
+                    ch_tab_meta,
+                    mode="individual",
+                    on_load_all=lambda _u: meta_all_60,
+                    on_localize_entry=_loc_tier1,
+                )
+                try:
+                    dlg_t1.localize_var.set(True)
+                    dlg_t1._on_localize_toggled()
+                    deadline = _t.monotonic() + 3.0
+                    while _t.monotonic() < deadline and dlg_t1._localize_active:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertFalse(dlg_t1._tab_used_tier2.get("videos", False))
+
+                    dlg_t1.show_all_var.set(True)
+                    dlg_t1._on_show_all_toggled()
+                    deadline = _t.monotonic() + 3.0
+                    while _t.monotonic() < deadline and dlg_t1._loading_active:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertTrue(dlg_t1.localize_var.get())
+                    self.assertEqual(dlg_t1.localize_switch.cget("state"), "normal")
+
+                    # 5) State handoff after clicking Continue / Next
+                    dlg_t1._confirm()
+                    self.assertTrue(dlg_t1.localize_titles_enabled)
+                finally:
+                    if dlg_t1.winfo_exists():
+                        dlg_t1.destroy()
+                    app.update()
+
+                # Verify _prompt_playlist_selection propagates localize_titles_enabled to media_card
+                app.media_card.set_localize_titles_enabled(False)
+                self.assertFalse(bool(app.media_card.localize_title_switch.get()))
+
+                def _fake_show(self_dlg) -> str:
+                    self_dlg.localize_titles_enabled = True
+                    self_dlg.selected_entries = [ch_tab_meta.entries[0]]
+                    return "ok"
+
+                with patch.object(PlaylistSelectDialog, "show", _fake_show):
+                    chosen = app._prompt_playlist_selection(ch_tab_meta, "individual")
+                self.assertEqual(len(chosen), 1)
+                self.assertTrue(bool(app.media_card.localize_title_switch.get()))
+
+                # 6) Active 24h cooldown + Tier 1 miss disables toggle & shows relative hint
+                set_language("uk")
+                record_tier2_rate_limit(state_path=self._state_path, now=datetime.now())
+                expected_hint = format_tier2_cooldown_hint(state_path=self._state_path)
+                dlg_cd = PlaylistSelectDialog(
+                    app,
+                    ch_root_small,
+                    mode="individual",
+                    on_check_tier1_entry=lambda _e, _l: (None, None),
+                )
+                try:
+                    deadline = _t.monotonic() + 2.0
+                    while _t.monotonic() < deadline and not dlg_cd._localize_blocked_by_cooldown:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertTrue(dlg_cd._localize_blocked_by_cooldown)
+                    self.assertFalse(dlg_cd.localize_var.get())
+                    self.assertEqual(dlg_cd.localize_switch.cget("state"), "disabled")
+                    self.assertEqual(dlg_cd.localize_hint_lbl.cget("text"), expected_hint)
+                    self.assertTrue(bool(dlg_cd.localize_hint_lbl.winfo_manager()))
+                finally:
+                    dlg_cd.destroy()
+                    app.update()
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
+    def test_channel_select_dialog_title_and_large_list_pagination(self) -> None:
+        import time as _t
+        from tkinter import ttk
+
+        from yt_sniper.ui.dialogs import PlaylistSelectDialog
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            cfg.set_language("en")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+
+                def _entries(prefix: str, n: int) -> list[dict]:
+                    return [
+                        {"id": f"{prefix}{i:04d}", "title": f"Video {prefix} #{i}", "duration": 120}
+                        for i in range(1, n + 1)
+                    ]
+
+                ch_root_meta = parse_metadata(
+                    "https://www.youtube.com/@OpenSciLab",
+                    {"_type": "playlist", "title": "OpenSciLab", "uploader": "OpenSciLab", "entries": _entries("r", 3)},
+                    playlist_limit=50,
+                )
+                ch_root_meta.playlist_kind = "channel_root"
+                ch_root_meta.url = "https://www.youtube.com/@OpenSciLab"
+
+                ch_tab_50 = parse_metadata(
+                    "https://www.youtube.com/@OpenSciLab/videos",
+                    {"_type": "playlist", "title": "OpenSciLab - Videos", "uploader": "OpenSciLab", "entries": _entries("v", 50)},
+                    playlist_limit=50,
+                )
+                ch_tab_1897 = parse_metadata(
+                    "https://www.youtube.com/@OpenSciLab/videos",
+                    {"_type": "playlist", "title": "OpenSciLab - Videos", "uploader": "OpenSciLab", "entries": _entries("v", 1897)},
+                    playlist_limit=None,
+                )
+                pl_meta = parse_metadata(
+                    "https://www.youtube.com/playlist?list=PL1234567890",
+                    {"_type": "playlist", "title": "Regular Playlist", "uploader": "Someone", "entries": _entries("p", 3)},
+                    playlist_limit=50,
+                )
+                show_meta = parse_metadata(
+                    "https://www.youtube.com/show/VLPL1234567890",
+                    {"_type": "playlist", "title": "Show Title", "uploader": "Studio", "entries": _entries("s", 3)},
+                    playlist_limit=50,
+                )
+
+                # 1) Dialog title: channel vs playlist/show in EN and UK
+                for meta_obj, exp_en, exp_uk in (
+                    (ch_root_meta, "Select videos from channel", "Оберіть відео з каналу"),
+                    (ch_tab_50, "Select videos from channel", "Оберіть відео з каналу"),
+                    (pl_meta, "Select Playlist Videos", "Оберіть відео з плейлиста"),
+                    (show_meta, "Select Playlist Videos", "Оберіть відео з плейлиста"),
+                ):
+                    set_language("en")
+                    dlg_en = PlaylistSelectDialog(
+                        app,
+                        meta_obj,
+                        mode="individual",
+                        channel_base_url=meta_obj.url if meta_obj.playlist_kind == "channel_root" else None,
+                    )
+                    try:
+                        self.assertEqual(dlg_en.title(), exp_en)
+                    finally:
+                        dlg_en.destroy()
+                        app.update()
+
+                    set_language("uk")
+                    dlg_uk = PlaylistSelectDialog(
+                        app,
+                        meta_obj,
+                        mode="individual",
+                        channel_base_url=meta_obj.url if meta_obj.playlist_kind == "channel_root" else None,
+                    )
+                    try:
+                        self.assertEqual(dlg_uk.title(), exp_uk)
+                    finally:
+                        dlg_uk.destroy()
+                        app.update()
+
+                # 2) Direct load of 1,897 items uses a single ttk.Treeview with 50 rows/page & editable page jump
+                set_language("en")
+                dlg_direct = PlaylistSelectDialog(app, ch_tab_1897, mode="individual")
+                try:
+                    app.update()
+                    self.assertEqual(dlg_direct.title(), "Select videos from channel")
+                    self.assertIsInstance(dlg_direct.tree, ttk.Treeview)
+                    self.assertEqual(len(dlg_direct.tree.winfo_children()), 0)
+                    self.assertEqual(len(dlg_direct._entry_vars), 1897)
+                    self.assertEqual(len(dlg_direct.get_selected_entries()), 1897)
+                    self.assertEqual(len(dlg_direct.tree.get_children()), 50)
+                    self.assertEqual(dlg_direct.page_nav_bar.winfo_manager(), "grid")
+                    self.assertEqual(dlg_direct.page_entry.cget("state"), "normal")
+                    self.assertEqual(dlg_direct.page_entry_var.get(), "1")
+                    self.assertEqual(dlg_direct.total_pages, 38)
+                    self.assertEqual(dlg_direct.current_page, 0)
+                    self.assertEqual(dlg_direct.prev_page_btn.cget("state"), "disabled")
+                    self.assertEqual(dlg_direct.next_page_btn.cget("state"), "normal")
+
+                    # Verify crisp custom PhotoImage checkbox icons & toggle row #1 (click) / #2 (Space)
+                    self.assertIsNot(dlg_direct._img_checked, dlg_direct._img_unchecked)
+                    self.assertGreaterEqual(dlg_direct._img_checked.width(), 16)
+                    self.assertGreaterEqual(dlg_direct._img_unchecked.width(), 16)
+                    self.assertEqual(dlg_direct._img_checked.width(), dlg_direct._img_checked.height())
+
+                    iid_0 = dlg_direct._key_to_iid[dlg_direct._entry_key(ch_tab_1897.entries[0])]
+                    self.assertEqual(dlg_direct.tree.item(iid_0, "image"), (str(dlg_direct._img_checked),))
+                    dlg_direct._toggle_entry_by_iid(iid_0)
+                    self.assertEqual(dlg_direct.tree.item(iid_0, "image"), (str(dlg_direct._img_unchecked),))
+                    self.assertEqual(len(dlg_direct.get_selected_entries()), 1896)
+
+                    iid_1 = dlg_direct._key_to_iid[dlg_direct._entry_key(ch_tab_1897.entries[1])]
+                    dlg_direct.tree.focus(iid_1)
+                    dlg_direct.tree.selection_set(iid_1)
+                    dlg_direct._on_tree_space()
+                    self.assertEqual(dlg_direct.tree.item(iid_1, "image"), (str(dlg_direct._img_unchecked),))
+                    self.assertEqual(len(dlg_direct.get_selected_entries()), 1895)
+
+                    # Navigate via next_page()
+                    dlg_direct.next_page()
+                    app.update()
+                    self.assertEqual(dlg_direct.current_page, 1)
+                    self.assertEqual(dlg_direct.page_entry_var.get(), "2")
+                    self.assertEqual(len(dlg_direct.tree.get_children()), 50)
+                    self.assertEqual(dlg_direct.prev_page_btn.cget("state"), "normal")
+                    key_51 = dlg_direct._entry_key(ch_tab_1897.entries[50])
+                    self.assertTrue((dlg_direct.get_displayed_row_title(key_51) or "").startswith("51. "))
+
+                    # Jump to valid page 12 via editable page_entry commit (preserves selections & moves focus)
+                    dlg_direct.page_entry_var.set("12")
+                    with patch.object(dlg_direct.tree, "focus_set") as mock_focus:
+                        dlg_direct._on_page_entry_commit()
+                        mock_focus.assert_called()
+                    app.update()
+                    self.assertEqual(dlg_direct.current_page, 11)
+                    self.assertEqual(dlg_direct.page_entry_var.get(), "12")
+                    self.assertEqual(len(dlg_direct.get_selected_entries()), 1895)
+
+                    # Clamp out-of-range page numbers: 0 -> 1, -5 -> 1, 999 -> 38
+                    dlg_direct.page_entry_var.set("0")
+                    dlg_direct._on_page_entry_commit()
+                    self.assertEqual(dlg_direct.current_page, 0)
+                    self.assertEqual(dlg_direct.page_entry_var.get(), "1")
+                    dlg_direct.page_entry_var.set("-5")
+                    dlg_direct._on_page_entry_commit()
+                    self.assertEqual(dlg_direct.current_page, 0)
+                    self.assertEqual(dlg_direct.page_entry_var.get(), "1")
+                    dlg_direct.page_entry_var.set("999")
+                    dlg_direct._on_page_entry_commit()
+                    self.assertEqual(dlg_direct.current_page, 37)
+                    self.assertEqual(dlg_direct.page_entry_var.get(), "38")
+                    self.assertEqual(len(dlg_direct.tree.get_children()), 47)
+                    self.assertEqual(dlg_direct.next_page_btn.cget("state"), "disabled")
+                    key_1897 = dlg_direct._entry_key(ch_tab_1897.entries[1896])
+                    self.assertTrue((dlg_direct.get_displayed_row_title(key_1897) or "").startswith("1897. "))
+
+                    # Revert non-numeric & empty input without changing page
+                    dlg_direct.page_entry_var.set("abc")
+                    dlg_direct._on_page_entry_commit()
+                    self.assertEqual(dlg_direct.current_page, 37)
+                    self.assertEqual(dlg_direct.page_entry_var.get(), "38")
+                    dlg_direct.page_entry_var.set("")
+                    dlg_direct._on_page_entry_commit()
+                    self.assertEqual(dlg_direct.current_page, 37)
+                    self.assertEqual(dlg_direct.page_entry_var.get(), "38")
+
+                    # FocusOut reverts edit without switching page
+                    dlg_direct.page_entry_var.set("25")
+                    dlg_direct._on_page_entry_focus_out()
+                    self.assertEqual(dlg_direct.current_page, 37)
+                    self.assertEqual(dlg_direct.page_entry_var.get(), "38")
+
+                    # Escape on focused page_entry reverts text without closing dialog
+                    dlg_direct.page_entry_var.set("10")
+                    with patch.object(dlg_direct, "focus_get", return_value=dlg_direct.page_entry._entry):
+                        res = dlg_direct._on_dialog_escape()
+                    self.assertEqual(res, "break")
+                    self.assertTrue(dlg_direct.winfo_exists())
+                    self.assertEqual(dlg_direct.current_page, 37)
+                    self.assertEqual(dlg_direct.page_entry_var.get(), "38")
+
+                    # Uncheck #1897, navigate back to page 0, verify selection persists across pages
+                    iid_1897 = dlg_direct._key_to_iid[key_1897]
+                    dlg_direct._toggle_entry_by_iid(iid_1897)
+                    dlg_direct.go_to_page(0)
+                    app.update()
+                    chosen = dlg_direct.get_selected_entries()
+                    self.assertEqual(len(chosen), 1894)
+                    chosen_ids = {e.id for e in chosen}
+                    self.assertNotIn("v0001", chosen_ids)
+                    self.assertNotIn("v0002", chosen_ids)
+                    self.assertIn("v0003", chosen_ids)
+                    self.assertNotIn("v1897", chosen_ids)
+
+                    # Bulk select/deselect affect all 1,897 entries and sync visible checkmarks
+                    dlg_direct.deselect_all()
+                    self.assertEqual(len(dlg_direct.get_selected_entries()), 0)
+                    self.assertEqual(dlg_direct.tree.item("row_0", "image"), (str(dlg_direct._img_unchecked),))
+                    dlg_direct.select_all()
+                    self.assertEqual(len(dlg_direct.get_selected_entries()), 1897)
+                    self.assertEqual(dlg_direct.tree.item("row_0", "image"), (str(dlg_direct._img_checked),))
+                finally:
+                    t0 = _t.monotonic()
+                    dlg_direct.destroy()
+                    app.update()
+                    self.assertLess(_t.monotonic() - t0, 2.0)
+
+                # 3) "Show all" transition from 50 -> 1,897 keeps single Treeview with 50 rows & enables page_entry
+                dlg_show_all = PlaylistSelectDialog(
+                    app,
+                    ch_tab_50,
+                    mode="individual",
+                    on_load_all=lambda _u: ch_tab_1897,
+                )
+                try:
+                    self.assertEqual(dlg_show_all.page_nav_bar.winfo_manager(), "")
+                    self.assertEqual(dlg_show_all.page_entry.cget("state"), "disabled")
+                    dlg_show_all.show_all_var.set(True)
+                    dlg_show_all._on_show_all_toggled()
+                    deadline = _t.monotonic() + 3.0
+                    while _t.monotonic() < deadline and dlg_show_all._loading_active:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertEqual(len(dlg_show_all._entry_vars), 1897)
+                    self.assertEqual(len(dlg_show_all.tree.get_children()), 50)
+                    self.assertEqual(dlg_show_all.page_nav_bar.winfo_manager(), "grid")
+                    self.assertEqual(dlg_show_all.page_entry.cget("state"), "normal")
+                    self.assertEqual(dlg_show_all.total_pages, 38)
+                    self.assertEqual(len(dlg_show_all.get_selected_entries()), 1897)
+                finally:
+                    t0 = _t.monotonic()
+                    dlg_show_all.destroy()
+                    app.update()
+                    self.assertLess(_t.monotonic() - t0, 2.0)
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
 
 
 if __name__ == "__main__":

@@ -9,15 +9,24 @@ import sys
 import threading
 import time
 import tkinter as tk
+from tkinter import ttk
 import webbrowser
 from typing import Callable
 
 import customtkinter as ctk
+from PIL import Image, ImageDraw, ImageTk
 
+from ..clipboard import CHANNEL_TABS, build_channel_tab_url, extract_channel_base_and_tab
 from ..config import THEME, AppConfig, get_icon_path
 from ..engine import YTDLPEngine
-from ..i18n import t
+from ..i18n import get_language, t
 from ..models import EnvironmentStatus, PlaylistEntry, ToolUpdateInfo, TranslatedError, VideoMetadata
+from ..title_localizer import (
+    LocalizedMetadataResult,
+    format_tier2_cooldown_hint,
+    get_tier2_cooldown_details,
+    is_title_in_locale,
+)
 from .top_bar import _HoverTooltip
 
 DEPENDENCY_SPECS: dict[str, dict[str, str]] = {
@@ -1705,22 +1714,49 @@ class ToolsAndCookiesDialog(DarkModal):
         threading.Thread(target=work, daemon=True).start()
 
 
+def _extract_channel_display_name(meta: VideoMetadata) -> str:
+    ch = (meta.channel or "").strip()
+    if ch and ch.lower() != "youtube":
+        return ch
+    title = (meta.title or "").strip()
+    for suffix in (" - Videos", " - Shorts", " - Live", " - Streams", " - Playlists"):
+        if title.endswith(suffix):
+            title = title[: -len(suffix)].strip()
+    if title and title.lower() not in ("playlist", "videos", "shorts", "streams", "live"):
+        return title
+    info = extract_channel_base_and_tab(meta.url)
+    if info is not None:
+        tail = info[0].rstrip("/").split("/")[-1]
+        if tail:
+            return tail
+    return "YouTube"
+
+
 class PlaylistModeDialog(_RevealDarkModal):
     """Step 1 modal asking whether to configure a playlist in batch or individual mode."""
 
     def __init__(self, master, playlist_meta: VideoMetadata) -> None:
-        self._allow_batch = bool(playlist_meta.is_show or playlist_meta.playlist_kind == "show")
+        self._is_channel = playlist_meta.playlist_kind in ("channel_root", "channel_tab")
+        self._allow_batch = (not self._is_channel) and bool(
+            playlist_meta.is_show or playlist_meta.playlist_kind == "show"
+        )
         self._batch_tooltip: _HoverTooltip | None = None
         super().__init__(
             master,
-            title=t("dialog.playlist_mode.title"),
+            title=t("dialog.playlist_mode.channel_title") if self._is_channel else t("dialog.playlist_mode.title"),
             width=540,
-            height=215 if self._allow_batch else 245,
+            height=210 if self._is_channel else (215 if self._allow_batch else 245),
         )
+
+        if self._is_channel:
+            ch_name = _extract_channel_display_name(playlist_meta)
+            msg_text = t("dialog.playlist_mode.channel_message", channel=ch_name)
+        else:
+            msg_text = t("dialog.playlist_mode.message")
 
         self.message_lbl = ctk.CTkLabel(
             self.card,
-            text=t("dialog.playlist_mode.message"),
+            text=msg_text,
             font=ctk.CTkFont(size=14, weight="bold"),
             text_color=THEME["text"],
             anchor="w",
@@ -1730,16 +1766,27 @@ class PlaylistModeDialog(_RevealDarkModal):
         self.message_lbl.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 6))
 
         count = playlist_meta.entry_count or len(playlist_meta.entries)
+        summary_text = (
+            playlist_meta.title
+            if self._is_channel
+            else t("dialog.playlist_mode.summary", title=playlist_meta.title, count=count)
+        )
         self.summary_lbl = ctk.CTkLabel(
             self.card,
-            text=t("dialog.playlist_mode.summary", title=playlist_meta.title, count=count),
+            text=summary_text,
             font=ctk.CTkFont(size=12),
             text_color=THEME["text_muted"],
             anchor="w",
             justify="left",
             wraplength=490,
         )
-        self.summary_lbl.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 6 if not self._allow_batch else 14))
+        self.summary_lbl.grid(
+            row=1,
+            column=0,
+            sticky="ew",
+            padx=18,
+            pady=(0, 14 if (self._is_channel or self._allow_batch) else 6),
+        )
 
         self.mixed_playlist_note_lbl = ctk.CTkLabel(
             self.card,
@@ -1751,7 +1798,7 @@ class PlaylistModeDialog(_RevealDarkModal):
             wraplength=490,
         )
         self.mixed_playlist_note_lbl.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 12))
-        if self._allow_batch:
+        if self._allow_batch or self._is_channel:
             self.mixed_playlist_note_lbl.grid_remove()
 
         self.card.rowconfigure(3, weight=1)
@@ -1769,7 +1816,20 @@ class PlaylistModeDialog(_RevealDarkModal):
         )
         self.cancel_btn.pack(side="left")
 
-        if self._allow_batch:
+        if self._is_channel:
+            self.batch_btn = None
+            self.individual_btn = ctk.CTkButton(
+                btns,
+                text=t("dialog.playlist_mode.btn_go_to_selection"),
+                height=34,
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                text_color="#FFFFFF",
+                font=ctk.CTkFont(weight="bold"),
+                command=lambda: self._finish("individual"),
+            )
+            self.individual_btn.pack(side="right")
+        elif self._allow_batch:
             self.batch_btn = ctk.CTkButton(
                 btns,
                 text=t("dialog.playlist_mode.btn_batch"),
@@ -1831,15 +1891,150 @@ class PlaylistModeDialog(_RevealDarkModal):
         super().destroy()
 
 
+class _EntryChoiceVar:
+    """Lightweight pure-Python selection state wrapper (zero Tk variable overhead)."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: bool = False) -> None:
+        self._value = bool(value)
+
+    def get(self) -> bool:
+        return self._value
+
+    def set(self, value: bool) -> None:
+        self._value = bool(value)
+
+
+def _create_checkbox_icons(master, scale: float) -> tuple[ImageTk.PhotoImage, ImageTk.PhotoImage]:
+    """Generate crisp supersampled rounded checkbox PhotoImages matching the dark theme."""
+    size = max(16, int(round(18 * max(1.0, float(scale)))))
+    ss = 4
+    s = size * ss
+    pad = max(2, ss)
+    radius = max(12, s // 5)
+    box = (pad, pad, s - pad - 1, s - pad - 1)
+
+    unchecked = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    u_draw = ImageDraw.Draw(unchecked)
+    u_draw.rounded_rectangle(
+        box,
+        radius=radius,
+        fill=(0, 0, 0, 0),
+        outline="#5A657D",
+        width=max(6, round(s * 0.095)),
+    )
+    unchecked = unchecked.resize((size, size), Image.Resampling.LANCZOS)
+
+    checked = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    c_draw = ImageDraw.Draw(checked)
+    c_draw.rounded_rectangle(box, radius=radius, fill=THEME["accent"])
+    pts = [(0.26 * s, 0.52 * s), (0.43 * s, 0.69 * s), (0.75 * s, 0.34 * s)]
+    stroke_w = max(8, round(s * 0.13))
+    c_draw.line(pts, fill="#FFFFFF", width=stroke_w, joint="curve")
+    r = stroke_w / 2.0
+    for px, py in pts:
+        c_draw.ellipse((px - r, py - r, px + r, py + r), fill="#FFFFFF")
+    checked = checked.resize((size, size), Image.Resampling.LANCZOS)
+
+    return (
+        ImageTk.PhotoImage(checked, master=master),
+        ImageTk.PhotoImage(unchecked, master=master),
+    )
+
+
 class PlaylistSelectDialog(_RevealDarkModal):
-    """Step 2 scrollable modal allowing the user to pick which playlist videos to include."""
+    """Step 2 paginated modal allowing the user to pick which playlist/channel videos to include."""
 
-    def __init__(self, master, playlist_meta: VideoMetadata, mode: str = "batch") -> None:
-        super().__init__(master, title=t("dialog.playlist_select.title"), width=620, height=520)
+    _PAGE_SIZE = 50
+
+    def __init__(
+        self,
+        master,
+        playlist_meta: VideoMetadata,
+        mode: str = "batch",
+        *,
+        default_select_all: bool | None = None,
+        channel_base_url: str | None = None,
+        initial_tab: str = "videos",
+        on_load_all: Callable[[str], VideoMetadata] | None = None,
+        on_fetch_tab: Callable[[str, int | None], VideoMetadata] | None = None,
+        on_cancel_load: Callable[[], object] | None = None,
+        initial_localize_titles: bool = False,
+        on_localize_entry: Callable[[PlaylistEntry, str], LocalizedMetadataResult] | None = None,
+        on_check_tier1_entry: Callable[[PlaylistEntry, str], tuple[str | None, str | None]] | None = None,
+    ) -> None:
+        self._channel_base_url = (channel_base_url or "").strip() or None
+        self._is_channel_root = bool(self._channel_base_url) or playlist_meta.playlist_kind == "channel_root"
+        self._is_channel = bool(self._channel_base_url) or playlist_meta.playlist_kind in (
+            "channel_root",
+            "channel_tab",
+        )
+        self.default_select_all = (
+            (not self._is_channel_root) if default_select_all is None else bool(default_select_all)
+        )
+        self._on_load_all = on_load_all
+        self._on_fetch_tab = on_fetch_tab
+        self._on_cancel_load = on_cancel_load
+        self._on_localize_entry = on_localize_entry
+        self._on_check_tier1_entry = on_check_tier1_entry
+        self._active_tab = initial_tab if initial_tab in CHANNEL_TABS else "videos"
+        self._load_gen = 0
+        self._localize_gen = 0
+        self._current_page: int = 0
+        self._poll_after_id: str | None = None
+        self._result_queue: queue.Queue = queue.Queue()
+        self._loading_active = False
+        self._localize_active = False
+        self._localize_blocked_by_cooldown = False
+        self._original_titles: dict[str, str] = {}
+        self._localized_titles: dict[str, tuple[str, str]] = {}
+        self._iid_to_entry: dict[str, tuple[PlaylistEntry, _EntryChoiceVar, int]] = {}
+        self._key_to_iid: dict[str, str] = {}
+        self._committing_page_entry: bool = False
+        self._tab_used_tier2: dict[str, bool] = {}
+        self._tab_localize_disabled_show_all: dict[str, bool] = {}
+        self.localize_titles_enabled: bool = bool(initial_localize_titles)
+
+        super().__init__(
+            master,
+            title=t("dialog.playlist_select.channel_title") if self._is_channel else t("dialog.playlist_select.title"),
+            width=640,
+            height=640 if self._channel_base_url else 610,
+        )
+        self._duration_font = ctk.CTkFont(family="Consolas", size=11)
+        self._tab_font_active = ctk.CTkFont(size=13, weight="bold")
+        self._tab_font_inactive = ctk.CTkFont(size=13, weight="normal")
         self.mode = mode
+        self._playlist_meta = playlist_meta
         self.selected_entries: list[PlaylistEntry] = []
-        self._entry_vars: list[tuple[PlaylistEntry, tk.BooleanVar]] = []
+        self._entry_vars: list[tuple[PlaylistEntry, _EntryChoiceVar]] = []
+        self._selected_by_key: dict[str, PlaylistEntry] = {}
+        self._known_choices_by_key: dict[str, bool] = {}
 
+        initial_has_more = bool(
+            playlist_meta.has_more_entries
+            or (
+                playlist_meta.playlist_limit_applied is not None
+                and playlist_meta.playlist_limit_applied > 0
+                and len(playlist_meta.entries) >= playlist_meta.playlist_limit_applied
+            )
+        )
+        self._tab_state: dict[str, dict[str, object]] = {
+            self._active_tab: {
+                "url": (
+                    build_channel_tab_url(self._channel_base_url, self._active_tab)
+                    if self._channel_base_url
+                    else playlist_meta.url
+                ),
+                "entries": list(playlist_meta.entries),
+                "has_more": initial_has_more,
+                "loaded_all": (not initial_has_more) and playlist_meta.playlist_limit_applied is None,
+                "page": 0,
+            }
+        }
+
+        row_idx = 0
         self.title_lbl = ctk.CTkLabel(
             self.card,
             text=playlist_meta.title,
@@ -1847,22 +2042,53 @@ class PlaylistSelectDialog(_RevealDarkModal):
             text_color=THEME["text"],
             anchor="w",
             justify="left",
-            wraplength=560,
+            wraplength=580,
         )
-        self.title_lbl.grid(row=0, column=0, sticky="ew", padx=18, pady=(14, 8))
+        self.title_lbl.grid(row=row_idx, column=0, sticky="ew", padx=18, pady=(14, 8))
+        row_idx += 1
+
+        self.tab_buttons: dict[str, ctk.CTkButton] = {}
+        self._tab_bar: ctk.CTkFrame | None = None
+        if self._channel_base_url:
+            tab_bar = ctk.CTkFrame(self.card, fg_color="transparent")
+            tab_bar.grid(row=row_idx, column=0, sticky="ew", padx=18, pady=(0, 8))
+            self._tab_bar = tab_bar
+            tab_label_keys = {
+                "videos": "dialog.playlist_select.tab_videos",
+                "shorts": "dialog.playlist_select.tab_shorts",
+                "streams": "dialog.playlist_select.tab_streams",
+            }
+            for col_i, tab_name in enumerate(CHANNEL_TABS):
+                btn = ctk.CTkButton(
+                    tab_bar,
+                    text=t(tab_label_keys[tab_name]),
+                    height=32,
+                    width=116,
+                    fg_color=THEME["accent"] if tab_name == self._active_tab else THEME["secondary"],
+                    hover_color=THEME["accent_hover"] if tab_name == self._active_tab else THEME["secondary_hover"],
+                    font=self._tab_font_active if tab_name == self._active_tab else self._tab_font_inactive,
+                    command=lambda tn=tab_name: self.switch_tab(tn),
+                )
+                btn.grid(row=0, column=col_i, padx=(0, 6))
+                self.tab_buttons[tab_name] = btn
+            row_idx += 1
 
         toolbar = ctk.CTkFrame(self.card, fg_color="transparent")
-        toolbar.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 8))
+        toolbar.grid(row=row_idx, column=0, sticky="ew", padx=18, pady=(0, 6))
         toolbar.columnconfigure(2, weight=1)
+        row_idx += 1
 
         self.select_all_btn = ctk.CTkButton(
             toolbar,
             text=t("dialog.playlist_select.btn_select_all"),
-            height=28,
-            width=110,
-            fg_color=THEME["secondary"],
-            hover_color=THEME["secondary_hover"],
-            font=ctk.CTkFont(size=12),
+            height=24,
+            width=92,
+            fg_color=THEME["surface_alt"],
+            hover_color=THEME["secondary"],
+            border_width=1,
+            border_color=THEME["border"],
+            text_color=THEME["text_muted"],
+            font=ctk.CTkFont(size=11),
             command=self.select_all,
         )
         self.select_all_btn.grid(row=0, column=0, padx=(0, 6))
@@ -1870,11 +2096,14 @@ class PlaylistSelectDialog(_RevealDarkModal):
         self.deselect_all_btn = ctk.CTkButton(
             toolbar,
             text=t("dialog.playlist_select.btn_deselect_all"),
-            height=28,
-            width=110,
-            fg_color=THEME["secondary"],
-            hover_color=THEME["secondary_hover"],
-            font=ctk.CTkFont(size=12),
+            height=24,
+            width=92,
+            fg_color=THEME["surface_alt"],
+            hover_color=THEME["secondary"],
+            border_width=1,
+            border_color=THEME["border"],
+            text_color=THEME["text_muted"],
+            font=ctk.CTkFont(size=11),
             command=self.deselect_all,
         )
         self.deselect_all_btn.grid(row=0, column=1)
@@ -1888,40 +2117,267 @@ class PlaylistSelectDialog(_RevealDarkModal):
         )
         self.selected_count_lbl.grid(row=0, column=2, sticky="e", padx=(8, 0))
 
-        self.card.rowconfigure(2, weight=1)
-        scroll = ctk.CTkScrollableFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=8)
-        scroll.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 12))
-        scroll.columnconfigure(0, weight=1)
+        self.localize_bar = ctk.CTkFrame(self.card, fg_color="transparent")
+        self.localize_bar.grid(row=row_idx, column=0, sticky="ew", padx=18, pady=(0, 6))
+        self.localize_bar.columnconfigure(1, weight=1)
+        row_idx += 1
 
-        for idx, entry in enumerate(playlist_meta.entries, start=1):
-            var = tk.BooleanVar(value=True)
-            row = ctk.CTkFrame(scroll, fg_color="transparent")
-            row.grid(row=idx - 1, column=0, sticky="ew", padx=6, pady=3)
-            row.columnconfigure(0, weight=1)
+        self.localize_var = tk.BooleanVar(value=bool(initial_localize_titles))
+        self.localize_switch = ctk.CTkSwitch(
+            self.localize_bar,
+            text=t("media.localize_titles_plural"),
+            variable=self.localize_var,
+            onvalue=True,
+            offvalue=False,
+            progress_color=THEME["accent"],
+            font=ctk.CTkFont(size=12),
+            command=self._on_localize_toggled,
+        )
+        self.localize_switch.grid(row=0, column=0, sticky="w")
 
-            cb = ctk.CTkCheckBox(
-                row,
-                text=f"{idx}. {entry.title}",
-                variable=var,
-                fg_color=THEME["accent"],
-                hover_color=THEME["accent_hover"],
-                command=self._refresh_selection_state,
-            )
-            cb.grid(row=0, column=0, sticky="w", padx=(2, 8))
+        self.localize_hint_lbl = ctk.CTkLabel(
+            self.localize_bar,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=THEME["text_muted"],
+            anchor="w",
+        )
+        self.localize_hint_lbl.grid(row=0, column=1, sticky="w", padx=(10, 0))
+        self.localize_hint_lbl.grid_remove()
 
-            if entry.duration_text:
-                ctk.CTkLabel(
-                    row,
-                    text=entry.duration_text,
-                    font=ctk.CTkFont(family="Consolas", size=11),
-                    text_color=THEME["text_muted"],
-                    anchor="e",
-                ).grid(row=0, column=1, sticky="e", padx=(4, 4))
+        self.pagination_bar = ctk.CTkFrame(self.card, fg_color="transparent")
+        self.pagination_bar.grid(row=row_idx, column=0, sticky="ew", padx=18, pady=(0, 6))
+        self.pagination_bar.columnconfigure(0, weight=1)
+        row_idx += 1
 
-            self._entry_vars.append((entry, var))
+        self.showing_first_lbl = ctk.CTkLabel(
+            self.pagination_bar,
+            text=t("dialog.playlist_select.showing_first_50"),
+            font=ctk.CTkFont(size=12),
+            text_color=THEME["text_muted"],
+            anchor="w",
+        )
+        self.showing_first_lbl.grid(row=0, column=0, sticky="w")
+
+        self.show_all_var = tk.BooleanVar(value=False)
+        self.show_all_cb = ctk.CTkCheckBox(
+            self.pagination_bar,
+            text=t("dialog.playlist_select.show_all"),
+            variable=self.show_all_var,
+            fg_color=THEME["accent"],
+            hover_color=THEME["accent_hover"],
+            font=ctk.CTkFont(size=12),
+            command=self._on_show_all_toggled,
+        )
+        self.show_all_cb.grid(row=0, column=1, sticky="e", padx=(8, 0))
+
+        self._scroll_row = row_idx
+        self.card.rowconfigure(self._scroll_row, weight=1)
+        self.list_container = ctk.CTkFrame(
+            self.card,
+            fg_color=THEME["surface_alt"],
+            corner_radius=8,
+            border_width=1,
+            border_color=THEME["border"],
+        )
+        self.list_container.grid(row=self._scroll_row, column=0, sticky="nsew", padx=18, pady=(0, 8))
+        self.list_container.rowconfigure(0, weight=1)
+        self.list_container.columnconfigure(0, weight=1)
+
+        try:
+            scale = float(self._get_window_scaling() or 1.0)
+        except Exception:
+            scale = 1.0
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.layout("YTSniper.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        style.layout(
+            "YTSniper.Treeview.Item",
+            [("Treeitem.padding", {"sticky": "nswe", "children": [("Treeitem.image", {"sticky": ""})]})],
+        )
+        style.configure(
+            "YTSniper.Treeview",
+            background=THEME["surface_alt"],
+            fieldbackground=THEME["surface_alt"],
+            foreground=THEME["text"],
+            rowheight=max(28, int(round(30 * scale))),
+            borderwidth=0,
+            relief="flat",
+            indent=0,
+            font=("Segoe UI", 10),
+        )
+        style.map(
+            "YTSniper.Treeview",
+            background=[("selected", THEME["secondary"])],
+            foreground=[("selected", THEME["text"])],
+        )
+
+        self._img_checked, self._img_unchecked = _create_checkbox_icons(self, scale)
+
+        self.tree = ttk.Treeview(
+            self.list_container,
+            columns=("title", "duration"),
+            show="tree",
+            selectmode="browse",
+            style="YTSniper.Treeview",
+        )
+        self.tree.column(
+            "#0",
+            width=int(round(36 * scale)),
+            minwidth=30,
+            stretch=False,
+            anchor="center",
+        )
+        self.tree.column(
+            "title",
+            width=int(round(440 * scale)),
+            minwidth=200,
+            stretch=True,
+            anchor="w",
+        )
+        self.tree.column(
+            "duration",
+            width=int(round(74 * scale)),
+            minwidth=58,
+            stretch=False,
+            anchor="e",
+        )
+        self.tree.tag_configure("checked", foreground=THEME["text"], background=THEME["surface_alt"])
+        self.tree.tag_configure("unchecked", foreground=THEME["text_muted"], background=THEME["surface_alt"])
+        self.tree.tag_configure("empty", foreground=THEME["text_muted"], background=THEME["surface_alt"])
+
+        self.list_scrollbar = ctk.CTkScrollbar(
+            self.list_container,
+            orientation="vertical",
+            command=self.tree.yview,
+            fg_color="transparent",
+            button_color=THEME["secondary"],
+            button_hover_color=THEME["secondary_hover"],
+        )
+        self.tree.configure(yscrollcommand=self.list_scrollbar.set)
+        self.tree.grid(row=0, column=0, sticky="nsew", padx=(6, 2), pady=4)
+        self.list_scrollbar.grid(row=0, column=1, sticky="ns", padx=(0, 4), pady=4)
+
+        self.tree.bind("<Button-1>", self._on_tree_click)
+        self.tree.bind("<space>", self._on_tree_space)
+        row_idx += 1
+
+        self.page_nav_bar = ctk.CTkFrame(self.card, fg_color="transparent")
+        self.page_nav_bar.grid(row=row_idx, column=0, sticky="ew", padx=18, pady=(0, 10))
+        self.page_nav_bar.columnconfigure(2, weight=1)
+        row_idx += 1
+
+        self.first_page_btn = ctk.CTkButton(
+            self.page_nav_bar,
+            text="«",
+            width=30,
+            height=26,
+            fg_color=THEME["surface_alt"],
+            hover_color=THEME["secondary"],
+            border_width=1,
+            border_color=THEME["border"],
+            text_color=THEME["text"],
+            text_color_disabled=THEME["text_muted"],
+            font=ctk.CTkFont(size=12),
+            command=lambda: self.go_to_page(0),
+        )
+        self.first_page_btn.grid(row=0, column=0, padx=(0, 4))
+
+        self.prev_page_btn = ctk.CTkButton(
+            self.page_nav_bar,
+            text=t("dialog.playlist_select.btn_prev_page"),
+            width=96,
+            height=26,
+            fg_color=THEME["surface_alt"],
+            hover_color=THEME["secondary"],
+            border_width=1,
+            border_color=THEME["border"],
+            text_color=THEME["text"],
+            text_color_disabled=THEME["text_muted"],
+            font=ctk.CTkFont(size=11),
+            command=self.prev_page,
+        )
+        self.prev_page_btn.grid(row=0, column=1, padx=(0, 6))
+
+        page_center = ctk.CTkFrame(self.page_nav_bar, fg_color="transparent")
+        page_center.grid(row=0, column=2, padx=6)
+
+        self.page_prefix_lbl = ctk.CTkLabel(
+            page_center,
+            text=t("dialog.playlist_select.page_prefix"),
+            font=ctk.CTkFont(size=12),
+            text_color=THEME["text_muted"],
+        )
+        self.page_prefix_lbl.pack(side="left", padx=(0, 4))
+
+        self.page_entry_var = tk.StringVar(value="1")
+        self.page_entry = ctk.CTkEntry(
+            page_center,
+            textvariable=self.page_entry_var,
+            width=48,
+            height=24,
+            justify="center",
+            fg_color=THEME["surface_alt"],
+            border_color=THEME["border"],
+            text_color=THEME["text"],
+            font=ctk.CTkFont(size=12),
+        )
+        self.page_entry.pack(side="left", padx=(0, 4))
+        self.page_entry.bind("<Return>", self._on_page_entry_commit)
+        self.page_entry.bind("<KP_Enter>", self._on_page_entry_commit)
+        self.page_entry.bind("<Escape>", self._on_page_entry_cancel)
+        self.page_entry.bind("<FocusOut>", self._on_page_entry_focus_out)
+        self.page_entry.bind("<FocusIn>", lambda _e: self.page_entry.select_range(0, "end"))
+
+        self.page_suffix_lbl = ctk.CTkLabel(
+            page_center,
+            text="",
+            font=ctk.CTkFont(size=12),
+            text_color=THEME["text_muted"],
+        )
+        self.page_suffix_lbl.pack(side="left")
+
+        self.bind("<Escape>", self._on_dialog_escape)
+        self.bind("<Button-1>", self._on_dialog_click, add="+")
+
+        self.next_page_btn = ctk.CTkButton(
+            self.page_nav_bar,
+            text=t("dialog.playlist_select.btn_next_page"),
+            width=96,
+            height=26,
+            fg_color=THEME["surface_alt"],
+            hover_color=THEME["secondary"],
+            border_width=1,
+            border_color=THEME["border"],
+            text_color=THEME["text"],
+            text_color_disabled=THEME["text_muted"],
+            font=ctk.CTkFont(size=11),
+            command=self.next_page,
+        )
+        self.next_page_btn.grid(row=0, column=3, padx=(6, 4))
+
+        self.last_page_btn = ctk.CTkButton(
+            self.page_nav_bar,
+            text="»",
+            width=30,
+            height=26,
+            fg_color=THEME["surface_alt"],
+            hover_color=THEME["secondary"],
+            border_width=1,
+            border_color=THEME["border"],
+            text_color=THEME["text"],
+            text_color_disabled=THEME["text_muted"],
+            font=ctk.CTkFont(size=12),
+            command=lambda: self.go_to_page(self.total_pages - 1),
+        )
+        self.last_page_btn.grid(row=0, column=4)
+        self.page_nav_bar.grid_remove()
 
         footer = ctk.CTkFrame(self.card, fg_color="transparent")
-        footer.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 16))
+        footer.grid(row=row_idx, column=0, sticky="ew", padx=18, pady=(0, 16))
 
         self.cancel_btn = ctk.CTkButton(
             footer,
@@ -1947,28 +2403,822 @@ class PlaylistSelectDialog(_RevealDarkModal):
         )
         self.continue_btn.pack(side="right")
 
+        self._render_active_tab(playlist_meta.entries, has_more=initial_has_more)
+        self._refresh_localize_availability()
+        if (
+            self.localize_var.get()
+            and not self._localize_blocked_by_cooldown
+            and not self._tab_localize_disabled_show_all.get(self._active_tab)
+            and self._on_localize_entry is not None
+        ):
+            self._on_localize_toggled()
+
+    @property
+    def total_pages(self) -> int:
+        return max(1, (len(self._entry_vars) + self._PAGE_SIZE - 1) // self._PAGE_SIZE)
+
+    @property
+    def current_page(self) -> int:
+        return self._current_page
+
+    @staticmethod
+    def _entry_key(entry: PlaylistEntry) -> str:
+        return (entry.url or entry.id or entry.title).strip()
+
+    def _cancel_poll_timer(self) -> None:
+        if self._poll_after_id is not None:
+            try:
+                self.after_cancel(self._poll_after_id)
+            except Exception:
+                pass
+            self._poll_after_id = None
+
+    def _ensure_poll_timer(self) -> None:
+        if self._poll_after_id is None and not self._destroyed:
+            try:
+                if self.winfo_exists():
+                    self._poll_after_id = self.after(15, self._poll_results)
+            except Exception:
+                pass
+
+    def _poll_results(self) -> None:
+        self._poll_after_id = None
+        if self._destroyed:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        while True:
+            try:
+                item = self._result_queue.get_nowait()
+            except queue.Empty:
+                break
+            kind = item[0]
+            if kind == "load_all":
+                _kind, gen, tab_name, target_url, meta, err = item
+                if gen != self._load_gen:
+                    continue
+                self._set_controls_loading(False)
+                if err is not None or meta is None:
+                    self.show_all_var.set(False)
+                    self.showing_first_lbl.configure(text=t("dialog.playlist_select.showing_first_50"))
+                    continue
+                self._tab_state[tab_name] = {
+                    "url": target_url,
+                    "entries": list(meta.entries),
+                    "has_more": False,
+                    "loaded_all": True,
+                    "page": 0,
+                }
+                if self._active_tab == tab_name:
+                    self._render_active_tab(list(meta.entries), has_more=False, page=0)
+                    if (
+                        self.localize_var.get()
+                        and not self._tab_localize_disabled_show_all.get(tab_name)
+                        and not self._tab_used_tier2.get(tab_name)
+                        and self._on_check_tier1_entry is not None
+                    ):
+                        self._start_list_localization(tier1_only=True)
+            elif kind == "switch_tab":
+                _kind, gen, tab_name, payload, meta, err = item
+                if gen != self._load_gen:
+                    continue
+                prev_tab, tab_url = payload
+                self._set_controls_loading(False)
+                if err is not None or meta is None:
+                    self._active_tab = prev_tab
+                    self._refresh_tab_buttons()
+                    prev_state = self._tab_state.get(prev_tab)
+                    if prev_state is not None:
+                        self._render_active_tab(
+                            list(prev_state["entries"]),
+                            has_more=bool(prev_state.get("has_more")),
+                            page=int(prev_state.get("page", 0)),
+                        )
+                    continue
+                has_more = bool(
+                    meta.has_more_entries
+                    or (
+                        meta.playlist_limit_applied is not None
+                        and meta.playlist_limit_applied > 0
+                        and len(meta.entries) >= meta.playlist_limit_applied
+                    )
+                )
+                self._tab_state[tab_name] = {
+                    "url": tab_url,
+                    "entries": list(meta.entries),
+                    "has_more": has_more,
+                    "loaded_all": (not has_more) and meta.playlist_limit_applied is None,
+                    "page": 0,
+                }
+                self._render_active_tab(list(meta.entries), has_more=has_more, page=0)
+                self._refresh_localize_availability()
+                if (
+                    self.localize_var.get()
+                    and not self._localize_blocked_by_cooldown
+                    and not self._tab_localize_disabled_show_all.get(tab_name)
+                    and self._on_localize_entry is not None
+                ):
+                    self._start_list_localization(tier1_only=False)
+            elif kind == "localize_item":
+                _kind, lgen, tab_name, key, new_title, tier_used = item
+                if lgen != self._localize_gen:
+                    continue
+                if tier_used not in ("tier1", "original"):
+                    self._tab_used_tier2[tab_name] = True
+                self._localized_titles[key] = (new_title, tier_used)
+                if tab_name == self._active_tab and self.localize_var.get():
+                    self._apply_row_title(key, new_title)
+            elif kind == "localize_done":
+                _kind, lgen, tab_name, any_localized, used_tier2, rate_limit_hhmm = item
+                if lgen != self._localize_gen:
+                    continue
+                self._localize_active = False
+                if used_tier2:
+                    self._tab_used_tier2[tab_name] = True
+                if rate_limit_hhmm and not any_localized:
+                    self._localize_blocked_by_cooldown = True
+                    self.localize_var.set(False)
+                    self.localize_titles_enabled = False
+                    self._set_localize_switch_ui(
+                        enabled=False,
+                        hint=format_tier2_cooldown_hint(fallback_hhmm=rate_limit_hhmm),
+                    )
+                    self._revert_visible_titles()
+            elif kind == "cooldown_probe":
+                _kind, lgen, tab_name, t1_found = item
+                if lgen != self._localize_gen or tab_name != self._active_tab:
+                    continue
+                cd_active, _cd_hhmm, _exp_today = get_tier2_cooldown_details()
+                if cd_active and not t1_found:
+                    self._localize_blocked_by_cooldown = True
+                    self.localize_var.set(False)
+                    self.localize_titles_enabled = False
+                    self._set_localize_switch_ui(
+                        enabled=False,
+                        hint=format_tier2_cooldown_hint(),
+                    )
+                    self._revert_visible_titles()
+                else:
+                    self._localize_blocked_by_cooldown = False
+                    self._set_localize_switch_ui(
+                        enabled=not self._tab_localize_disabled_show_all.get(tab_name, False),
+                        hint="",
+                    )
+        if (self._loading_active or self._localize_active) and not self._destroyed:
+            self._ensure_poll_timer()
+
+    def _refresh_tab_buttons(self) -> None:
+        for tab_name, btn in self.tab_buttons.items():
+            active = tab_name == self._active_tab
+            btn.configure(
+                fg_color=THEME["accent"] if active else THEME["secondary"],
+                hover_color=THEME["accent_hover"] if active else THEME["secondary_hover"],
+                font=self._tab_font_active if active else self._tab_font_inactive,
+            )
+
+    def _set_controls_loading(self, loading: bool, status_text: str = "") -> None:
+        self._loading_active = loading
+        state = "disabled" if loading else "normal"
+        try:
+            self.select_all_btn.configure(state=state)
+            self.deselect_all_btn.configure(state=state)
+            self.show_all_cb.configure(state=state)
+            sw_disabled = (
+                loading
+                or self._localize_blocked_by_cooldown
+                or self._tab_localize_disabled_show_all.get(self._active_tab, False)
+            )
+            self.localize_switch.configure(state="disabled" if sw_disabled else "normal")
+            for btn in self.tab_buttons.values():
+                btn.configure(state=state)
+            self.cancel_btn.configure(state="normal")
+            if loading:
+                self.first_page_btn.configure(state="disabled")
+                self.prev_page_btn.configure(state="disabled")
+                self.next_page_btn.configure(state="disabled")
+                self.last_page_btn.configure(state="disabled")
+                self.page_entry.configure(state="disabled")
+                self.continue_btn.configure(
+                    state="disabled",
+                    fg_color=THEME["secondary"],
+                    hover_color=THEME["secondary"],
+                    text_color_disabled=THEME["text_muted"],
+                )
+                if status_text:
+                    self.showing_first_lbl.configure(text=status_text)
+                    self.pagination_bar.grid()
+            else:
+                self._refresh_page_nav()
+                self._refresh_selection_state()
+        except Exception:
+            pass
+
+    def _sync_selection_memory(self) -> None:
+        for entry, var in self._entry_vars:
+            key = self._entry_key(entry)
+            checked = bool(var.get())
+            self._known_choices_by_key[key] = checked
+            if checked:
+                self._selected_by_key[key] = entry
+            else:
+                self._selected_by_key.pop(key, None)
+
+    def _set_localize_switch_ui(self, *, enabled: bool, hint: str = "") -> None:
+        try:
+            self.localize_switch.configure(state="normal" if enabled else "disabled")
+            if hint:
+                self.localize_hint_lbl.configure(text=hint)
+                self.localize_hint_lbl.grid()
+            else:
+                self.localize_hint_lbl.configure(text="")
+                self.localize_hint_lbl.grid_remove()
+        except Exception:
+            pass
+
+    def get_displayed_row_title(self, key: str) -> str | None:
+        iid = self._key_to_iid.get(key)
+        if iid is None:
+            return None
+        try:
+            if self.tree.exists(iid):
+                return str(self.tree.set(iid, "title"))
+        except Exception:
+            pass
+        return None
+
+    def _apply_row_title(self, key: str, display_title: str) -> None:
+        iid = self._key_to_iid.get(key)
+        if iid is None:
+            return
+        item = self._iid_to_entry.get(iid)
+        if item is None:
+            return
+        _entry, _choice_var, idx = item
+        try:
+            if self.tree.exists(iid):
+                self.tree.set(iid, "title", f"{idx}. {display_title}")
+        except Exception:
+            pass
+
+    def _revert_visible_titles(self) -> None:
+        for key in list(self._key_to_iid.keys()):
+            orig = self._original_titles.get(key, "")
+            self._apply_row_title(key, orig)
+
+    def _refresh_localize_availability(self) -> None:
+        tab_name = self._active_tab
+        if self._tab_localize_disabled_show_all.get(tab_name, False):
+            self.localize_var.set(False)
+            self.localize_titles_enabled = False
+            self._set_localize_switch_ui(enabled=False, hint="")
+            return
+        cd_active, _cd_hhmm, _exp_today = get_tier2_cooldown_details()
+        if not cd_active:
+            self._localize_blocked_by_cooldown = False
+            self._set_localize_switch_ui(enabled=True, hint="")
+            return
+        if self._on_check_tier1_entry is None:
+            self._localize_blocked_by_cooldown = True
+            self.localize_var.set(False)
+            self.localize_titles_enabled = False
+            self._set_localize_switch_ui(enabled=False, hint=format_tier2_cooldown_hint())
+            return
+        lang = get_language()
+        candidate = next(
+            (e for e, _v in self._entry_vars if not is_title_in_locale(self._original_titles.get(self._entry_key(e), e.title), lang)),
+            None,
+        )
+        if candidate is None:
+            self._localize_blocked_by_cooldown = False
+            self._set_localize_switch_ui(enabled=True, hint="")
+            return
+        self._localize_gen += 1
+        lgen = self._localize_gen
+        self._localize_active = True
+        self._ensure_poll_timer()
+
+        def probe() -> None:
+            found = False
+            try:
+                t1_title, _t1_thumb = self._on_check_tier1_entry(candidate, lang)
+                orig = self._original_titles.get(self._entry_key(candidate), candidate.title)
+                found = bool(t1_title and t1_title.strip().casefold() != orig.strip().casefold())
+            except Exception:
+                found = False
+            self._result_queue.put(("cooldown_probe", lgen, tab_name, found))
+
+        threading.Thread(target=probe, daemon=True).start()
+
+    def _start_list_localization(self, *, tier1_only: bool = False) -> None:
+        if self._tab_localize_disabled_show_all.get(self._active_tab, False):
+            return
+        if tier1_only and self._on_check_tier1_entry is None:
+            return
+        if (not tier1_only) and self._on_localize_entry is None:
+            return
+        lang = get_language()
+        tab_name = self._active_tab
+        start = self._current_page * self._PAGE_SIZE
+        end = min(len(self._entry_vars), start + self._PAGE_SIZE)
+        entries_snapshot = [e for e, _v in self._entry_vars[start:end]]
+        if not entries_snapshot:
+            return
+        self._localize_gen += 1
+        lgen = self._localize_gen
+        self._localize_active = True
+        self._ensure_poll_timer()
+
+        def work() -> None:
+            any_localized = False
+            used_tier2 = bool(self._tab_used_tier2.get(tab_name, False))
+            rate_limit_hhmm: str | None = None
+            for entry in entries_snapshot:
+                if self._destroyed or lgen != self._localize_gen:
+                    return
+                key = self._entry_key(entry)
+                orig = self._original_titles.get(key, entry.title)
+                if key in self._localized_titles:
+                    cached_title, cached_tier = self._localized_titles[key]
+                    if cached_title and cached_title != orig:
+                        any_localized = True
+                        if cached_tier not in ("tier1", "original"):
+                            used_tier2 = True
+                        self._result_queue.put(("localize_item", lgen, tab_name, key, cached_title, cached_tier))
+                    continue
+                if is_title_in_locale(orig, lang):
+                    continue
+                try:
+                    if tier1_only:
+                        t1_title, _t1_thumb = self._on_check_tier1_entry(entry, lang)
+                        if t1_title and t1_title.strip().casefold() != orig.strip().casefold():
+                            any_localized = True
+                            self._result_queue.put(("localize_item", lgen, tab_name, key, t1_title, "tier1"))
+                    else:
+                        res = self._on_localize_entry(entry, lang)
+                        if res is not None:
+                            tier_used = str(res.tier_used or "original")
+                            if tier_used not in ("tier1", "original"):
+                                used_tier2 = True
+                            if res.title and res.title.strip().casefold() != orig.strip().casefold():
+                                any_localized = True
+                                self._result_queue.put(("localize_item", lgen, tab_name, key, res.title, tier_used))
+                            if res.rate_limited_until:
+                                rate_limit_hhmm = res.rate_limited_until
+                                break
+                except Exception:
+                    continue
+            self._result_queue.put(("localize_done", lgen, tab_name, any_localized, used_tier2, rate_limit_hhmm))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_localize_toggled(self) -> None:
+        tab_name = self._active_tab
+        if self._tab_localize_disabled_show_all.get(tab_name, False) or self._localize_blocked_by_cooldown:
+            self.localize_var.set(False)
+            self.localize_titles_enabled = False
+            return
+        enabled = bool(self.localize_var.get())
+        self.localize_titles_enabled = enabled
+        if not enabled:
+            self._localize_gen += 1
+            self._localize_active = False
+            self._revert_visible_titles()
+            return
+        if self._on_localize_entry is not None:
+            self._start_list_localization(tier1_only=False)
+        elif self._on_check_tier1_entry is not None:
+            self._start_list_localization(tier1_only=True)
+
+    def _clear_scroll_widgets(self) -> None:
+        self._iid_to_entry.clear()
+        self._key_to_iid.clear()
+        try:
+            children = self.tree.get_children()
+            if children:
+                self.tree.delete(*children)
+        except Exception:
+            pass
+
+    def _sync_visible_checkmarks(self) -> None:
+        for iid, (_entry, choice_var, _idx) in self._iid_to_entry.items():
+            checked = choice_var.get()
+            try:
+                if self.tree.exists(iid):
+                    self.tree.item(
+                        iid,
+                        image=self._img_checked if checked else self._img_unchecked,
+                        tags=("checked",) if checked else ("unchecked",),
+                    )
+            except Exception:
+                pass
+
+    def _toggle_entry_by_iid(self, iid: str) -> None:
+        item = self._iid_to_entry.get(iid)
+        if item is None:
+            return
+        entry, choice_var, _idx = item
+        new_checked = not choice_var.get()
+        choice_var.set(new_checked)
+        key = self._entry_key(entry)
+        self._known_choices_by_key[key] = new_checked
+        if new_checked:
+            self._selected_by_key[key] = entry
+        else:
+            self._selected_by_key.pop(key, None)
+        try:
+            if self.tree.exists(iid):
+                self.tree.item(
+                    iid,
+                    image=self._img_checked if new_checked else self._img_unchecked,
+                    tags=("checked",) if new_checked else ("unchecked",),
+                )
+        except Exception:
+            pass
         self._refresh_selection_state()
 
+    def _on_tree_click(self, event) -> str | None:
+        try:
+            self.tree.focus_set()
+        except Exception:
+            pass
+        try:
+            iid = self.tree.identify_row(event.y)
+        except Exception:
+            iid = ""
+        if iid and iid in self._iid_to_entry:
+            try:
+                self.tree.focus(iid)
+                self.tree.selection_set(iid)
+            except Exception:
+                pass
+            self._toggle_entry_by_iid(iid)
+            return "break"
+        return None
+
+    def _on_tree_space(self, _event=None) -> str | None:
+        iid = ""
+        try:
+            iid = self.tree.focus()
+            if not iid:
+                sel = self.tree.selection()
+                if sel:
+                    iid = sel[0]
+        except Exception:
+            iid = ""
+        if iid and iid in self._iid_to_entry:
+            self._toggle_entry_by_iid(iid)
+            return "break"
+        return None
+
+    def _is_page_entry_widget(self, widget) -> bool:
+        if widget is None:
+            return False
+        entry_inner = getattr(self.page_entry, "_entry", None)
+        if widget is self.page_entry or widget is entry_inner:
+            return True
+        try:
+            return str(widget).startswith(str(self.page_entry) + ".")
+        except Exception:
+            return False
+
+    def _sync_page_entry_text(self) -> None:
+        self.page_entry_var.set(str(self._current_page + 1))
+
+    def _on_dialog_click(self, event) -> None:
+        clicked = getattr(event, "widget", None)
+        if self._is_page_entry_widget(clicked):
+            return
+        try:
+            focused = self.focus_get()
+        except Exception:
+            focused = None
+        if self._is_page_entry_widget(focused):
+            try:
+                self.tree.focus_set()
+            except Exception:
+                pass
+
+    def _on_dialog_escape(self, _event=None) -> str:
+        try:
+            focused = self.focus_get()
+        except Exception:
+            focused = None
+        if self._is_page_entry_widget(focused):
+            return self._on_page_entry_cancel()
+        self._finish("cancel")
+        return "break"
+
+    def _on_page_entry_commit(self, _event=None) -> str:
+        if self._loading_active or self.total_pages <= 1:
+            self._sync_page_entry_text()
+            return "break"
+        raw = self.page_entry_var.get().strip()
+        try:
+            parsed = int(raw)
+        except ValueError:
+            self._committing_page_entry = True
+            try:
+                self._sync_page_entry_text()
+                try:
+                    self.tree.focus_set()
+                except Exception:
+                    pass
+            finally:
+                self._committing_page_entry = False
+            return "break"
+        clamped = max(1, min(parsed, self.total_pages))
+        self._committing_page_entry = True
+        try:
+            self.go_to_page(clamped - 1)
+            self._sync_page_entry_text()
+            try:
+                self.tree.focus_set()
+            except Exception:
+                pass
+        finally:
+            self._committing_page_entry = False
+        return "break"
+
+    def _on_page_entry_cancel(self, _event=None) -> str:
+        self._committing_page_entry = True
+        try:
+            self._sync_page_entry_text()
+            try:
+                self.tree.focus_set()
+            except Exception:
+                pass
+        finally:
+            self._committing_page_entry = False
+        return "break"
+
+    def _on_page_entry_focus_out(self, _event=None) -> None:
+        if not self._committing_page_entry:
+            self._sync_page_entry_text()
+
+    def _refresh_page_nav(self) -> None:
+        total = len(self._entry_vars)
+        if total <= self._PAGE_SIZE:
+            self.page_entry_var.set("1")
+            self.page_entry.configure(state="disabled")
+            self.page_nav_bar.grid_remove()
+            return
+        pages = self.total_pages
+        self._current_page = max(0, min(self._current_page, pages - 1))
+        start = self._current_page * self._PAGE_SIZE
+        end = min(total, start + self._PAGE_SIZE)
+        self._sync_page_entry_text()
+        self.page_suffix_lbl.configure(
+            text=t(
+                "dialog.playlist_select.page_suffix",
+                pages=pages,
+                start=start + 1,
+                end=end,
+                total=total,
+            )
+        )
+        self.page_entry.configure(state="disabled" if self._loading_active else "normal")
+        self.page_nav_bar.grid()
+        prev_disabled = self._loading_active or self._current_page <= 0
+        next_disabled = self._loading_active or self._current_page >= pages - 1
+        prev_state = "disabled" if prev_disabled else "normal"
+        next_state = "disabled" if next_disabled else "normal"
+        self.first_page_btn.configure(state=prev_state)
+        self.prev_page_btn.configure(state=prev_state)
+        self.next_page_btn.configure(state=next_state)
+        self.last_page_btn.configure(state=next_state)
+
+    def _render_current_page(self) -> None:
+        self._clear_scroll_widgets()
+        try:
+            self.tree.yview_moveto(0.0)
+        except Exception:
+            pass
+        if not self._entry_vars:
+            self.tree.insert(
+                "",
+                "end",
+                iid="__empty__",
+                text="",
+                image="",
+                values=(t("dialog.playlist_select.tab_empty"), ""),
+                tags=("empty",),
+            )
+        else:
+            pages = self.total_pages
+            self._current_page = max(0, min(self._current_page, pages - 1))
+            start = self._current_page * self._PAGE_SIZE
+            end = min(len(self._entry_vars), start + self._PAGE_SIZE)
+            for global_i in range(start, end):
+                entry, choice_var = self._entry_vars[global_i]
+                global_idx = global_i + 1
+                key = self._entry_key(entry)
+                display_title = self._original_titles.get(key, entry.title)
+                if self.localize_var.get() and key in self._localized_titles:
+                    display_title = self._localized_titles[key][0]
+                checked = choice_var.get()
+                iid = f"row_{global_i}"
+                self.tree.insert(
+                    "",
+                    "end",
+                    iid=iid,
+                    text="",
+                    image=self._img_checked if checked else self._img_unchecked,
+                    values=(f"{global_idx}. {display_title}", entry.duration_text or ""),
+                    tags=("checked",) if checked else ("unchecked",),
+                )
+                self._iid_to_entry[iid] = (entry, choice_var, global_idx)
+                self._key_to_iid[key] = iid
+        self._refresh_page_nav()
+
+    def go_to_page(self, page_idx: int) -> None:
+        if self._loading_active:
+            return
+        target = max(0, min(int(page_idx), self.total_pages - 1))
+        if target == self._current_page:
+            return
+        self._sync_selection_memory()
+        self._current_page = target
+        tab_state = self._tab_state.get(self._active_tab)
+        if tab_state is not None:
+            tab_state["page"] = target
+        self._render_current_page()
+        if (
+            self.localize_var.get()
+            and not self._localize_blocked_by_cooldown
+            and not self._tab_localize_disabled_show_all.get(self._active_tab, False)
+        ):
+            t_state = self._tab_state.get(self._active_tab) or {}
+            tier1_only = bool(t_state.get("loaded_all")) or (self._on_localize_entry is None)
+            self._start_list_localization(tier1_only=tier1_only)
+
+    def prev_page(self) -> None:
+        self.go_to_page(self._current_page - 1)
+
+    def next_page(self) -> None:
+        self.go_to_page(self._current_page + 1)
+
+    def _render_active_tab(self, entries: list[PlaylistEntry], *, has_more: bool, page: int = 0) -> None:
+        self._clear_scroll_widgets()
+        self._entry_vars = []
+        for entry in entries:
+            key = self._entry_key(entry)
+            self._original_titles.setdefault(key, entry.title)
+            checked = self._known_choices_by_key.get(key, self.default_select_all)
+            self._known_choices_by_key[key] = checked
+            if checked:
+                self._selected_by_key[key] = entry
+            else:
+                self._selected_by_key.pop(key, None)
+            self._entry_vars.append((entry, _EntryChoiceVar(checked)))
+
+        self._current_page = max(0, min(int(page), self.total_pages - 1))
+        tab_state = self._tab_state.get(self._active_tab)
+        if tab_state is not None:
+            tab_state["page"] = self._current_page
+
+        if has_more:
+            self.showing_first_lbl.configure(text=t("dialog.playlist_select.showing_first_50"))
+            self.show_all_var.set(False)
+            self.pagination_bar.grid()
+        else:
+            self.show_all_var.set(False)
+            self.pagination_bar.grid_remove()
+
+        self._render_current_page()
+        self._refresh_tab_buttons()
+        self._refresh_selection_state()
+
+    def _on_single_entry_toggled(self, entry: PlaylistEntry, choice_var: _EntryChoiceVar) -> None:
+        key = self._entry_key(entry)
+        checked = bool(choice_var.get())
+        self._known_choices_by_key[key] = checked
+        if checked:
+            self._selected_by_key[key] = entry
+        else:
+            self._selected_by_key.pop(key, None)
+        self._refresh_selection_state()
+
+    def _on_entry_toggled(self) -> None:
+        self._sync_selection_memory()
+        self._sync_visible_checkmarks()
+        self._refresh_selection_state()
+
+    def _on_show_all_toggled(self) -> None:
+        if not self.show_all_var.get() or self._loading_active:
+            return
+        state = self._tab_state.get(self._active_tab)
+        if not state or not state.get("has_more"):
+            return
+        loader = self._on_load_all
+        tab_loader = self._on_fetch_tab
+        if loader is None and tab_loader is None:
+            self.show_all_var.set(False)
+            return
+
+        target_url = str(state.get("url") or self._playlist_meta.url)
+        tab_name = self._active_tab
+        if self._tab_used_tier2.get(tab_name, False):
+            self._localize_gen += 1
+            self._localize_active = False
+            self._tab_localize_disabled_show_all[tab_name] = True
+            self.localize_var.set(False)
+            self.localize_titles_enabled = False
+            self._set_localize_switch_ui(enabled=False, hint="")
+            self._revert_visible_titles()
+        self._load_gen += 1
+        gen = self._load_gen
+        self._sync_selection_memory()
+        self._set_controls_loading(True, t("dialog.playlist_select.loading_all"))
+        self._ensure_poll_timer()
+
+        def work() -> None:
+            err: Exception | None = None
+            meta: VideoMetadata | None = None
+            try:
+                if self._channel_base_url and tab_loader is not None:
+                    meta = tab_loader(target_url, None)
+                elif loader is not None:
+                    meta = loader(target_url)
+                elif tab_loader is not None:
+                    meta = tab_loader(target_url, None)
+            except Exception as exc:  # noqa: BLE001
+                err = exc
+            self._result_queue.put(("load_all", gen, tab_name, target_url, meta, err))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def switch_tab(self, tab_name: str) -> None:
+        if self._loading_active or not self._channel_base_url or tab_name not in CHANNEL_TABS:
+            return
+        if tab_name == self._active_tab:
+            return
+        self._sync_selection_memory()
+        prev_state = self._tab_state.get(self._active_tab)
+        if prev_state is not None:
+            prev_state["page"] = self._current_page
+        cached = self._tab_state.get(tab_name)
+        if cached is not None:
+            self._active_tab = tab_name
+            self._render_active_tab(
+                list(cached["entries"]),
+                has_more=bool(cached.get("has_more")),
+                page=int(cached.get("page", 0)),
+            )
+            return
+        if self._on_fetch_tab is None:
+            return
+
+        tab_url = build_channel_tab_url(self._channel_base_url, tab_name)
+        self._load_gen += 1
+        gen = self._load_gen
+        prev_tab = self._active_tab
+        self._active_tab = tab_name
+        self._refresh_tab_buttons()
+        self._set_controls_loading(True, t("dialog.playlist_select.loading_tab"))
+        self._ensure_poll_timer()
+
+        def work() -> None:
+            err: Exception | None = None
+            meta: VideoMetadata | None = None
+            try:
+                meta = self._on_fetch_tab(tab_url, 50)
+            except Exception as exc:  # noqa: BLE001
+                err = exc
+            self._result_queue.put(("switch_tab", gen, tab_name, (prev_tab, tab_url), meta, err))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def get_selected_entries(self) -> list[PlaylistEntry]:
+        self._sync_selection_memory()
+        if self._channel_base_url:
+            return list(self._selected_by_key.values())
         return [entry for entry, var in self._entry_vars if var.get()]
 
     def select_all(self) -> None:
         for _entry, var in self._entry_vars:
             var.set(True)
+        self._sync_selection_memory()
+        self._sync_visible_checkmarks()
         self._refresh_selection_state()
 
     def deselect_all(self) -> None:
         for _entry, var in self._entry_vars:
             var.set(False)
+        self._sync_selection_memory()
+        self._sync_visible_checkmarks()
         self._refresh_selection_state()
 
     def _refresh_selection_state(self) -> None:
         total = len(self._entry_vars)
-        selected = sum(1 for _entry, var in self._entry_vars if var.get())
+        selected_tab = sum(1 for _entry, var in self._entry_vars if var.get())
+        total_selected = len(self._selected_by_key) if self._channel_base_url else selected_tab
         self.selected_count_lbl.configure(
-            text=t("dialog.playlist_select.selected_count", selected=selected, total=total)
+            text=t("dialog.playlist_select.selected_count", selected=selected_tab, total=total)
         )
-        if selected > 0:
+        if total_selected > 0:
             self.continue_btn.configure(
                 state="normal",
                 fg_color=THEME["accent"],
@@ -1987,5 +3237,35 @@ class PlaylistSelectDialog(_RevealDarkModal):
         chosen = self.get_selected_entries()
         if not chosen:
             return
+        self.localize_titles_enabled = bool(self.localize_var.get())
         self.selected_entries = chosen
         self._finish("ok")
+
+    def _finish(self, result: str) -> None:
+        self._load_gen += 1
+        self._localize_gen += 1
+        self._localize_active = False
+        self._cancel_poll_timer()
+        if self._loading_active and self._on_cancel_load is not None:
+            self._loading_active = False
+            try:
+                self._on_cancel_load()
+            except Exception:
+                pass
+        super()._finish(result)
+
+    def destroy(self) -> None:
+        self._load_gen += 1
+        self._localize_gen += 1
+        self._localize_active = False
+        self._cancel_poll_timer()
+        if self._loading_active and self._on_cancel_load is not None:
+            self._loading_active = False
+            try:
+                self._on_cancel_load()
+            except Exception:
+                pass
+        self._iid_to_entry.clear()
+        self._key_to_iid.clear()
+        self._entry_vars.clear()
+        super().destroy()

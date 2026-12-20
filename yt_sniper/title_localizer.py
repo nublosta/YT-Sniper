@@ -345,6 +345,43 @@ def _save_state_dict(path: Path, data: dict) -> None:
         pass
 
 
+def get_tier2_cooldown_details(
+    state_path: Path | None = None,
+    now: datetime | None = None,
+) -> tuple[bool, str | None, bool]:
+    """Return (is_active, 'HH:MM', expires_today) for the persisted 24-hour Tier 2 cooldown.
+
+    Clears stale (>= 24h) or malformed entries from state.json.
+    """
+    path = state_path if state_path is not None else get_state_path()
+    data = _load_state_dict(path)
+    if _STATE_KEY_TIER2_RATE_LIMITED_AT not in data:
+        return False, None, False
+
+    raw_ts = data.get(_STATE_KEY_TIER2_RATE_LIMITED_AT)
+    if not isinstance(raw_ts, str) or not raw_ts.strip():
+        data.pop(_STATE_KEY_TIER2_RATE_LIMITED_AT, None)
+        _save_state_dict(path, data)
+        return False, None, False
+
+    try:
+        recorded = datetime.fromisoformat(raw_ts.strip())
+    except ValueError:
+        data.pop(_STATE_KEY_TIER2_RATE_LIMITED_AT, None)
+        _save_state_dict(path, data)
+        return False, None, False
+
+    rec, cur = _normalize_dt_pair(recorded, now)
+    if cur - rec >= _COOLDOWN_DURATION:
+        data.pop(_STATE_KEY_TIER2_RATE_LIMITED_AT, None)
+        _save_state_dict(path, data)
+        return False, None, False
+
+    expires_at = rec + _COOLDOWN_DURATION
+    expires_today = expires_at.date() <= cur.date()
+    return True, rec.strftime("%H:%M"), expires_today
+
+
 def get_tier2_cooldown_state(
     state_path: Path | None = None,
     now: datetime | None = None,
@@ -353,31 +390,24 @@ def get_tier2_cooldown_state(
 
     Clears stale (>= 24h) or malformed entries from state.json.
     """
-    path = state_path if state_path is not None else get_state_path()
-    data = _load_state_dict(path)
-    if _STATE_KEY_TIER2_RATE_LIMITED_AT not in data:
-        return False, None
+    active, hhmm, _expires_today = get_tier2_cooldown_details(state_path=state_path, now=now)
+    return active, hhmm
 
-    raw_ts = data.get(_STATE_KEY_TIER2_RATE_LIMITED_AT)
-    if not isinstance(raw_ts, str) or not raw_ts.strip():
-        data.pop(_STATE_KEY_TIER2_RATE_LIMITED_AT, None)
-        _save_state_dict(path, data)
-        return False, None
 
-    try:
-        recorded = datetime.fromisoformat(raw_ts.strip())
-    except ValueError:
-        data.pop(_STATE_KEY_TIER2_RATE_LIMITED_AT, None)
-        _save_state_dict(path, data)
-        return False, None
-
-    rec, cur = _normalize_dt_pair(recorded, now)
-    if cur - rec >= _COOLDOWN_DURATION:
-        data.pop(_STATE_KEY_TIER2_RATE_LIMITED_AT, None)
-        _save_state_dict(path, data)
-        return False, None
-
-    return True, rec.strftime("%H:%M")
+def format_tier2_cooldown_hint(
+    state_path: Path | None = None,
+    now: datetime | None = None,
+    *,
+    fallback_hhmm: str | None = None,
+) -> str:
+    """Return localized relative-day cooldown hint ('today at HH:MM' / 'tomorrow at HH:MM')."""
+    active, hhmm, expires_today = get_tier2_cooldown_details(state_path=state_path, now=now)
+    if active and hhmm:
+        key = "media.localize_try_today" if expires_today else "media.localize_try_tomorrow"
+        return t(key, time=hhmm)
+    if fallback_hhmm:
+        return t("media.localize_try_tomorrow", time=fallback_hhmm)
+    return ""
 
 
 def record_tier2_rate_limit(

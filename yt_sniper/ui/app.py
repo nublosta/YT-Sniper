@@ -10,9 +10,15 @@ from typing import Callable
 
 import customtkinter as ctk
 
-from ..clipboard import short_url_title
+from ..clipboard import (
+    build_channel_tab_url,
+    classify_youtube_url,
+    extract_channel_base_and_tab,
+    short_url_title,
+)
 from ..config import THEME, AppConfig, get_icon_path
 from ..engine import (
+    DEFAULT_PLAYLIST_LIMIT,
     EngineError,
     UserCancelledError,
     YTDLPEngine,
@@ -34,7 +40,12 @@ from ..models import (
     VideoMetadata,
 )
 from ..queue_manager import DownloadQueueManager
-from ..title_localizer import get_tier2_cooldown_state, is_title_in_locale
+from ..title_localizer import (
+    fetch_localized_meta_tier1,
+    get_tier2_cooldown_state,
+    is_title_in_locale,
+    localize_video_metadata,
+)
 from ..tool_updater import run_background_auto_updates
 from .console_window import ConsoleLogWindow
 from .dialogs import (
@@ -777,6 +788,9 @@ class YTSniperApp(ctk.CTk):
     def fetch_metadata(self, url: str) -> None:
         if self._is_fetching:
             return
+        if classify_youtube_url(url) == "channel_playlists":
+            self.url_bar._show_validation_error("url.select_specific_playlist")
+            return
         if not self._ensure_critical_deps_or_prompt():
             return
         if self._playlist_wizard_active:
@@ -792,6 +806,9 @@ class YTSniperApp(ctk.CTk):
         self.log(t("log.fetching", url=url))
         localize_on = bool(self.media_card.localize_title_switch.get())
         target_lang = get_language()
+        url_kind = classify_youtube_url(url)
+        ch_info = extract_channel_base_and_tab(url) if (allow_playlist_flow and url_kind == "channel_root") else None
+        fetch_url = build_channel_tab_url(ch_info[0], "videos") if ch_info is not None else url
 
         def _is_stale() -> bool:
             return self._closing or gen != self._fetch_gen or token != self.media_card._token
@@ -801,13 +818,19 @@ class YTSniperApp(ctk.CTk):
             tier1_checked = False
             try:
                 meta = self.engine.fetch_metadata(
-                    url,
+                    fetch_url,
                     on_log=lambda l: self.ui_call(lambda line=l: None if _is_stale() else self.log(line)),
                     on_auth_required=lambda: False if _is_stale() else self._ask_auth_required(),
                     localize_title=localize_on,
                     target_lang=target_lang,
                     is_cancelled=lambda: self._closing or gen != self._fetch_gen,
+                    playlist_limit=DEFAULT_PLAYLIST_LIMIT,
                 )
+                if ch_info is not None:
+                    meta.is_playlist = True
+                    meta.is_show = False
+                    meta.playlist_kind = "channel_root"
+                    meta.url = ch_info[0]
                 if _is_stale():
                     return
                 if not meta.is_playlist:
@@ -892,21 +915,80 @@ class YTSniperApp(ctk.CTk):
         return PlaylistModeDialog(self, meta).show()
 
     def _prompt_playlist_selection(self, meta: VideoMetadata, mode: str) -> list[PlaylistEntry] | None:
-        dlg = PlaylistSelectDialog(self, meta, mode=mode)
+        is_ch_root = meta.playlist_kind == "channel_root"
+        env = self.config_.check_environment()
+        cookies_path = (
+            env.cookies_path
+            if (env.cookies_ok and env.cookies_path and env.cookies_path.is_file())
+            else None
+        )
+
+        def _localize_entry(entry: PlaylistEntry, target_lang: str):
+            return localize_video_metadata(
+                entry.url,
+                entry.title,
+                entry.thumbnail_url,
+                target_lang,
+                cookies_path=cookies_path,
+                on_log=None,
+            )
+
+        def _check_tier1_entry(entry: PlaylistEntry, target_lang: str):
+            return fetch_localized_meta_tier1(
+                entry.url,
+                target_lang,
+                cookies_path=cookies_path,
+                original_title=entry.title,
+                on_log=None,
+            )
+
+        dlg = PlaylistSelectDialog(
+            self,
+            meta,
+            mode=mode,
+            default_select_all=not is_ch_root,
+            channel_base_url=meta.url if is_ch_root else None,
+            on_load_all=lambda target_url: self.engine.fetch_metadata(
+                target_url,
+                on_log=lambda l: self.ui_call(lambda line=l: self.log(line)),
+                playlist_limit=None,
+                track_active=True,
+            ),
+            on_fetch_tab=lambda tab_url, limit: self.engine.fetch_metadata(
+                tab_url,
+                on_log=lambda l: self.ui_call(lambda line=l: self.log(line)),
+                playlist_limit=limit,
+                track_active=True,
+            ),
+            on_cancel_load=self.engine.cancel_fetch,
+            initial_localize_titles=bool(self.media_card.localize_title_switch.get()),
+            on_localize_entry=_localize_entry,
+            on_check_tier1_entry=_check_tier1_entry,
+        )
         if dlg.show() != "ok":
             return None
+        self.media_card.set_localize_titles_enabled(dlg.localize_titles_enabled)
         return list(dlg.selected_entries)
 
     def _handle_playlist_loaded(self, meta: VideoMetadata) -> None:
         count = meta.entry_count or len(meta.entries)
         self.log(t("log.playlist_loaded", title=meta.title, count=count))
-        if not meta.entries:
+        is_ch_root = meta.playlist_kind == "channel_root"
+        if not meta.entries and not is_ch_root:
             self.media_card.reset_preview(clear_url=False)
             return
         mode = self._prompt_playlist_mode(meta)
         if mode not in ("batch", "individual"):
             self.media_card.reset_preview(clear_url=False)
             self.log(t("log.playlist_cancelled"))
+            return
+        if is_ch_root:
+            selected = self._prompt_playlist_selection(meta, "individual")
+            if not selected:
+                self.media_card.reset_preview(clear_url=False)
+                self.log(t("log.playlist_cancelled"))
+                return
+            self._start_playlist_individual_wizard(selected)
             return
         selected = self._prompt_playlist_selection(meta, mode)
         if not selected:

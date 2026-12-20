@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Callable, Iterator
 
-from .clipboard import is_playlist_url, is_show_url, to_ytdlp_playlist_url
+from .clipboard import classify_youtube_url, is_flat_list_url, is_playlist_url, is_show_url, to_ytdlp_playlist_url
 from .config import AppConfig
 from .i18n import get_language, get_localized_language_name, t
 from .models import (
@@ -951,12 +951,30 @@ def _pick_best_thumb(data: dict) -> str | None:
     return None
 
 
-def _parse_playlist_metadata(url: str, data: dict) -> VideoMetadata:
+DEFAULT_PLAYLIST_LIMIT = 50
+
+
+def _parse_playlist_metadata(
+    url: str,
+    data: dict,
+    *,
+    playlist_limit: int | None = None,
+) -> VideoMetadata:
     raw_entries = data.get("entries") or []
-    entries: list[PlaylistEntry] = []
-    for idx, raw in enumerate(raw_entries, start=1):
+    flat_items: list[dict] = []
+    for raw in raw_entries:
         if not isinstance(raw, dict):
             continue
+        nested = raw.get("entries")
+        if isinstance(nested, list) and not raw.get("duration"):
+            for sub in nested:
+                if isinstance(sub, dict):
+                    flat_items.append(sub)
+            continue
+        flat_items.append(raw)
+
+    entries: list[PlaylistEntry] = []
+    for idx, raw in enumerate(flat_items, start=1):
         entry_id = str(raw.get("id") or "").strip()
         raw_url = str(raw.get("webpage_url") or raw.get("url") or "").strip()
         if raw_url.startswith(("http://", "https://")):
@@ -993,7 +1011,17 @@ def _parse_playlist_metadata(url: str, data: dict) -> VideoMetadata:
         or (entries[0].channel if entries and entries[0].channel else "YouTube")
     )
     total_dur = sum(e.duration_seconds for e in entries if e.duration_seconds) or None
-    show_flag = is_show_url(url)
+    url_kind = classify_youtube_url(url)
+    show_flag = url_kind == "show" or is_show_url(url)
+    if show_flag:
+        playlist_kind = "show"
+    elif url_kind == "channel_tab":
+        playlist_kind = "channel_tab"
+    elif url_kind == "channel_root":
+        playlist_kind = "channel_root"
+    else:
+        playlist_kind = "playlist"
+    has_more = bool(playlist_limit is not None and playlist_limit > 0 and len(entries) >= playlist_limit)
     return VideoMetadata(
         url=url,
         title=str(data.get("title") or "").strip() or "Playlist",
@@ -1007,23 +1035,30 @@ def _parse_playlist_metadata(url: str, data: dict) -> VideoMetadata:
         subtitles=[],
         is_playlist=True,
         is_show=show_flag,
-        playlist_kind="show" if show_flag else "playlist",
+        playlist_kind=playlist_kind,
         entry_count=len(entries),
         entries=entries,
+        playlist_limit_applied=playlist_limit,
+        has_more_entries=has_more,
     )
 
 
 _LIVE_TITLE_TS_RE = re.compile(r"\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}$")
 
 
-def parse_metadata(url: str, data: dict) -> VideoMetadata:
+def parse_metadata(
+    url: str,
+    data: dict,
+    *,
+    playlist_limit: int | None = None,
+) -> VideoMetadata:
     formats = data.get("formats") or []
     raw_entries = data.get("entries")
     is_pl = str(data.get("_type") or "").lower() == "playlist" or (
         isinstance(raw_entries, list) and len(raw_entries) > 0 and not formats
     )
     if is_pl:
-        return _parse_playlist_metadata(url, data)
+        return _parse_playlist_metadata(url, data, playlist_limit=playlist_limit)
     thumb = data.get("thumbnail")
     if not thumb:
         for t in reversed(data.get("thumbnails") or []):
@@ -1229,26 +1264,45 @@ class YTDLPEngine:
         self._terminate_proc(proc)
         return True
 
+    def build_metadata_command(
+        self,
+        url: str,
+        use_cookies: bool = False,
+        *,
+        playlist_limit: int | None = DEFAULT_PLAYLIST_LIMIT,
+    ) -> list[str]:
+        if is_flat_list_url(url):
+            fetch_url = to_ytdlp_playlist_url(url)
+            cmd = self._base_cmd(use_cookies=use_cookies) + [
+                "--flat-playlist", "-J", "--no-warnings",
+            ]
+            if playlist_limit is not None and playlist_limit > 0:
+                cmd += ["--playlist-end", str(int(playlist_limit))]
+            cmd.append(fetch_url)
+            return cmd
+        return self._base_cmd(use_cookies=use_cookies) + [
+            "--dump-single-json", "--no-playlist", "--no-warnings", url
+        ]
+
     def _run_metadata_attempt(
         self,
         url: str,
         use_cookies: bool,
         *,
         track_active: bool = True,
+        playlist_limit: int | None = DEFAULT_PLAYLIST_LIMIT,
     ) -> VideoMetadata:
         if track_active:
             with self._fetch_lock:
                 if self._fetch_cancelled:
                     raise UserCancelledError(t("err.cancelled_by_user"))
-        if is_playlist_url(url):
-            fetch_url = to_ytdlp_playlist_url(url)
-            cmd = self._base_cmd(use_cookies=use_cookies) + [
-                "--flat-playlist", "-J", "--no-warnings", fetch_url
-            ]
-        else:
-            cmd = self._base_cmd(use_cookies=use_cookies) + [
-                "--dump-single-json", "--no-playlist", "--no-warnings", url
-            ]
+        is_flat = is_flat_list_url(url)
+        cmd = self.build_metadata_command(
+            url,
+            use_cookies=use_cookies,
+            playlist_limit=playlist_limit,
+        )
+        timeout_s = 300 if (is_flat and playlist_limit is None) else 120
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -1277,7 +1331,7 @@ class YTDLPEngine:
                 raise UserCancelledError(t("err.cancelled_by_user"))
 
         try:
-            stdout_bytes, stderr_bytes = proc.communicate(timeout=120)
+            stdout_bytes, stderr_bytes = proc.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
             self._terminate_proc(proc)
             try:
@@ -1311,7 +1365,11 @@ class YTDLPEngine:
             raise EngineError(
                 TranslatedError(ErrorCategory.UNKNOWN, t("err.parse_metadata", err=e), out_text[:1000])
             )
-        return parse_metadata(url, data)
+        return parse_metadata(
+            url,
+            data,
+            playlist_limit=playlist_limit if is_flat else None,
+        )
 
     def probe_live_status(self, url: str, *, use_cookies: bool = False) -> str | None:
         """Non-invasively check current YouTube live_status without mutating active fetch state."""
@@ -1392,6 +1450,7 @@ class YTDLPEngine:
         target_lang: str | None = None,
         is_cancelled: Callable[[], bool] | None = None,
         track_active: bool = True,
+        playlist_limit: int | None = DEFAULT_PLAYLIST_LIMIT,
     ) -> VideoMetadata:
         if track_active:
             with self._fetch_lock:
@@ -1405,8 +1464,12 @@ class YTDLPEngine:
             if engine_cancelled or (is_cancelled is not None and is_cancelled()):
                 raise UserCancelledError(t("err.cancelled_by_user"))
 
+        attempt_kw: dict[str, object] = {"track_active": track_active}
+        if playlist_limit != DEFAULT_PLAYLIST_LIMIT:
+            attempt_kw["playlist_limit"] = playlist_limit
+
         try:
-            meta = self._run_metadata_attempt(url, use_cookies=force_cookies, track_active=track_active)
+            meta = self._run_metadata_attempt(url, use_cookies=force_cookies, **attempt_kw)
         except EngineError as e:
             _check_cancelled()
             is_auth_or_block = (
@@ -1417,14 +1480,14 @@ class YTDLPEngine:
                 if self.config.check_environment().cookies_ok:
                     if on_log:
                         on_log(t("log.auth_retry"))
-                    meta = self._run_metadata_attempt(url, use_cookies=True, track_active=track_active)
+                    meta = self._run_metadata_attempt(url, use_cookies=True, **attempt_kw)
                 elif e.translated.category == ErrorCategory.AUTH_REQUIRED and on_auth_required is not None:
                     if not on_auth_required() or not self.config.check_environment().cookies_ok:
                         raise UserCancelledError(t("err.cancelled_by_user"))
                     _check_cancelled()
                     if on_log:
                         on_log(t("log.auth_loaded_retry"))
-                    meta = self._run_metadata_attempt(url, use_cookies=True, track_active=track_active)
+                    meta = self._run_metadata_attempt(url, use_cookies=True, **attempt_kw)
                 else:
                     raise
             else:

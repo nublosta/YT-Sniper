@@ -6,7 +6,11 @@ from typing import Callable
 
 import customtkinter as ctk
 
-from ..clipboard import ClipboardWatcher, get_clipboard_text, parse_valid_url_input
+from ..clipboard import ClipboardWatcher, classify_youtube_url, get_clipboard_text, parse_valid_url_input
+
+
+def _has_channel_playlists_url(urls: list[str]) -> bool:
+    return any(classify_youtube_url(u) == "channel_playlists" for u in urls)
 from ..config import THEME
 from ..i18n import t
 
@@ -200,6 +204,16 @@ class UrlBar(ctk.CTkFrame):
         if not urls:
             self._show_validation_error()
             return "break"
+        if _has_channel_playlists_url(urls):
+            self._show_validation_error("url.select_specific_playlist")
+            clip = " ".join(urls)
+            self.entry.focus_set()
+            if hasattr(self.entry, "_deactivate_placeholder"):
+                self.entry._deactivate_placeholder()
+            inner = self.entry._entry
+            inner.delete(0, "end")
+            inner.insert(0, clip)
+            return "break"
         self._clear_validation_error()
         clip = " ".join(urls)
         self.entry.focus_set()
@@ -336,6 +350,9 @@ class UrlBar(ctk.CTkFrame):
             self.clear()
             self._show_validation_error()
             return
+        if _has_channel_playlists_url(urls):
+            self._show_validation_error("url.select_specific_playlist")
+            return
         self._clear_validation_error()
         if len(urls) >= 2 and self.on_add_batch is not None:
             self.on_add_batch(urls)
@@ -355,6 +372,10 @@ class UrlBar(ctk.CTkFrame):
             urls = parse_valid_url_input(raw)
             if not urls:
                 self._show_validation_error()
+                return
+            if _has_channel_playlists_url(urls):
+                self._set_text(" ".join(urls))
+                self._show_validation_error("url.select_specific_playlist")
                 return
             self._clear_validation_error()
             if len(urls) >= 2 and self.on_add_batch is not None:
@@ -379,6 +400,10 @@ class UrlBar(ctk.CTkFrame):
             if not urls:
                 self._show_validation_error()
                 return
+            if _has_channel_playlists_url(urls):
+                self._set_text(" ".join(urls))
+                self._show_validation_error("url.select_specific_playlist")
+                return
             self._clear_validation_error()
             self._set_text(" ".join(urls))
         else:
@@ -386,6 +411,9 @@ class UrlBar(ctk.CTkFrame):
             if not urls:
                 self.clear()
                 self._show_validation_error()
+                return
+            if _has_channel_playlists_url(urls):
+                self._show_validation_error("url.select_specific_playlist")
                 return
             self._clear_validation_error()
         if self.on_add_batch is not None:
@@ -401,6 +429,9 @@ class UrlBar(ctk.CTkFrame):
         if self._is_fetching:
             return
         self._set_text(url)
+        if classify_youtube_url(url) == "channel_playlists":
+            self._show_validation_error("url.select_specific_playlist")
+            return
         self._busy_source = None
         self.on_fetch(url)
 

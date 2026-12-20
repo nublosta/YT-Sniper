@@ -19,10 +19,13 @@ YOUTUBE_HOSTS = frozenset({
 })
 _SCHEME_PREFIX_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 _YT_ID_TOKEN_RE = re.compile(r"^[\w-]{4,}$")
+CHANNEL_TABS: tuple[str, ...] = ("videos", "shorts", "streams")
+_CHANNEL_HANDLE_RE = re.compile(r"^@[\w.-]{1,100}$")
+_CHANNEL_NAME_RE = re.compile(r"^[\w.-]{2,100}$")
 
 URL_REGEX = re.compile(
     r"(?<!\w)(?:https?://)?(?:www\.|m\.|music\.|gaming\.)?"
-    r"(?:youtube(?:-nocookie)?\.com/(?:watch\?[^\s,]*(?:v|list)=[\w-]+|playlist\?[^\s,]*list=[\w-]+|show/[\w-]+|(?:shorts|live|embed|v|clip)/[\w-]+)"
+    r"(?:youtube(?:-nocookie)?\.com/(?:watch\?[^\s,]*(?:v|list)=[\w-]+|playlist\?[^\s,]*list=[\w-]+|show/[\w-]+|(?:shorts|live|embed|v|clip)/[\w-]+|@[\w.-]+(?:/(?:videos|shorts|streams|playlists|featured))?|(?:channel|c|user)/[\w.-]+(?:/(?:videos|shorts|streams|playlists|featured))?)"
     r"|youtu\.be/[\w-]+)[^\s,]*",
     re.IGNORECASE,
 )
@@ -58,8 +61,7 @@ def is_valid_http_url(text: str | None) -> bool:
     return all(_DOMAIN_LABEL_RE.match(lbl) for lbl in labels)
 
 
-def normalize_youtube_url(text: str | None) -> str | None:
-    """Validate a YouTube URL (with or without scheme) and return normalized https/http URL."""
+def _parse_youtube_parts(text: str | None) -> tuple[str, str, list[str], dict[str, list[str]]] | None:
     raw = str(text or "").strip()
     if not raw or any(ch.isspace() for ch in raw):
         return None
@@ -94,32 +96,107 @@ def normalize_youtube_url(text: str | None) -> str | None:
         query_str = frag.query or query_str
 
     segments = [seg for seg in path.split("/") if seg]
+    params = parse_qs(query_str, keep_blank_values=False)
+    return candidate, host, segments, params
+
+
+def _parse_channel_segments(segments: list[str]) -> tuple[list[str], str | None] | None:
+    if not segments:
+        return None
+    head = segments[0]
+    head_low = head.lower()
+    if _CHANNEL_HANDLE_RE.match(head):
+        base_segs = [head]
+        rest = segments[1:]
+    elif head_low in ("channel", "c", "user") and len(segments) >= 2 and _CHANNEL_NAME_RE.match(segments[1]):
+        base_segs = [head_low, segments[1]]
+        rest = segments[2:]
+    else:
+        return None
+
+    if not rest:
+        return base_segs, None
+    tab = rest[0].lower()
+    if len(rest) == 1:
+        if tab == "featured":
+            return base_segs, None
+        if tab in CHANNEL_TABS:
+            return base_segs, tab
+        if tab == "playlists":
+            return base_segs, "playlists"
+    return None
+
+
+def classify_youtube_url(text: str | None) -> str | None:
+    """Classify a YouTube URL into single, playlist, show, channel_root, channel_tab, channel_playlists, or None."""
+    parts = _parse_youtube_parts(text)
+    if parts is None:
+        return None
+    _candidate, host, segments, params = parts
     if host in ("youtu.be", "www.youtu.be"):
-        if not segments or not _YT_ID_TOKEN_RE.match(segments[0]):
-            return None
-        return candidate
+        if segments and _YT_ID_TOKEN_RE.match(segments[0]):
+            return "single"
+        return None
 
     if not segments:
         return None
     head = segments[0].lower()
-    params = parse_qs(query_str, keep_blank_values=False)
     if head == "watch":
-        if any(v.strip() for v in params.get("v", [])) or any(v.strip() for v in params.get("list", [])):
-            return candidate
+        if any(v.strip() for v in params.get("v", [])):
+            return "single"
+        if any(v.strip() for v in params.get("list", [])):
+            return "playlist"
         return None
     if head == "playlist":
-        if any(v.strip() for v in params.get("list", [])):
-            return candidate
-        return None
+        return "playlist" if any(v.strip() for v in params.get("list", [])) else None
     if head == "show":
-        if len(segments) >= 2 and _YT_ID_TOKEN_RE.match(segments[1]):
-            return candidate
-        return None
+        return "show" if (len(segments) >= 2 and _YT_ID_TOKEN_RE.match(segments[1])) else None
     if head in ("shorts", "live", "embed", "v", "clip"):
-        if len(segments) >= 2 and _YT_ID_TOKEN_RE.match(segments[1]):
-            return candidate
-        return None
+        return "single" if (len(segments) >= 2 and _YT_ID_TOKEN_RE.match(segments[1])) else None
+
+    ch = _parse_channel_segments(segments)
+    if ch is not None:
+        _base_segs, tab = ch
+        if tab == "playlists":
+            return "channel_playlists"
+        if tab in CHANNEL_TABS:
+            return "channel_tab"
+        return "channel_root"
     return None
+
+
+def extract_channel_base_and_tab(text: str | None) -> tuple[str, str | None] | None:
+    """Return (canonical_channel_base_url, tab_or_none) for YouTube channel URLs."""
+    parts = _parse_youtube_parts(text)
+    if parts is None:
+        return None
+    _candidate, host, segments, _params = parts
+    if host in ("youtu.be", "www.youtu.be"):
+        return None
+    ch = _parse_channel_segments(segments)
+    if ch is None:
+        return None
+    base_segs, tab = ch
+    return f"https://www.youtube.com/{'/'.join(base_segs)}", tab
+
+
+def build_channel_tab_url(base_url: str, tab: str) -> str:
+    """Build a canonical channel tab URL for videos, shorts, or streams."""
+    return f"{base_url.rstrip('/')}/{tab.strip().lower()}"
+
+
+def is_flat_list_url(text: str | None) -> bool:
+    """Return True if URL should be fetched with yt-dlp --flat-playlist."""
+    return classify_youtube_url(text) in ("playlist", "show", "channel_tab", "channel_root")
+
+
+def normalize_youtube_url(text: str | None) -> str | None:
+    """Validate a YouTube URL (with or without scheme) and return normalized https/http URL."""
+    parts = _parse_youtube_parts(text)
+    if parts is None:
+        return None
+    candidate, _host, _segments, _params = parts
+    return candidate if classify_youtube_url(candidate) is not None else None
 
 
 def extract_playlist_id(text: str | None) -> str | None:

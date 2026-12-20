@@ -110,6 +110,8 @@ class VideoMetadata:
     entry_count: int = 0
     entries: list[PlaylistEntry] = field(default_factory=list)
     live_status: str = ""
+    playlist_limit_applied: int | None = None
+    has_more_entries: bool = False
 
     def __post_init__(self) -> None:
         if not self.original_title:

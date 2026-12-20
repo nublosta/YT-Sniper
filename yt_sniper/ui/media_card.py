@@ -18,6 +18,7 @@ from ..models import AudioTrackOption, DownloadJob, PlaylistEntry, SubtitleTrack
 from ..title_localizer import (
     LocalizedMetadataResult,
     _titles_equivalent,
+    format_tier2_cooldown_hint,
     get_tier2_cooldown_state,
     is_title_in_locale,
 )
@@ -1008,7 +1009,7 @@ class MediaCard(ctk.CTkFrame):
                 self._set_localize_switch_state(
                     enabled=False,
                     checked=False,
-                    hint=t("media.localize_try_tomorrow", time=cd_time),
+                    hint=format_tier2_cooldown_hint(fallback_hhmm=cd_time),
                 )
             self._update_add_state()
             return
@@ -1016,6 +1017,10 @@ class MediaCard(ctk.CTkFrame):
             self._tier1_probe_after_id = self.after(15, self._poll_tier1_probe)
         else:
             self._is_probing_tier1 = False
+
+    def set_localize_titles_enabled(self, enabled: bool) -> None:
+        """Enable and set the Localize title(s) switch (used when handing off list selection state)."""
+        self._set_localize_switch_state(enabled=True, checked=bool(enabled), hint="")
 
     def _refresh_localize_availability(
         self,
@@ -1034,7 +1039,7 @@ class MediaCard(ctk.CTkFrame):
                 self._set_localize_switch_state(
                     enabled=False,
                     checked=False,
-                    hint=t("media.localize_try_tomorrow", time=cd_time),
+                    hint=format_tier2_cooldown_hint(fallback_hhmm=cd_time),
                 )
             else:
                 self._set_localize_switch_state(enabled=True, hint="")
@@ -1091,7 +1096,7 @@ class MediaCard(ctk.CTkFrame):
                 self._set_localize_switch_state(
                     enabled=False,
                     checked=False,
-                    hint=t("media.localize_try_tomorrow", time=cd_time),
+                    hint=format_tier2_cooldown_hint(fallback_hhmm=cd_time),
                 )
             self._update_add_state()
             return
@@ -1105,7 +1110,7 @@ class MediaCard(ctk.CTkFrame):
             self._set_localize_switch_state(
                 enabled=False,
                 checked=False,
-                hint=t("media.localize_try_tomorrow", time=cd_time),
+                hint=format_tier2_cooldown_hint(fallback_hhmm=cd_time),
             )
             self._update_add_state()
             return
@@ -1220,7 +1225,7 @@ class MediaCard(ctk.CTkFrame):
                 self._set_localize_switch_state(
                     enabled=False,
                     checked=False,
-                    hint=t("media.localize_try_tomorrow", time=rl_time),
+                    hint=format_tier2_cooldown_hint(fallback_hhmm=rl_time),
                 )
         self._update_add_state()
 

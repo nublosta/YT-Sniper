@@ -7681,6 +7681,7 @@ class LocalizationAndUITests(unittest.TestCase):
 
                 # 3a) <Escape> closes ErrorDialog cleanly and calls grab_release()
                 dlg_esc = ErrorDialog(app, err)
+                app.update()
                 with patch.object(dlg_esc, "grab_release", wraps=dlg_esc.grab_release) as mock_rel:
                     esc_cmd = dlg_esc.bind("<Escape>")
                     self.assertTrue(bool(esc_cmd), "ErrorDialog must bind <Escape>")
@@ -7695,6 +7696,7 @@ class LocalizationAndUITests(unittest.TestCase):
 
                 # 3b) WM_DELETE_WINDOW closes ErrorDialog cleanly and calls grab_release()
                 dlg_wm = ErrorDialog(app, err)
+                app.update()
                 with patch.object(dlg_wm, "grab_release", wraps=dlg_wm.grab_release) as mock_rel_wm:
                     wm_cmd = dlg_wm.protocol("WM_DELETE_WINDOW")
                     dlg_wm.tk.call(wm_cmd)
@@ -8498,6 +8500,485 @@ class LocalizationAndUITests(unittest.TestCase):
                         app.on_close(force=True)
                 except Exception:
                     pass
+
+    def test_keyboard_navigation_focus_rings_and_global_hotkeys(self) -> None:
+        from types import SimpleNamespace
+        import customtkinter as ctk
+        from yt_sniper.ui.dialogs import PlaylistModeDialog, PlaylistSelectDialog
+        from yt_sniper.ui.keyboard import focus_target
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            cfg.set_language("en")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+
+                # 1) Focus rings: highlight on <FocusIn>, restore on <FocusOut>, zero geometry jump
+                def _fire_bind(widget, seq: str) -> None:
+                    cmd = tk.Misc.bind(widget, seq)
+                    if not cmd:
+                        return
+                    for m in re.finditer(r"\[(\S+)([^\]]*)\]", cmd):
+                        widget.tk.call(m.group(1), *(["0"] * m.group(2).count("%")))
+
+                for w in (
+                    app.url_bar.entry,
+                    app.url_bar.fetch_btn,
+                    app.url_bar.paste_btn,
+                    app.url_bar.auto_switch,
+                ):
+                    tgt = focus_target(w)
+                    w1, h1 = w.winfo_reqwidth(), w.winfo_reqheight()
+                    orig_bc = w.cget("border_color")
+                    orig_bw = w.cget("border_width")
+                    _fire_bind(tgt, "<FocusIn>")
+                    app.update_idletasks()
+                    self.assertEqual(str(w.cget("border_color")).lower(), "#ffffff")
+                    if isinstance(w, (ctk.CTkButton, ctk.CTkEntry)):
+                        self.assertEqual(int(w.cget("border_width")), 2)
+                    self.assertEqual((w.winfo_reqwidth(), w.winfo_reqheight()), (w1, h1))
+                    _fire_bind(tgt, "<FocusOut>")
+                    app.update_idletasks()
+                    self.assertEqual(w.cget("border_color"), orig_bc)
+                    self.assertEqual(w.cget("border_width"), orig_bw)
+
+                # FocusOut does NOT clobber active validation error border on url_bar.entry
+                entry_tgt = focus_target(app.url_bar.entry)
+                _fire_bind(entry_tgt, "<FocusIn>")
+                app.url_bar._show_validation_error("url.invalid_input")
+                _fire_bind(entry_tgt, "<FocusOut>")
+                self.assertEqual(str(app.url_bar.entry.cget("border_color")).lower(), THEME["error"].lower())
+                app.url_bar._clear_validation_error()
+
+                # CTkOptionMenu (lang_menu) focus ring highlights solid white with zero geometry jump
+                lm = app.top_bar.lang_menu
+                lm_tgt = focus_target(lm)
+                lm_w1, lm_h1 = lm.winfo_reqwidth(), lm.winfo_reqheight()
+                _fire_bind(lm_tgt, "<FocusIn>")
+                app.update_idletasks()
+                self.assertEqual(str(tk.Frame.cget(lm, "highlightbackground")).lower(), "#ffffff")
+                self.assertEqual((lm.winfo_reqwidth(), lm.winfo_reqheight()), (lm_w1, lm_h1))
+                _fire_bind(lm_tgt, "<FocusOut>")
+                app.update_idletasks()
+                self.assertEqual(str(tk.Frame.cget(lm, "highlightbackground")).lower(), THEME["surface"].lower())
+
+                # 2) Real <Key-Tab> / <Shift-Key-Tab> event dispatch cycles cleanly through ALL visible enabled controls
+                expected_chain = [
+                    app.top_bar.lang_menu,
+                    app.top_bar.tools_btn,
+                    app.top_bar.console_btn,
+                    app.url_bar.entry,
+                    app.url_bar.fetch_btn,
+                    app.url_bar.paste_btn,
+                    app.url_bar.auto_switch,
+                    app.media_card.mkv_switch,
+                    app.media_card.localize_title_switch,
+                    app.media_card.sponsorblock_switch,
+                    app.queue_panel.change_folder_btn,
+                    app.queue_panel.open_folder_btn,
+                    app.queue_panel.clear_menu_btn,
+                ]
+                expected_targets = [focus_target(w) for w in expected_chain]
+
+                # Test with real Tk event dispatch (blocks <<NextWindow>> / <<PrevWindow>> hijack)
+                expected_targets[0].focus_force()
+                app.update()
+                visited_forward = []
+                for _ in range(len(expected_targets)):
+                    cur_f = app.focus_get()
+                    self.assertIsNotNone(cur_f)
+                    cur_f.event_generate("<Key-Tab>")
+                    app.update()
+                    visited_forward.append(app.focus_get())
+                self.assertEqual(visited_forward, expected_targets[1:] + [expected_targets[0]])
+
+                visited_backward = []
+                for _ in range(len(expected_targets)):
+                    cur_f = app.focus_get()
+                    self.assertIsNotNone(cur_f)
+                    cur_f.event_generate("<Shift-Key-Tab>")
+                    app.update()
+                    visited_backward.append(app.focus_get())
+                self.assertEqual(visited_backward, list(reversed(expected_targets)))
+
+                # Verify disabled/hidden widgets are never visited
+                self.assertNotIn(focus_target(app.media_card.download_btn), visited_forward)
+                self.assertNotIn(focus_target(app.media_card.reset_btn), visited_forward)
+                self.assertNotIn(focus_target(app.queue_panel.cancel_btn), visited_forward)
+
+                # 2b) Arrow keys navigate controls outside text entries, stay in Entry, and respect open dropdowns
+                focus_target(app.top_bar.lang_menu).focus_force()
+                app.update()
+                app.focus_get().event_generate("<Right>")
+                app.update()
+                self.assertIs(app.focus_get(), focus_target(app.top_bar.tools_btn))
+                app.focus_get().event_generate("<Down>")
+                app.update()
+                self.assertIs(app.focus_get(), focus_target(app.top_bar.console_btn))
+                app.focus_get().event_generate("<Up>")
+                app.update()
+                self.assertIs(app.focus_get(), focus_target(app.top_bar.tools_btn))
+                app.focus_get().event_generate("<Left>")
+                app.update()
+                self.assertIs(app.focus_get(), focus_target(app.top_bar.lang_menu))
+
+                # Inside URL CTkEntry, Left/Right move text cursor while Up/Down escape focus
+                app.url_bar.entry.delete(0, "end")
+                app.url_bar.entry.insert(0, "abc")
+                focus_target(app.url_bar.entry).focus_force()
+                app.url_bar.entry.icursor(2)
+                app.update()
+                app.focus_get().event_generate("<Left>")
+                app.update()
+                self.assertIs(app.focus_get(), focus_target(app.url_bar.entry))
+                self.assertEqual(app.url_bar.entry.index("insert"), 1)
+                app.focus_get().event_generate("<Right>")
+                app.update()
+                self.assertIs(app.focus_get(), focus_target(app.url_bar.entry))
+                self.assertEqual(app.url_bar.entry.index("insert"), 2)
+                app.focus_get().event_generate("<Up>")
+                app.update()
+                self.assertIs(app.focus_get(), focus_target(app.top_bar.console_btn))
+                focus_target(app.url_bar.entry).focus_force()
+                app.update()
+                app.focus_get().event_generate("<Down>")
+                app.update()
+                self.assertIs(app.focus_get(), focus_target(app.url_bar.fetch_btn))
+                app.url_bar.entry.delete(0, "end")
+
+                # When a dropdown is open, arrow keys do NOT jump focus between main-window controls
+                focus_target(app.top_bar.tools_btn).focus_force()
+                app.update()
+                with patch.object(app, "_has_open_dropdown", return_value=True):
+                    app.focus_get().event_generate("<Down>")
+                    app.update()
+                self.assertIs(app.focus_get(), focus_target(app.top_bar.tools_btn))
+
+                # 3) PlaylistSelectDialog keyboard controls: Up/Down, Space, Enter, Escape, Tab, focus restore
+                ch_entries = [
+                    {"id": f"k{i:03d}", "title": f"Item {i}", "duration": 90}
+                    for i in range(1, 61)
+                ]
+                ch_meta = parse_metadata(
+                    "https://www.youtube.com/@OpenSciLab/videos",
+                    {"_type": "playlist", "title": "OpenSciLab - Videos", "uploader": "OpenSciLab", "entries": ch_entries},
+                    playlist_limit=None,
+                )
+                dlg = PlaylistSelectDialog(app, ch_meta, mode="individual")
+                try:
+                    dlg._center_over_master()
+                    tk.Toplevel.deiconify(dlg)
+                    app.update()
+                    # Treeview container lights up solid white (#FFFFFF, border_width=2) on FocusIn
+                    lc_w1, lc_h1 = dlg.list_container.winfo_reqwidth(), dlg.list_container.winfo_reqheight()
+                    _fire_bind(dlg.tree, "<FocusIn>")
+                    app.update_idletasks()
+                    self.assertEqual(str(dlg.list_container.cget("border_color")).lower(), "#ffffff")
+                    self.assertEqual(int(dlg.list_container.cget("border_width")), 2)
+                    self.assertEqual((dlg.list_container.winfo_reqwidth(), dlg.list_container.winfo_reqheight()), (lc_w1, lc_h1))
+                    _fire_bind(dlg.tree, "<FocusOut>")
+                    app.update_idletasks()
+                    self.assertEqual(str(dlg.list_container.cget("border_color")).lower(), THEME["border"].lower())
+                    self.assertEqual(int(dlg.list_container.cget("border_width")), 1)
+
+                    self.assertEqual(dlg.tree.focus(), "row_0")
+                    dlg.tree.focus_force()
+                    app.update()
+                    dlg.tree.event_generate("<Down>")
+                    app.update()
+                    self.assertEqual(dlg.tree.focus(), "row_1")
+                    dlg.tree.event_generate("<Up>")
+                    app.update()
+                    self.assertEqual(dlg.tree.focus(), "row_0")
+                    # Left/Right escape Treeview to adjacent controls
+                    dlg.tree.event_generate("<Left>")
+                    app.update()
+                    self.assertIs(dlg.focus_get(), focus_target(dlg.localize_switch))
+                    # Arrow navigation works across top utility controls & bottom Cancel/Next
+                    dlg.focus_get().event_generate("<Up>")
+                    app.update()
+                    self.assertIs(dlg.focus_get(), focus_target(dlg.deselect_all_btn))
+                    dlg.focus_get().event_generate("<Left>")
+                    app.update()
+                    self.assertIs(dlg.focus_get(), focus_target(dlg.select_all_btn))
+                    focus_target(dlg.cancel_btn).focus_force()
+                    app.update()
+                    dlg.focus_get().event_generate("<Right>")
+                    app.update()
+                    self.assertIs(dlg.focus_get(), focus_target(dlg.continue_btn))
+
+                    # Return focus to tree and test Space toggle + key-repeat guard + FocusOut reset
+                    dlg.tree.focus_force()
+                    app.update()
+                    dlg._on_tree_space()
+                    dlg._on_tree_space()  # repeated KeyPress before KeyRelease must be ignored
+                    dlg._on_tree_space()
+                    self.assertEqual(dlg.tree.item("row_0", "image"), (str(dlg._img_unchecked),))
+                    self.assertEqual(len(dlg.get_selected_entries()), 59)
+                    self.assertIn("59 / 60", dlg.selected_count_lbl.cget("text"))
+                    dlg._on_tree_space_release()
+                    dlg._on_tree_space()
+                    self.assertEqual(dlg.tree.item("row_0", "image"), (str(dlg._img_checked),))
+                    self.assertEqual(len(dlg.get_selected_entries()), 60)
+                    # FocusOut resets _space_held so guard never gets stuck
+                    self.assertTrue(dlg._space_held)
+                    dlg._on_tree_focus_out()
+                    self.assertFalse(dlg._space_held)
+
+                    # Ctrl+A (EN) and Ctrl+Ф (UK) with NumLock (0x8) set toggle Select All / Deselect All
+                    with patch.object(dlg, "focus_get", return_value=dlg.tree):
+                        self.assertEqual(
+                            dlg._on_dialog_ctrl_key(SimpleNamespace(state=0xC, keycode=65, keysym="a")),
+                            "break",
+                        )
+                    self.assertEqual(len(dlg.get_selected_entries()), 0)
+                    self.assertEqual(dlg.tree.item("row_0", "image"), (str(dlg._img_unchecked),))
+                    with patch.object(dlg, "focus_get", return_value=dlg.tree):
+                        self.assertEqual(
+                            dlg._on_dialog_ctrl_key(SimpleNamespace(state=0xC, keycode=65, keysym="Cyrillic_ef")),
+                            "break",
+                        )
+                    self.assertEqual(len(dlg.get_selected_entries()), 60)
+                    self.assertEqual(dlg.tree.item("row_0", "image"), (str(dlg._img_checked),))
+                    # Also match Cyrillic_ef keysym even if keycode is 0
+                    with patch.object(dlg, "focus_get", return_value=dlg.tree):
+                        self.assertEqual(
+                            dlg._on_dialog_ctrl_key(SimpleNamespace(state=0xC, keycode=0, keysym="Cyrillic_ef")),
+                            "break",
+                        )
+                    self.assertEqual(len(dlg.get_selected_entries()), 0)
+                    with patch.object(dlg, "focus_get", return_value=dlg.tree):
+                        self.assertEqual(dlg._on_dialog_ctrl_a(), "break")
+                    self.assertEqual(len(dlg.get_selected_entries()), 60)
+                    # Inside page_entry, both Ctrl+A and Ctrl+Ф select text without toggling video list
+                    dlg.page_entry_var.set("12")
+                    with patch.object(dlg, "focus_get", return_value=dlg.page_entry._entry):
+                        self.assertEqual(
+                            dlg._on_dialog_ctrl_key(SimpleNamespace(state=0xC, keycode=65, keysym="a")),
+                            "break",
+                        )
+                        self.assertEqual(dlg.page_entry._entry.selection_get(), "12")
+                        dlg.page_entry._entry.selection_clear()
+                        self.assertEqual(
+                            dlg._on_dialog_ctrl_key(SimpleNamespace(state=0xC, keycode=65, keysym="Cyrillic_ef")),
+                            "break",
+                        )
+                        self.assertEqual(dlg.page_entry._entry.selection_get(), "12")
+                    self.assertEqual(len(dlg.get_selected_entries()), 60)
+                    dlg.page_entry_var.set("1")
+
+                    # Keyboard-only focus ring: mouse click suppresses white border, keyboard restores it
+                    dlg._on_tree_focus_out()
+                    dlg._on_tree_click(SimpleNamespace(y=10))
+                    dlg._on_tree_focus_in()
+                    self.assertEqual(str(dlg.list_container.cget("border_color")).lower(), THEME["border"].lower())
+                    self.assertEqual(int(dlg.list_container.cget("border_width")), 1)
+                    dlg._on_tree_arrow(1)
+                    self.assertEqual(str(dlg.list_container.cget("border_color")).lower(), "#ffffff")
+                    self.assertEqual(int(dlg.list_container.cget("border_width")), 2)
+                    # Restore row_0 selected for downstream assertions
+                    if not dlg._entry_vars[0][1].get():
+                        dlg._toggle_entry_by_iid("row_0")
+                    dlg._on_tree_space_release()
+                    dlg._toggle_entry_by_iid("row_0")
+                    self.assertEqual(len(dlg.get_selected_entries()), 59)
+
+                    # Enter inside page_entry jumps page without confirming
+                    dlg.page_entry_var.set("2")
+                    with patch.object(dlg, "focus_get", return_value=dlg.page_entry._entry):
+                        dlg._on_dialog_return()
+                    self.assertEqual(dlg.current_page, 1)
+                    self.assertTrue(dlg.winfo_exists())
+
+                    # Up/Down inside page_entry escape page_entry; Left/Right keep focus inside
+                    focus_target(dlg.page_entry).focus_force()
+                    app.update()
+                    dlg.focus_get().event_generate("<Left>")
+                    app.update()
+                    self.assertIs(dlg.focus_get(), focus_target(dlg.page_entry))
+                    dlg.focus_get().event_generate("<Down>")
+                    app.update()
+                    self.assertIs(dlg.focus_get(), focus_target(dlg.cancel_btn))
+
+                    # Escape inside page_entry cancels edit only without closing dialog
+                    dlg.page_entry_var.set("1")
+                    with patch.object(dlg, "focus_get", return_value=dlg.page_entry._entry):
+                        dlg._on_dialog_escape()
+                    self.assertEqual(dlg.page_entry_var.get(), "2")
+                    self.assertEqual(dlg.current_page, 1)
+                    self.assertTrue(dlg.winfo_exists())
+
+                    # Tab skips disabled next_page_btn on last page
+                    with patch.object(dlg, "focus_get", return_value=focus_target(dlg.page_entry)):
+                        nxt_dlg = dlg._step_focus(1)
+                    self.assertIsNot(nxt_dlg, focus_target(dlg.next_page_btn))
+                    self.assertIs(nxt_dlg, focus_target(dlg.cancel_btn))
+
+                    # Enter on tree confirms dialog
+                    with patch.object(dlg, "focus_get", return_value=dlg.tree):
+                        dlg._on_dialog_return()
+                    self.assertEqual(dlg.result, "ok")
+                    self.assertEqual(len(dlg.selected_entries), 59)
+                finally:
+                    if dlg.winfo_exists():
+                        dlg.destroy()
+                    app.update()
+
+                # 3b) PlaylistModeDialog arrow navigation & white focus ring
+                pmd = PlaylistModeDialog(app, ch_meta)
+                try:
+                    pmd._center_over_master()
+                    tk.Toplevel.deiconify(pmd)
+                    app.update()
+                    focus_target(pmd.cancel_btn).focus_force()
+                    app.update()
+                    _fire_bind(focus_target(pmd.cancel_btn), "<FocusIn>")
+                    self.assertEqual(str(pmd.cancel_btn.cget("border_color")).lower(), "#ffffff")
+                    self.assertEqual(int(pmd.cancel_btn.cget("border_width")), 2)
+                    pmd.focus_get().event_generate("<Right>")
+                    app.update()
+                    self.assertIs(pmd.focus_get(), focus_target(pmd.individual_btn))
+                    pmd.focus_get().event_generate("<Left>")
+                    app.update()
+                    self.assertIs(pmd.focus_get(), focus_target(pmd.cancel_btn))
+                finally:
+                    if pmd.winfo_exists():
+                        pmd.destroy()
+                    app.update()
+
+                # Escape outside page_entry closes dialog and calls restore_focus
+                dlg_esc = PlaylistSelectDialog(app, ch_meta, mode="individual")
+                try:
+                    app.update()
+                    with patch("yt_sniper.ui.dialogs.restore_focus") as mock_restore, \
+                         patch.object(dlg_esc, "focus_get", return_value=dlg_esc.tree):
+                        dlg_esc._on_dialog_escape()
+                        self.assertEqual(dlg_esc.result, "cancel")
+                        mock_restore.assert_called()
+                finally:
+                    if dlg_esc.winfo_exists():
+                        dlg_esc.destroy()
+                    app.update()
+
+                # 4) Global hotkeys, tooltips & modal safety
+                self.assertEqual(app.url_bar._fetch_tooltip._text, "Enter")
+                self.assertEqual(app.url_bar._paste_tooltip._text, "Ctrl+Shift+V")
+                self.assertEqual(app.media_card._download_tooltip._text, "Ctrl+Enter")
+
+                with patch.object(app.url_bar, "fetch") as mock_fetch, \
+                     patch.object(app.url_bar, "paste_and_fetch") as mock_paste_fetch:
+                    # Plain Enter inside URL bar still triggers Fetch; Ctrl+Enter does not
+                    self.assertEqual(app.url_bar._on_entry_return(SimpleNamespace(state=0)), "break")
+                    mock_fetch.assert_called_once()
+                    mock_fetch.reset_mock()
+                    self.assertIsNone(app.url_bar._on_entry_return(SimpleNamespace(state=0x4)))
+                    mock_fetch.assert_not_called()
+
+                    # Ctrl+Enter is a no-op when no metadata is loaded / Download button is disabled
+                    app.media_card.meta = None
+                    app.media_card.download_btn.configure(state="disabled")
+                    with patch.object(app.media_card.download_btn, "invoke") as mock_dl_noop:
+                        app._on_hotkey_ctrl_enter()
+                        mock_dl_noop.assert_not_called()
+                        mock_fetch.assert_not_called()
+
+                    # Ctrl+Enter downloads regardless of focus when metadata is ready & button is enabled
+                    sample_meta = VideoMetadata(
+                        url="https://youtu.be/abc12345678",
+                        title="Sample Video",
+                        channel="Lab",
+                        duration_seconds=60,
+                        duration_text="01:00",
+                        thumbnail_url=None,
+                        video_options=[VideoFormatOption("1080p", 1080, 30, "137", "137")],
+                        audio_options=[AudioTrackOption("English", "en", "en", "140", "140")],
+                        has_separate_audio=True,
+                        subtitles=[],
+                    )
+                    app.media_card.meta = sample_meta
+                    app.media_card.download_btn.configure(state="normal")
+                    with patch.object(app, "focus_get", return_value=focus_target(app.media_card.download_btn)), \
+                         patch.object(app.media_card.download_btn, "invoke") as mock_dl:
+                        app._on_hotkey_ctrl_enter()
+                        mock_dl.assert_called_once()
+                        mock_fetch.assert_not_called()
+
+                    with patch.object(app, "focus_get", return_value=focus_target(app.url_bar.entry)), \
+                         patch.object(app.media_card.download_btn, "invoke") as mock_dl:
+                        app._on_hotkey_ctrl_enter()
+                        mock_dl.assert_called_once()
+                        mock_fetch.assert_not_called()
+
+                    # Ctrl+Shift+V (EN) / Ctrl+Shift+М (UK) with NumLock (0x8) set call paste_and_fetch
+                    app._on_global_ctrl_key(SimpleNamespace(state=0x5, keycode=86, keysym="V"))
+                    self.assertEqual(mock_paste_fetch.call_count, 1)
+                    app._on_global_ctrl_key(SimpleNamespace(state=0xD, keycode=86, keysym="Cyrillic_EM"))
+                    self.assertEqual(mock_paste_fetch.call_count, 2)
+                    res_ev = app.url_bar._on_entry_ctrl_key(SimpleNamespace(state=0xD, keycode=86, keysym="Cyrillic_EM"))
+                    self.assertEqual(res_ev, "break")
+                    self.assertEqual(mock_paste_fetch.call_count, 3)
+
+                    # Ctrl+L (EN) / Ctrl+Д (UK) with NumLock (0x8) set opens, reuses, and closes Log window
+                    app._on_global_ctrl_key(SimpleNamespace(state=0xC, keycode=76, keysym="Cyrillic_de"))
+                    cwin1 = app._console_window
+                    self.assertIsNotNone(cwin1)
+                    self.assertTrue(cwin1.winfo_exists())
+                    with patch.object(app, "focus_get", return_value=focus_target(app.url_bar.entry)):
+                        app._on_global_ctrl_key(SimpleNamespace(state=0xC, keycode=76, keysym="l"))
+                    self.assertIs(app._console_window, cwin1)
+                    with patch.object(app, "focus_get", return_value=focus_target(cwin1.textbox)):
+                        app._on_global_ctrl_key(SimpleNamespace(state=0xC, keycode=76, keysym="Cyrillic_de"))
+                    self.assertIsNone(app._console_window)
+                    app.update()
+
+                    # Ctrl+T (EN) / Ctrl+Е (UK) with NumLock (0x8) set opens, reuses, and closes Tools dialog
+                    app._on_global_ctrl_key(SimpleNamespace(state=0xC, keycode=84, keysym="Cyrillic_ie"))
+                    tdlg1 = app._tools_dialog
+                    self.assertIsNotNone(tdlg1)
+                    self.assertTrue(tdlg1.winfo_exists())
+                    with patch.object(app, "focus_get", return_value=focus_target(app.url_bar.entry)):
+                        app._on_global_ctrl_key(SimpleNamespace(state=0xC, keycode=84, keysym="t"))
+                    self.assertIs(app._tools_dialog, tdlg1)
+                    with patch.object(app, "focus_get", return_value=focus_target(tdlg1.close_btn)):
+                        app._on_global_ctrl_key(SimpleNamespace(state=0xC, keycode=84, keysym="Cyrillic_ie"))
+                    self.assertIsNone(app._tools_dialog)
+                    app.update()
+
+                    # AltGr/Alt combinations are ignored
+                    from yt_sniper.ui.keyboard import ALT_STATE_MASK
+                    self.assertIsNone(
+                        app._on_global_ctrl_key(SimpleNamespace(state=ALT_STATE_MASK | 0x4, keycode=76, keysym="l"))
+                    )
+                    self.assertIsNone(app._console_window)
+
+                    # Modal safety: Ctrl+Enter, Ctrl+Shift+V, Ctrl+T blocked behind an open modal
+                    mock_fetch.reset_mock()
+                    mock_paste_fetch.reset_mock()
+                    modal = PlaylistModeDialog(app, ch_meta)
+                    try:
+                        app.update()
+                        self.assertTrue(app._has_active_modal())
+                        with patch.object(app.media_card.download_btn, "invoke") as mock_dl_modal:
+                            app._on_hotkey_ctrl_enter()
+                            app._on_hotkey_ctrl_shift_v()
+                            app._on_hotkey_ctrl_t()
+                            mock_dl_modal.assert_not_called()
+                        mock_fetch.assert_not_called()
+                        mock_paste_fetch.assert_not_called()
+                        self.assertIsNone(app._tools_dialog)
+                    finally:
+                        modal.destroy()
+                        app.update()
+            finally:
+                set_language(prev_lang)
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
 
 
 

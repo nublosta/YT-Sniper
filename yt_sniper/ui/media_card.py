@@ -896,6 +896,8 @@ class MediaCard(ctk.CTkFrame):
             except Exception:
                 pass
         self.download_btn = self.add_btn
+        self._download_tooltip = _HoverTooltip(self.download_btn)
+        self._download_tooltip.set_text("Ctrl+Enter")
         self._refresh_localize_availability()
 
     # ------------------------------------------------------------------ state

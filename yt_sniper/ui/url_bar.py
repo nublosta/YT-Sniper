@@ -13,6 +13,7 @@ def _has_channel_playlists_url(urls: list[str]) -> bool:
     return any(classify_youtube_url(u) == "channel_playlists" for u in urls)
 from ..config import THEME
 from ..i18n import t
+from .top_bar import _HoverTooltip
 
 
 class UrlBar(ctk.CTkFrame):
@@ -37,7 +38,8 @@ class UrlBar(ctk.CTkFrame):
         self.entry = ctk.CTkEntry(self, placeholder_text=t("url.placeholder"), height=38,
                                   fg_color=THEME["surface_alt"], border_color=THEME["border"])
         self.entry.grid(row=0, column=0, padx=(16, 8), pady=(14, 6), sticky="ew")
-        self.entry.bind("<Return>", lambda _e: self.fetch())
+        self.entry.bind("<Return>", self._on_entry_return)
+        self.entry.bind("<KP_Enter>", self._on_entry_return)
         self.entry.bind("<KeyPress>", self._on_entry_key_press)
         self.entry.bind("<Control-KeyPress>", self._on_entry_ctrl_key)
         self.entry.bind("<<Paste>>", self._on_paste_event)
@@ -57,6 +59,10 @@ class UrlBar(ctk.CTkFrame):
                                        text_color="#FFFFFF", text_color_disabled=THEME["text_muted"],
                                        font=ctk.CTkFont(weight="bold"), command=self.paste_and_fetch)
         self.paste_btn.grid(row=0, column=2, padx=(4, 16), pady=(14, 6))
+        self._fetch_tooltip = _HoverTooltip(self.fetch_btn)
+        self._fetch_tooltip.set_text("Enter")
+        self._paste_tooltip = _HoverTooltip(self.paste_btn)
+        self._paste_tooltip.set_text("Ctrl+Shift+V")
 
         self.auto_switch = ctk.CTkSwitch(self, text=t("url.auto_clipboard"),
                                          progress_color=THEME["accent"], command=self._toggle_auto)
@@ -110,6 +116,8 @@ class UrlBar(ctk.CTkFrame):
 
         if self._validation_error_key:
             self.validation_lbl.configure(text=t(self._validation_error_key))
+        self._fetch_tooltip.set_text("Enter")
+        self._paste_tooltip.set_text("Ctrl+Shift+V")
         self._rebuild_context_menu()
 
     def _build_context_menu(self) -> tk.Menu:
@@ -169,6 +177,13 @@ class UrlBar(ctk.CTkFrame):
         except Exception:
             pass
 
+    def _on_entry_return(self, event=None) -> str | None:
+        state = int(getattr(event, "state", 0) or 0)
+        if state & 0x4:  # Control held -> let global Ctrl+Enter handle Download
+            return None
+        self.fetch()
+        return "break"
+
     def _on_entry_key_press(self, event) -> None:
         ch = getattr(event, "char", "") or ""
         if ch and (ch.isprintable() or ch in ("\x08", "\x7f")):
@@ -183,7 +198,12 @@ class UrlBar(ctk.CTkFrame):
 
     def _on_entry_ctrl_key(self, event) -> str | None:
         code = getattr(event, "keycode", None)
-        if code == 86:  # V - Paste
+        state = int(getattr(event, "state", 0) or 0)
+        if code == 86:  # V - Paste / Ctrl+Shift+V Paste & Fetch
+            if state & 0x1:
+                if not self._is_fetching:
+                    self.paste_and_fetch()
+                return "break"
             return self._paste_into_entry()
         if code == 67:  # C - Copy
             return self._copy_from_entry()

@@ -13,6 +13,7 @@ import customtkinter as ctk
 from ..config import THEME
 from ..i18n import t
 from ..models import DownloadJob, JobStatus
+from .keyboard import install_focus_rings_recursive
 from .top_bar import _HoverTooltip
 
 STATUS_COLORS = {
@@ -141,6 +142,7 @@ class JobRow(ctk.CTkFrame):
         self._retry_tooltip.set_text(t("queue.tooltip.retry"))
         self.retry_btn.grid_remove()
         self.update_job(job)
+        install_focus_rings_recursive(self)
 
     def _handle_download_now(self) -> None:
         if self._on_download_now is not None:
@@ -383,6 +385,23 @@ class QueuePanel(ctk.CTkFrame):
                 pass
         self.list.grid_remove()
         self._fit_header_controls()
+
+    def get_focus_widgets(self) -> list[tk.Misc]:
+        widgets: list[tk.Misc] = [
+            self.cancel_all_btn,
+            self.change_folder_btn,
+            self.open_folder_btn,
+            self.clear_menu_btn,
+            self.pause_resume_btn,
+            self.cancel_btn,
+        ]
+        ordered_rows = sorted(
+            self.rows.items(),
+            key=lambda kv: self._row_order.get(kv[0], 0),
+        )
+        for _jid, row in ordered_rows:
+            widgets.extend((row.download_now_btn, row.cancel_btn, row.retry_btn))
+        return widgets
 
     # --------------------------------------------------------------- localization
     def _measure_logical_width(self, widget, text: str, pad: int) -> int:

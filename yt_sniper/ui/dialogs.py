@@ -27,6 +27,13 @@ from ..title_localizer import (
     get_tier2_cooldown_details,
     is_title_in_locale,
 )
+from .keyboard import (
+    FOCUS_RING_COLOR,
+    bind_tab_traversal,
+    install_focus_rings_recursive,
+    match_ctrl_letter,
+    restore_focus,
+)
 from .top_bar import _HoverTooltip
 
 DEPENDENCY_SPECS: dict[str, dict[str, str]] = {
@@ -182,6 +189,10 @@ class DarkModal(ctk.CTkToplevel):
                 pass
         self.result: str = "cancel"
         self._finished: bool = False
+        try:
+            self._return_focus_widget: tk.Misc | None = master.focus_get() if master is not None else None
+        except Exception:
+            self._return_focus_widget = None
         self._modal_w = width
         self._modal_h = height
         self.title(title)
@@ -282,8 +293,10 @@ class DarkModal(ctk.CTkToplevel):
                 self.destroy()
         except Exception:
             pass
+        restore_focus(self._return_focus_widget, self.master)
 
     def show(self) -> str:
+        install_focus_rings_recursive(self)
         self._center_over_master()
         try:
             self.grab_set()
@@ -303,6 +316,7 @@ class DarkModal(ctk.CTkToplevel):
                 self.grab_release()
             except Exception:
                 pass
+            restore_focus(self._return_focus_widget, self.master)
         return self.result
 
 
@@ -1257,7 +1271,32 @@ class ToolsAndCookiesDialog(DarkModal):
         self.close_btn.pack(side="right")
 
         self._set_checking_state()
+        install_focus_rings_recursive(self)
+        self._step_focus = bind_tab_traversal(self, self._get_focus_order, enable_arrows=True)
         self.update_idletasks()
+
+    def _get_focus_order(self) -> list[tk.Misc]:
+        widgets: list[tk.Misc] = []
+        for key in ("yt-dlp", "ffmpeg", "aria2c", "deno"):
+            _pill, guide_btn = self._tool_widgets[key]
+            if guide_btn is not None:
+                widgets.append(guide_btn)
+            auto_btn = self._auto_update_buttons.get(key)
+            if auto_btn is not None:
+                widgets.append(auto_btn)
+        widgets.extend(
+            (
+                self.select_cookies_btn,
+                self.clear_cookies_btn,
+                self.refresh_btn,
+                self.update_btn,
+                self.close_btn,
+            )
+        )
+        return widgets
+
+    def close(self) -> None:
+        self._finish("close")
 
     @staticmethod
     def _style_pill(pill: ctk.CTkLabel, text: str, bg_color: str, dark_fg: bool) -> None:
@@ -1551,6 +1590,7 @@ class ToolsAndCookiesDialog(DarkModal):
                 pass
             self._arm_after_id = None
         self._arm_after_id = self.after(350, self._arm_outside_dismiss)
+        install_focus_rings_recursive(self)
         self.start_async_refresh()
         return "open"
 
@@ -1879,6 +1919,12 @@ class PlaylistModeDialog(_RevealDarkModal):
                 command=lambda: self._finish("individual"),
             )
             self.individual_btn.pack(side="right", padx=(0, 8))
+        install_focus_rings_recursive(self)
+        self._step_focus = bind_tab_traversal(
+            self,
+            lambda: [w for w in (self.cancel_btn, self.individual_btn, self.batch_btn) if w is not None],
+            enable_arrows=True,
+        )
 
     def _choose_batch(self) -> None:
         if not self._allow_batch:
@@ -1992,6 +2038,9 @@ class PlaylistSelectDialog(_RevealDarkModal):
         self._iid_to_entry: dict[str, tuple[PlaylistEntry, _EntryChoiceVar, int]] = {}
         self._key_to_iid: dict[str, str] = {}
         self._committing_page_entry: bool = False
+        self._space_held: bool = False
+        self._tree_mouse_focus: bool = False
+        self._last_ctrl_a_serial: int = 0
         self._tab_used_tier2: dict[str, bool] = {}
         self._tab_localize_disabled_show_all: dict[str, bool] = {}
         self.localize_titles_enabled: bool = bool(initial_localize_titles)
@@ -2211,7 +2260,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
         )
         style.map(
             "YTSniper.Treeview",
-            background=[("selected", THEME["secondary"])],
+            background=[("selected", "focus", "#353F59"), ("selected", THEME["secondary"])],
             foreground=[("selected", THEME["text"])],
         )
 
@@ -2262,7 +2311,16 @@ class PlaylistSelectDialog(_RevealDarkModal):
         self.list_scrollbar.grid(row=0, column=1, sticky="ns", padx=(0, 4), pady=4)
 
         self.tree.bind("<Button-1>", self._on_tree_click)
-        self.tree.bind("<space>", self._on_tree_space)
+        self.tree.bind("<KeyPress-space>", self._on_tree_space)
+        self.tree.bind("<KeyRelease-space>", self._on_tree_space_release)
+        self.tree.bind("<Up>", lambda _e: self._on_tree_arrow(-1))
+        self.tree.bind("<Down>", lambda _e: self._on_tree_arrow(1))
+        self.tree.bind("<Left>", lambda _e: (self._step_focus(-1), "break")[1])
+        self.tree.bind("<Right>", lambda _e: (self._step_focus(1), "break")[1])
+        self.tree.bind("<FocusIn>", self._on_tree_focus_in, add="+")
+        self.tree.bind("<FocusOut>", self._on_tree_focus_out, add="+")
+        self.tree.bind("<Return>", self._on_dialog_return)
+        self.tree.bind("<KP_Enter>", self._on_dialog_return)
         row_idx += 1
 
         self.page_nav_bar = ctk.CTkFrame(self.card, fg_color="transparent")
@@ -2341,6 +2399,16 @@ class PlaylistSelectDialog(_RevealDarkModal):
         self.page_suffix_lbl.pack(side="left")
 
         self.bind("<Escape>", self._on_dialog_escape)
+        self.bind("<Return>", self._on_dialog_return)
+        self.bind("<KP_Enter>", self._on_dialog_return)
+        self.bind("<Control-a>", self._on_dialog_ctrl_a)
+        self.bind("<Control-A>", self._on_dialog_ctrl_a)
+        for _cyr_seq in ("<Control-Cyrillic_ef>", "<Control-Cyrillic_EF>"):
+            try:
+                self.bind(_cyr_seq, self._on_dialog_ctrl_a)
+            except tk.TclError:
+                pass
+        self.bind("<Control-KeyPress>", self._on_dialog_ctrl_key, add="+")
         self.bind("<Button-1>", self._on_dialog_click, add="+")
 
         self.next_page_btn = ctk.CTkButton(
@@ -2405,6 +2473,8 @@ class PlaylistSelectDialog(_RevealDarkModal):
 
         self._render_active_tab(playlist_meta.entries, has_more=initial_has_more)
         self._refresh_localize_availability()
+        install_focus_rings_recursive(self)
+        self._step_focus = bind_tab_traversal(self, self._get_focus_order, enable_arrows=True)
         if (
             self.localize_var.get()
             and not self._localize_blocked_by_cooldown
@@ -2412,6 +2482,74 @@ class PlaylistSelectDialog(_RevealDarkModal):
             and self._on_localize_entry is not None
         ):
             self._on_localize_toggled()
+
+    def _get_focus_order(self) -> list[tk.Misc]:
+        widgets: list[tk.Misc] = [self.tab_buttons[tn] for tn in CHANNEL_TABS if tn in self.tab_buttons]
+        widgets.extend(
+            (
+                self.select_all_btn,
+                self.deselect_all_btn,
+                self.localize_switch,
+                self.show_all_cb,
+                self.tree,
+                self.first_page_btn,
+                self.prev_page_btn,
+                self.page_entry,
+                self.next_page_btn,
+                self.last_page_btn,
+                self.cancel_btn,
+                self.continue_btn,
+            )
+        )
+        return widgets
+
+    def _on_tree_arrow(self, delta: int) -> str:
+        if self._tree_mouse_focus:
+            self._tree_mouse_focus = False
+            self._set_tree_ring_visible(True)
+        valid = [iid for iid in self.tree.get_children() if iid in self._iid_to_entry]
+        if not valid:
+            return "break"
+        try:
+            cur = self.tree.focus()
+        except Exception:
+            cur = ""
+        if cur in valid:
+            idx = valid.index(cur)
+            nxt = valid[max(0, min(len(valid) - 1, idx + delta))]
+        else:
+            nxt = valid[0] if delta >= 0 else valid[-1]
+        try:
+            self.tree.focus(nxt)
+            self.tree.selection_set(nxt)
+            self.tree.see(nxt)
+        except Exception:
+            pass
+        return "break"
+
+    def _on_dialog_return(self, _event=None) -> str | None:
+        try:
+            focused = self.focus_get()
+        except Exception:
+            focused = None
+        if self._is_page_entry_widget(focused):
+            return self._on_page_entry_commit()
+        btn_owner = focused if isinstance(focused, ctk.CTkButton) else getattr(focused, "master", None)
+        if isinstance(btn_owner, ctk.CTkButton) and btn_owner is not self.continue_btn:
+            return None
+        try:
+            if str(self.continue_btn.cget("state")) != "disabled":
+                self._confirm()
+        except Exception:
+            pass
+        return "break"
+
+    def show(self) -> str:
+        try:
+            self.tree.focus_set()
+        except Exception:
+            pass
+        return super().show()
 
     @property
     def total_pages(self) -> int:
@@ -2839,7 +2977,26 @@ class PlaylistSelectDialog(_RevealDarkModal):
             pass
         self._refresh_selection_state()
 
+    def _set_tree_ring_visible(self, visible: bool) -> None:
+        try:
+            if visible:
+                self.list_container.configure(border_width=2, border_color=FOCUS_RING_COLOR)
+            else:
+                self.list_container.configure(border_width=1, border_color=THEME["border"])
+        except Exception:
+            pass
+
+    def _on_tree_focus_in(self, _event=None) -> None:
+        self._set_tree_ring_visible(not self._tree_mouse_focus)
+
+    def _on_tree_focus_out(self, _event=None) -> None:
+        self._space_held = False
+        self._tree_mouse_focus = False
+        self._set_tree_ring_visible(False)
+
     def _on_tree_click(self, event) -> str | None:
+        self._tree_mouse_focus = True
+        self._set_tree_ring_visible(False)
         try:
             self.tree.focus_set()
         except Exception:
@@ -2859,6 +3016,12 @@ class PlaylistSelectDialog(_RevealDarkModal):
         return None
 
     def _on_tree_space(self, _event=None) -> str | None:
+        if self._space_held:
+            return "break"
+        self._space_held = True
+        if self._tree_mouse_focus:
+            self._tree_mouse_focus = False
+            self._set_tree_ring_visible(True)
         iid = ""
         try:
             iid = self.tree.focus()
@@ -2872,6 +3035,39 @@ class PlaylistSelectDialog(_RevealDarkModal):
             self._toggle_entry_by_iid(iid)
             return "break"
         return None
+
+    def _on_tree_space_release(self, _event=None) -> None:
+        self._space_held = False
+
+    def _on_dialog_ctrl_key(self, event) -> str | None:
+        if match_ctrl_letter(event, keycode=65, letters=("a", "cyrillic_ef"), require_shift=False):
+            return self._on_dialog_ctrl_a(event)
+        return None
+
+    def _on_dialog_ctrl_a(self, event=None) -> str | None:
+        serial = int(getattr(event, "serial", 0) or 0)
+        if serial and serial == self._last_ctrl_a_serial:
+            return "break"
+        try:
+            focused = self.focus_get()
+        except Exception:
+            focused = None
+        if self._is_page_entry_widget(focused):
+            try:
+                self.page_entry.select_range(0, "end")
+                self.page_entry.icursor("end")
+            except Exception:
+                pass
+            return "break"
+        if serial:
+            self._last_ctrl_a_serial = serial
+        if self._loading_active:
+            return "break"
+        if self._entry_vars and all(var.get() for _entry, var in self._entry_vars):
+            self.deselect_all()
+        else:
+            self.select_all()
+        return "break"
 
     def _is_page_entry_widget(self, widget) -> bool:
         if widget is None:
@@ -3031,6 +3227,13 @@ class PlaylistSelectDialog(_RevealDarkModal):
                 )
                 self._iid_to_entry[iid] = (entry, choice_var, global_idx)
                 self._key_to_iid[key] = iid
+            first_iid = f"row_{start}"
+            try:
+                if self.tree.exists(first_iid):
+                    self.tree.focus(first_iid)
+                    self.tree.selection_set(first_iid)
+            except Exception:
+                pass
         self._refresh_page_nav()
 
     def go_to_page(self, page_idx: int) -> None:

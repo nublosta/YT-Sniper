@@ -9,6 +9,7 @@ import customtkinter as ctk
 from ..config import THEME, get_icon_path
 from ..i18n import t
 from .dialogs import clamp_window_position, get_screen_work_area
+from .keyboard import bind_tab_traversal, install_focus_rings_recursive, restore_focus
 
 
 class ConsoleLogWindow(ctk.CTkToplevel):
@@ -25,6 +26,10 @@ class ConsoleLogWindow(ctk.CTkToplevel):
         super().__init__(master, fg_color=THEME["bg"])
         self._on_clear = on_clear
         self._on_closed = on_closed
+        try:
+            self._return_focus_widget: tk.Misc | None = master.focus_get() if master is not None else None
+        except Exception:
+            self._return_focus_widget = None
         self._error_count: int = max(0, int(initial_error_count))
         self._destroyed = False
         self._reveal_gen = 0
@@ -145,6 +150,11 @@ class ConsoleLogWindow(ctk.CTkToplevel):
             self.textbox.see("end")
             self.textbox.configure(state="disabled")
         self._refresh_error_badge()
+        install_focus_rings_recursive(self)
+        self._step_focus = bind_tab_traversal(
+            self,
+            lambda: [self.copy_all_btn, self.clear_btn, self.textbox],
+        )
 
     # ----------------------------------------------------------------- helpers
     def _apply_icon(self, icon_path: str) -> None:
@@ -349,6 +359,7 @@ class ConsoleLogWindow(ctk.CTkToplevel):
                 self.destroy()
         except Exception:
             pass
+        restore_focus(self._return_focus_widget, self.master)
 
     # ------------------------------------------------------------- log helpers
     def _flush_pending(self) -> None:

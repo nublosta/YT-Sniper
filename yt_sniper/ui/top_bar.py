@@ -173,6 +173,8 @@ class TopBar(ctk.CTkFrame):
             command=self._open_tools,
         )
         self.tools_btn.pack(side="left", padx=(0, 8))
+        self._tools_tooltip = _HoverTooltip(self.tools_btn)
+        self._tools_tooltip.set_text("Ctrl+T")
 
         self.console_btn = ctk.CTkButton(
             actions,
@@ -186,6 +188,8 @@ class TopBar(ctk.CTkFrame):
         self._console_btn_default_text_color = self.console_btn.cget("text_color")
         self._console_btn_default_border_color = self.console_btn.cget("border_color")
         self.console_btn.pack(side="left")
+        self._console_tooltip = _HoverTooltip(self.console_btn)
+        self._console_tooltip.set_text("Ctrl+L")
 
         self.refresh()
 
@@ -247,6 +251,8 @@ class TopBar(ctk.CTkFrame):
         self.subtitle_lbl.configure(text=t("top.subtitle"))
         self.lang_menu.set(get_language_label())
         self.tools_btn.configure(text=t("top.btn.tools_cookies"))
+        self._tools_tooltip.set_text("Ctrl+T")
+        self._console_tooltip.set_text("Ctrl+L")
         self._refresh_console_btn()
         self.refresh()
 

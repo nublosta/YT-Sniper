@@ -51,6 +51,7 @@ from .console_window import ConsoleLogWindow
 from .dialogs import (
     AuthRequiredDialog,
     ConfirmExitDialog,
+    DarkModal,
     DependencyGuideDialog,
     ErrorDialog,
     MissingDependenciesDialog,
@@ -58,7 +59,8 @@ from .dialogs import (
     PlaylistSelectDialog,
     ToolsAndCookiesDialog,
 )
-from .media_card import MediaCard
+from .keyboard import ALT_STATE_MASK, bind_tab_traversal, install_focus_rings_recursive, match_ctrl_letter
+from .media_card import MediaCard, _MediaDropdownBase
 from .queue_panel import QueuePanel
 from .top_bar import TopBar
 from .url_bar import UrlBar
@@ -215,6 +217,16 @@ class YTSniperApp(ctk.CTk):
         self.queue_panel.grid(row=3, column=0, sticky="nsew", padx=14, pady=(6, 12))
 
         self._apply_initial_geometry()
+        install_focus_rings_recursive(self)
+        self._step_focus = bind_tab_traversal(
+            self,
+            self._get_focus_order,
+            enable_arrows=True,
+            can_arrow_navigate=self._can_arrow_navigate,
+        )
+        self.bind_all("<Control-Return>", self._on_hotkey_ctrl_enter, add="+")
+        self.bind_all("<Control-KP_Enter>", self._on_hotkey_ctrl_enter, add="+")
+        self.bind_all("<Control-KeyPress>", self._on_global_ctrl_key, add="+")
         self._on_env_changed()
         env = self.config_.check_environment()
         self.log(t("log.base_dir", path=env.base_dir))
@@ -735,6 +747,166 @@ class YTSniperApp(ctk.CTk):
     def _on_escape_key(self, _event=None) -> None:
         if self._is_fetching:
             self.cancel_fetch()
+
+    def _get_focus_order(self) -> list:
+        widgets = [
+            self.top_bar.lang_menu,
+            self.top_bar.tools_btn,
+            self.top_bar.console_btn,
+            self.url_bar.entry,
+            self.url_bar.fetch_btn,
+            self.url_bar.paste_btn,
+            self.url_bar.auto_switch,
+            self.media_card.reset_btn,
+            self.media_card.skip_btn,
+            self.media_card.video_menu,
+            self.media_card.audio_picker,
+            self.media_card.sub_picker,
+            self.media_card.mkv_switch,
+            self.media_card.localize_title_switch,
+            self.media_card.sponsorblock_switch,
+            self.media_card.download_btn,
+        ]
+        widgets.extend(self.queue_panel.get_focus_widgets())
+        return widgets
+
+    def _widget_in_window(self, widget, win) -> bool:
+        if widget is None or win is None:
+            return False
+        try:
+            w_path = str(widget)
+            win_path = str(win)
+            return w_path == win_path or w_path.startswith(win_path + ".")
+        except Exception:
+            return False
+
+    def _has_open_dropdown(self) -> bool:
+        active_dd = getattr(_MediaDropdownBase, "_active_instance", None)
+        if active_dd is not None and getattr(active_dd, "_is_open", False):
+            return True
+        active_clear = getattr(QueuePanel, "_active_clear_panel", None)
+        if active_clear is not None and getattr(active_clear, "_clear_menu_open", False):
+            return True
+        try:
+            if self.grab_current() is not None:
+                return True
+        except Exception:
+            pass
+        try:
+            lang_menu = getattr(self.top_bar, "lang_menu", None)
+            dd = getattr(lang_menu, "_dropdown_menu", None) if lang_menu is not None else None
+            if dd is not None and dd.winfo_exists() and dd.winfo_ismapped():
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _can_arrow_navigate(self) -> bool:
+        return (not self._closing) and (not self._has_active_modal()) and (not self._has_open_dropdown())
+
+    def _has_active_modal(self) -> bool:
+        td = self._tools_dialog
+        if td is not None:
+            try:
+                if td.winfo_exists():
+                    return True
+            except Exception:
+                pass
+        try:
+            if self.grab_current() is not None:
+                return True
+        except Exception:
+            pass
+        try:
+            for child in self.winfo_children():
+                if isinstance(child, DarkModal) and child.winfo_exists():
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def _on_hotkey_ctrl_enter(self, _event=None) -> str | None:
+        if self._closing or not self.winfo_exists():
+            return None
+        if self._has_active_modal() or self._is_fetching:
+            return "break"
+        if self.media_card.meta is not None and str(self.media_card.download_btn.cget("state")) == "normal":
+            self.media_card.download_btn.invoke()
+        return "break"
+
+    def _on_hotkey_ctrl_shift_v(self, _event=None) -> str | None:
+        if self._closing or not self.winfo_exists():
+            return None
+        if self._has_active_modal() or self._is_fetching:
+            return "break"
+        self.url_bar.paste_and_fetch()
+        return "break"
+
+    def _on_hotkey_ctrl_l(self, _event=None) -> str | None:
+        if self._closing or not self.winfo_exists():
+            return None
+        try:
+            if self.grab_current() is not None:
+                return "break"
+        except Exception:
+            pass
+        win = self._console_window
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    try:
+                        focused = self.focus_get()
+                    except Exception:
+                        focused = None
+                    if self._widget_in_window(focused, win):
+                        win.close()
+                    else:
+                        self.open_console_window()
+                    return "break"
+            except Exception:
+                pass
+        self.open_console_window()
+        return "break"
+
+    def _on_hotkey_ctrl_t(self, _event=None) -> str | None:
+        if self._closing or not self.winfo_exists():
+            return None
+        td = self._tools_dialog
+        if td is not None:
+            try:
+                if td.winfo_exists():
+                    try:
+                        focused = self.focus_get()
+                    except Exception:
+                        focused = None
+                    if self._widget_in_window(focused, td):
+                        td.close()
+                    else:
+                        self.open_tools_dialog()
+                    return "break"
+            except Exception:
+                pass
+        if self._has_active_modal():
+            return "break"
+        self.open_tools_dialog()
+        return "break"
+
+    def _on_global_ctrl_key(self, event) -> str | None:
+        if self._closing or not self.winfo_exists():
+            return None
+        state = int(getattr(event, "state", 0) or 0)
+        if state & ALT_STATE_MASK:  # ignore AltGr / Alt combos (not Win32 NumLock 0x0008)
+            return None
+        keysym = str(getattr(event, "keysym", "") or "").lower()
+        if keysym in ("return", "kp_enter"):
+            return self._on_hotkey_ctrl_enter()
+        if match_ctrl_letter(event, keycode=86, letters=("v", "cyrillic_em"), require_shift=True):
+            return self._on_hotkey_ctrl_shift_v()
+        if match_ctrl_letter(event, keycode=76, letters=("l", "cyrillic_de"), require_shift=False):
+            return self._on_hotkey_ctrl_l()
+        if match_ctrl_letter(event, keycode=84, letters=("t", "cyrillic_ie"), require_shift=False):
+            return self._on_hotkey_ctrl_t()
+        return None
 
     def _finish_fetch(self, token: int, gen: int | None = None) -> None:
         if gen is not None and gen != self._fetch_gen:

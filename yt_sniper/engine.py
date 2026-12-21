@@ -67,11 +67,117 @@ LANGUAGE_NAMES = {
     "sk": "Slovak", "sr": "Serbian", "sv": "Swedish", "ta": "Tamil", "th": "Thai",
     "tr": "Turkish", "uk": "Ukrainian", "ur": "Urdu", "vi": "Vietnamese", "zh": "Chinese",
 }
+_ISO639_1_TO_2 = {
+    "ar": "ara", "bg": "bul", "bn": "ben", "ca": "cat", "cs": "ces",
+    "da": "dan", "de": "deu", "el": "ell", "en": "eng", "es": "spa",
+    "fa": "fas", "fi": "fin", "fil": "fil", "fr": "fra", "he": "heb",
+    "hi": "hin", "hr": "hrv", "hu": "hun", "ia": "ina", "id": "ind",
+    "it": "ita", "ja": "jpn", "ko": "kor", "ms": "msa", "nl": "nld",
+    "no": "nor", "pl": "pol", "pt": "por", "ro": "ron", "ru": "rus",
+    "sk": "slk", "sr": "srp", "sv": "swe", "ta": "tam", "th": "tha",
+    "tr": "tur", "uk": "ukr", "ur": "urd", "vi": "vie", "zh": "zho",
+    # Common BCP-47 / legacy aliases
+    "iw": "heb", "in": "ind", "nb": "nob", "nn": "nno", "tl": "tgl",
+    "be": "bel", "ka": "kat", "hy": "hye", "az": "aze", "kk": "kaz",
+    "uz": "uzb", "lt": "lit", "lv": "lav", "et": "est", "sl": "slv",
+}
+LANGUAGE_AUTONYMS = {
+    "ar": "العربية", "bg": "Български", "bn": "বাংলা", "ca": "Català", "cs": "Čeština",
+    "da": "Dansk", "de": "Deutsch", "el": "Ελληνικά", "en": "English", "es": "Español",
+    "fa": "فارسی", "fi": "Suomi", "fil": "Filipino", "fr": "Français", "he": "עברית",
+    "hi": "हिन्दी", "hr": "Hrvatski", "hu": "Magyar", "ia": "Interlingua", "id": "Bahasa Indonesia",
+    "it": "Italiano", "ja": "日本語", "ko": "한국어", "ms": "Bahasa Melayu", "nl": "Nederlands",
+    "no": "Norsk", "pl": "Polski", "pt": "Português", "ro": "Română", "ru": "Русский",
+    "sk": "Slovenčina", "sr": "Српски", "sv": "Svenska", "ta": "தமிழ்", "th": "ไทย",
+    "tr": "Türkçe", "uk": "Українська", "ur": "اردو", "vi": "Tiếng Việt", "zh": "中文",
+}
 _NAME_TO_CODE = {name.lower(): code for code, name in LANGUAGE_NAMES.items()}
 
 
 def _primary_lang(code: str | None) -> str:
     return (code or "").strip().split("-")[0].lower()
+
+
+def to_iso639_2(code: str | None) -> str:
+    """Normalize a BCP-47 or ISO 639-1 language tag to a 3-letter ISO 639-2 code."""
+    normalized = (code or "").strip().replace("_", "-")
+    primary = normalized.split("-")[0].lower() if normalized else ""
+    if primary in _ISO639_1_TO_2:
+        return _ISO639_1_TO_2[primary]
+    if len(primary) == 3 and primary.isascii() and primary.isalpha():
+        return primary
+    return "und"
+
+
+def _escape_ppa_value(value: str) -> str:
+    """Escape a metadata value for safe double-quoting inside yt-dlp --postprocessor-args."""
+    cleaned = (value or "").replace("\r", " ").replace("\n", " ").strip()
+    return cleaned.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def get_track_language_metadata(code: str | None, fallback_label: str = "") -> tuple[str, str]:
+    """Return (iso639_2_code, autonym_title) shared by MKV audio and subtitle tracks.
+
+    VLC automatically appends ' - [<OS-localized language>]' from the ISO 639-2 language
+    tag, so using the native autonym as the track title renders cleanly without duplication
+    (e.g., 'English - [Англійська]', 'Deutsch - [Німецька]').
+    """
+    raw = (code or "").strip().replace("_", "-")
+    primary = _primary_lang(raw)
+    iso3 = to_iso639_2(raw)
+    title = (
+        LANGUAGE_AUTONYMS.get(primary)
+        or LANGUAGE_NAMES.get(primary)
+        or _known_language_name(raw)
+        or fallback_label.strip()
+        or primary.upper()
+    )
+    return iso3, title
+
+
+def _build_mkv_audio_metadata_args(audios: list[AudioTrackOption]) -> str:
+    """Build FFmpeg stream metadata flags for ordered MKV audio tracks."""
+    parts: list[str] = []
+    for i, track in enumerate(audios):
+        raw_lang = (track.language or "").strip()
+        if not raw_lang:
+            continue
+        iso3, label = get_track_language_metadata(
+            raw_lang, fallback_label=_clean_audio_note(track.note_label)
+        )
+        escaped_title = _escape_ppa_value(label)
+        parts.append(f'-metadata:s:a:{i} language={iso3} -metadata:s:a:{i} title="{escaped_title}"')
+    return " ".join(parts)
+
+
+def _build_mkv_subtitle_metadata_args(subtitles: list[SubtitleTrackOption]) -> str:
+    """Build FFmpeg stream metadata flags for ordered embedded MKV subtitle tracks."""
+    parts: list[str] = []
+    for i, sub in enumerate(subtitles):
+        raw_lang = (sub.lang_code or "").strip()
+        if not raw_lang:
+            continue
+        iso3, label = get_track_language_metadata(raw_lang, fallback_label=sub.raw_name.strip())
+        escaped_title = _escape_ppa_value(label)
+        parts.append(f'-metadata:s:s:{i} language={iso3} -metadata:s:s:{i} title="{escaped_title}"')
+    return " ".join(parts)
+
+
+def _append_postprocessor_ffmpeg_args(cmd: list[str], pp_name: str, extra_args: str) -> None:
+    """Append extra flags to an existing '<pp_name>:' --postprocessor-args entry, or add one."""
+    if not extra_args:
+        return
+    prefix = f"{pp_name}:"
+    for idx in range(len(cmd) - 1):
+        if cmd[idx] in ("--postprocessor-args", "--ppa") and cmd[idx + 1].startswith(prefix):
+            cmd[idx + 1] = f"{cmd[idx + 1]} {extra_args}"
+            return
+    cmd += ["--postprocessor-args", f"{prefix}{extra_args}"]
+
+
+def _append_merger_ffmpeg_args(cmd: list[str], extra_args: str) -> None:
+    """Append extra flags to an existing Merger+ffmpeg --postprocessor-args entry, or add one."""
+    _append_postprocessor_ffmpeg_args(cmd, "Merger+ffmpeg", extra_args)
 
 
 def get_system_language() -> str:
@@ -1813,6 +1919,20 @@ class YTDLPEngine:
 
         if job.remove_sponsors:
             cmd += ["--sponsorblock-remove", "sponsor,selfpromo"]
+
+        # MKV is the rich-metadata container; keep MP4 and non-MKV audio outputs sterile.
+        output_is_mkv = bool(job.keep_mkv) and (not v.is_audio_only or len(audios) >= 2)
+        if output_is_mkv and bool(getattr(job, "preserve_metadata", True)):
+            for flag in ("--embed-chapters", "--embed-thumbnail"):
+                if flag not in cmd:
+                    cmd.append(flag)
+            audio_meta_args = _build_mkv_audio_metadata_args(audios)
+            if audio_meta_args:
+                _append_merger_ffmpeg_args(cmd, audio_meta_args)
+            if job.selected_subtitles and not v.is_audio_only:
+                sub_meta_args = _build_mkv_subtitle_metadata_args(job.selected_subtitles)
+                if sub_meta_args:
+                    _append_postprocessor_ffmpeg_args(cmd, "EmbedSubtitle+ffmpeg", sub_meta_args)
 
         cmd.append(job.url)
         return cmd

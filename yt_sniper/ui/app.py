@@ -28,6 +28,7 @@ from ..engine import (
     purge_stale_temp_dirs,
 )
 from ..i18n import SUPPORTED_CODES, detect_system_language, get_language, set_language, t
+from ..log_sanitizer import LogFormatter
 from ..models import (
     AudioTrackOption,
     DownloadJob,
@@ -126,6 +127,7 @@ class YTSniperApp(ctk.CTk):
         self._console_window: ConsoleLogWindow | None = None
         self._lang_overlay: ctk.CTkFrame | None = None
         self._log_buffer: deque[str] = deque(maxlen=2000)
+        self._log_formatter = LogFormatter(verbose=False)
         self._critical_error_count: int = 0
         self._reveal_after_id: str | None = None
         try:
@@ -511,11 +513,14 @@ class YTSniperApp(ctk.CTk):
                 pass
 
     def log(self, line: str, is_error: bool = False) -> None:
-        self._log_buffer.append(line)
-        win = getattr(self, "_console_window", None)
-        if win is not None and win.winfo_exists():
-            win.append_line(line)
-        if _is_error_log_line(line, is_error=is_error):
+        critical = _is_error_log_line(line, is_error=is_error)
+        formatted = self._log_formatter.format_line(line, is_error=critical)
+        if formatted is not None:
+            self._log_buffer.append(formatted)
+            win = getattr(self, "_console_window", None)
+            if win is not None and win.winfo_exists():
+                win.append_line(formatted)
+        if critical:
             self._critical_error_count += 1
             self._sync_console_error_count()
 

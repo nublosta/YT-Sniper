@@ -7,6 +7,7 @@ from typing import Callable
 from .clipboard import _VIDEO_ID_RE
 from .engine import EngineError, YTDLPEngine, cleanup_staging_dir, get_job_staging_dir
 from .i18n import get_language, t
+from .log_sanitizer import format_task_separator
 from .models import DownloadJob, DownloadProgress, JobStatus, VideoMetadata
 from .title_localizer import is_title_in_locale
 
@@ -652,6 +653,7 @@ class DownloadQueueManager:
             elif is_soft_interrupted():
                 status, msg = JobStatus.PAUSED, ""
             else:
+                self.on_log(format_task_separator(job.job_id, job.title))
                 try:
                     status, msg = self.engine.run_download(
                         job,

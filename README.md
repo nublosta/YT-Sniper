@@ -1,6 +1,6 @@
 # YT-Sniper
 
-![Version](https://img.shields.io/badge/version-v2.7.1-blue)
+![Version](https://img.shields.io/badge/version-v2.8.0-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776AB)
 ![Tests](https://img.shields.io/badge/tests-41%2B%20passing-brightgreen)
@@ -27,13 +27,13 @@ A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-d
 - **Dark Modern UI**: Custom `CustomTkinter` interface with embedded rounded dark dropdowns, a startup splash screen, and a Windows single-instance guard.
 - **Auto Environment Detection**: Detects `yt-dlp`, `ffmpeg`, `ffprobe`, and optional `aria2c` / `deno` automatically with a compact traffic-light status pill (**Ready** / **Limited Mode** / **Missing Critical**).
 - **Smart URL Input & Clipboard Watcher**: Supports auto-detecting URLs from the clipboard, multi-URL queueing, validation, and dark context menus.
-- **Multi-Track Audio & Subtitles**: Multi-select audio streams (with `(Original)` and `(AI)` badges) and embedded human-authored subtitles, with a **Make compatible with non-PC devices** toggle.
+- **Multi-Track Audio & Subtitles**: Multi-select audio streams (with `(Original)` and `(AI)` badges) and embedded subtitles with rich MKV metadata (chapters, thumbnail, unified track labels) or a sterile MP4 **Make compatible with non-PC devices** toggle.
 - **Smart Title Localization**: Optionally localizes video titles into your active UI language with instant caching, Tier 1 prefetching, and silent fallback.
 - **SponsorBlock Integration**: One-click **Remove embedded ads** toggle to strip sponsored and self-promotion segments automatically.
 - **Anonymous-First Downloading**: Downloads public videos anonymously at up to 16 threads, falling back to `cookies.txt` (8 threads) only when restricted.
 - **Live Streams & Premieres**: Monitors active broadcasts and upcoming premieres in the background and starts downloading automatically once they end.
 - **YouTube Channels, Playlists & Shows**: Fast discovery with **Videos / Shorts / Streams** tabs, 50-item default previews with **Show all**, virtualized pagination, and **One by one** / **One for all** modes.
-- **Queue, Staging & Recovery**: Isolated `%TEMP%` staging, disk-space checks, **Pause / Resume**, **Download Now**, **Retry**, and human-readable error diagnostics.
+- **Queue, Staging & Clean Logs**: Isolated `%TEMP%` staging, disk-space checks, **Pause / Resume**, **Download Now**, **Retry**, human-readable error diagnostics, and redacted structured logs safe for bug reports.
 - **Guided Tool Management**: In-app installation and silent background auto-updates for `yt-dlp`, `ffmpeg / ffprobe`, `aria2c`, and `deno` via **Tools & Cookies**.
 - **9 Runtime Languages**: Live UI switching across English, Українська, Español, Português (BR), हिन्दी, Bahasa Indonesia, Türkçe, Polski, and Deutsch without restarting.
 
@@ -42,8 +42,8 @@ A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-d
 
 - **Environment & Status Pill**: Checks for `yt-dlp`, `ffmpeg`, `ffprobe`, and optional `aria2c` / `deno` in the application folder first, then falls back to system `PATH`. Hovering the header status pill reveals full component details.
 - **URL Input & Clipboard Watcher**: Contextual **Fetch** / **Paste & Fetch** (switching to **Schedule** / **Paste & Schedule** while downloads are queued or active), layout-independent shortcuts (`Ctrl+V`, `Ctrl+C`, `Ctrl+X`, `Ctrl+A`), and dark right-click context menus.
-- **Multi-Track Audio Selection**: Uses `--audio-multistreams` with localized language names, an `(Original)` marker on primary tracks, and localized `(AI)` badges on auto-dubbed tracks, automatically setting the first checked track as the default audio stream.
-- **Embedded Subtitles & Compatibility Toggle**: Uses `--embed-subs` with localized language names. Keeps original codecs in `.mkv` by default, or enables remuxing to `.mp4`/`.m4a` and converting subtitles to `srt`/`mov_text` when **Make compatible with non-PC devices** is enabled.
+- **Multi-Track Audio Selection**: Uses `--audio-multistreams` with localized language names, an `(Original)` marker on primary tracks, and localized `(AI)` badges on auto-dubbed tracks, automatically setting the first checked track as the default audio stream. In MKV, preserves ISO 639-2 language tags (`eng`, `ukr`, `deu`, etc.) and native autonym titles across both multi-audio streams (`Merger+ffmpeg:`) and embedded subtitles (`EmbedSubtitle+ffmpeg:`) so players like VLC render unified `Autonym - [OS-localized]` labels without duplication.
+- **Embedded Subtitles, MKV Enrichment & Compatibility Toggle**: Uses `--embed-subs` with localized language names. Keeps original codecs in `.mkv` by default and automatically embeds chapters (`--embed-chapters`) and cover thumbnail (`--embed-thumbnail`) when metadata preservation is enabled. Enabling **Make compatible with non-PC devices** remuxes to a sterile `.mp4`/`.m4a` (no embedded chapters, thumbnails, or metadata enrichment flags) and converts subtitles to `srt`/`mov_text`.
 - **Two-Tier Title Localization & Prefetching**: Per-`(url, locale)` caching with instant restoration of original `yt-dlp` title/thumbnail when toggled off:
   - **Tier 1 (author-provided):** HTTP GET with configured `cookies.txt` and `Accept-Language` header to extract localized `og:title` (and `og:image` when available). Prefetched in the background for single videos and the first 50 items of lists/channel tabs (`"Searching..."` feedback on the dialog confirm button).
   - **Tier 2 (fallback):** Translates via `deep-translator` (`GoogleTranslator`), preserving the original thumbnail and falling back silently to the original title on failure.
@@ -64,7 +64,7 @@ A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-d
 - **Human-Readable Error Diagnostics**: Translates raw `yt-dlp`, `ffmpeg`, and `aria2c` errors (missing/expired cookies, HTTP 403 / PO-token blocks, SABR restrictions, unavailable tracks, geo-locks, network timeouts) into plain-English modal dialogs with **Copy Raw Log**, clamped to the visible screen work area with clean `grab_release()` on `Escape` or close.
 - **Guided Component Installation Flow**: Missing critical tools trigger `MissingDependenciesDialog` with **Go to Tools & Cookies**. `ToolsAndCookiesDialog` shows **Auto-update** toggles for supported tools (local installs or `PATH` installs managed by `winget`, `choco`, `pipx`, or `pip`) and **Install** buttons for missing tools (`InstallComponentDialog` with **Manual instructions** and **Install automatically** via `cmd.exe /c winget install --id <ID> -e`).
 - **Isolated `%TEMP%` Staging & Queue Controls**: Stages intermediate files in `%TEMP%\YT-Sniper\<job_id>` and moves finished outputs to your destination folder (`%USERPROFILE%\Downloads` by default). Includes soft **Pause / Resume** (preserving `.part` files), **Download Now** (preempting active jobs cleanly), **Cancel**, **Cancel All**, **Retry (`↻`)**, a unified **Clear ▾** menu, duplicate-config guarding, and a close confirmation prompt while active/queued.
-- **Standalone Log Window**: Resizable **Log** window with live buffered output, `Ctrl+C` / `Ctrl+A`, right-click copy, and **Clear Logs**. Replaces `"Log"` with a red `Errors: N` counter on unrecovered critical errors (recoverable fallbacks and benign `winget` no-update responses do not increment it).
+- **Standalone Log Window**: Resizable **Log** window with live buffered output, `Ctrl+C` / `Ctrl+A`, right-click copy, and **Clear Logs**. Formats lines with `[HH:MM:SS]` timestamps, normalized severity tags (`[INFO ]`, `[WARN ]`, `[OK   ]`, `[ERROR]`), visual task separators (`─── [id] title ───`), progress-tick filtering (including glued `aria2c` prefixes), compacted `GoogleTranslator` rate-limit warnings, and automatic redaction of signed `googlevideo` `videoplayback?...` query strings (`?[REDACTED]`) and local Windows user paths (`%USERPROFILE%`) in both the UI and clipboard copies. Replaces `"Log"` with a red `Errors: N` counter on unrecovered critical errors (recoverable fallbacks and benign `winget` no-update responses do not increment it).
 
 </details>
 

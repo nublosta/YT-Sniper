@@ -3452,7 +3452,7 @@ class LocalizationAndUITests(unittest.TestCase):
                 app.update()
                 self.assertIsNone(app._console_window)
                 app.log("Post-close buffered line")
-                self.assertIn("Post-close buffered line", list(app._log_buffer))
+                self.assertTrue(any("Post-close buffered line" in line for line in app._log_buffer))
 
                 # Opening again restores buffered post-close lines, and app.on_close() destroys it cleanly
                 cwin2 = app.open_console_window()
@@ -9430,6 +9430,420 @@ class LocalizationAndUITests(unittest.TestCase):
                         app.on_close(force=True)
                 except Exception:
                     pass
+
+    def test_mkv_enrichment_flags_embedded_for_mkv_and_omitted_for_mp4(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            engine = YTDLPEngine(cfg)
+            env = EnvironmentStatus(
+                yt_dlp_ok=True,
+                ffmpeg_ok=True,
+                ffprobe_ok=True,
+                cookies_ok=False,
+                cookies_path=tmp_path / "cookies.txt",
+                base_dir=tmp_path,
+            )
+            video_opt = VideoFormatOption("1080p", 1080, 30, "137", "137")
+            audio_only_opt = VideoFormatOption("Audio Only", None, None, None, None, is_audio_only=True)
+            audio_en = AudioTrackOption("English", "en", "Original", "251", "140")
+            audio_uk = AudioTrackOption("Ukrainian", "uk", "", "251-1", "140-1")
+            sub_en = SubtitleTrackOption("English", "en")
+
+            with patch.object(cfg, "check_environment", return_value=env):
+                # 1) MKV video with subtitles + SponsorBlock -> embeds chapters & thumbnail once
+                job_mkv = DownloadJob(
+                    job_id="mkv1",
+                    url="https://youtu.be/mkvenrich1",
+                    title="MKV Test",
+                    video_option=video_opt,
+                    selected_audios=[audio_en],
+                    selected_subtitles=[sub_en],
+                    keep_mkv=True,
+                    remove_sponsors=True,
+                )
+                cmd_mkv = engine.build_download_command(job_mkv, has_separate_audio=True)
+                self.assertEqual(cmd_mkv[cmd_mkv.index("--merge-output-format") + 1], "mkv")
+                self.assertEqual(cmd_mkv.count("--embed-chapters"), 1)
+                self.assertEqual(cmd_mkv.count("--embed-thumbnail"), 1)
+                self.assertIn("--embed-subs", cmd_mkv)
+                self.assertIn("--sponsorblock-remove", cmd_mkv)
+
+                # 2) MKV multi-track audio -> embeds chapters & thumbnail
+                job_mkv_multi_audio = DownloadJob(
+                    job_id="mkva",
+                    url="https://youtu.be/mkvaudio2",
+                    title="MKV Multi Audio",
+                    video_option=audio_only_opt,
+                    selected_audios=[audio_en, audio_uk],
+                    keep_mkv=True,
+                )
+                cmd_mkv_multi_audio = engine.build_download_command(job_mkv_multi_audio, has_separate_audio=True)
+                self.assertEqual(cmd_mkv_multi_audio[cmd_mkv_multi_audio.index("--merge-output-format") + 1], "mkv")
+                self.assertEqual(cmd_mkv_multi_audio.count("--embed-chapters"), 1)
+                self.assertEqual(cmd_mkv_multi_audio.count("--embed-thumbnail"), 1)
+
+                # 3) MP4 video (even if preserve_metadata=True) -> completely sterile, no enrichment flags
+                job_mp4 = DownloadJob(
+                    job_id="mp41",
+                    url="https://youtu.be/mp4sterile",
+                    title="MP4 Test",
+                    video_option=video_opt,
+                    selected_audios=[audio_en],
+                    selected_subtitles=[sub_en],
+                    keep_mkv=False,
+                    remove_sponsors=True,
+                )
+                setattr(job_mp4, "preserve_metadata", True)
+                cmd_mp4 = engine.build_download_command(job_mp4, has_separate_audio=True)
+                self.assertEqual(cmd_mp4[cmd_mp4.index("--merge-output-format") + 1], "mp4")
+                self.assertIn("--remux-video", cmd_mp4)
+                self.assertNotIn("--embed-chapters", cmd_mp4)
+                self.assertNotIn("--embed-thumbnail", cmd_mp4)
+                self.assertIn("--embed-subs", cmd_mp4)
+                self.assertIn("--sponsorblock-remove", cmd_mp4)
+
+                # 4) Single-track audio (keep_mkv=False and keep_mkv=True) -> non-MKV output, flags omitted
+                for keep in (False, True):
+                    job_single_audio = DownloadJob(
+                        job_id=f"sa_{keep}",
+                        url="https://youtu.be/singleaud",
+                        title="Single Audio",
+                        video_option=audio_only_opt,
+                        selected_audios=[audio_en],
+                        keep_mkv=keep,
+                    )
+                    cmd_sa = engine.build_download_command(job_single_audio, has_separate_audio=True)
+                    self.assertNotIn("--embed-chapters", cmd_sa)
+                    self.assertNotIn("--embed-thumbnail", cmd_sa)
+
+    def test_log_sanitizer_redaction_progress_filtering_verbose_and_task_separator(self) -> None:
+        from datetime import datetime
+        import threading
+        import time as _t
+
+        from yt_sniper.log_sanitizer import (
+            LogFormatter,
+            format_task_separator,
+            is_progress_noise,
+            is_verbose_noise,
+            sanitize_log_text,
+        )
+        from yt_sniper.queue_manager import DownloadQueueManager
+
+        # 1) Redaction: videoplayback query string and Windows user profile paths
+        raw_url = (
+            "https://rr2---sn-abcd.googlevideo.com/videoplayback"
+            "?expire=1766320000&ip=203.0.113.42&sig=SECRET_TOKEN&id=o-123"
+        )
+        redacted_url = sanitize_log_text(f"Downloading from {raw_url}")
+        self.assertEqual(
+            redacted_url,
+            "Downloading from https://rr2---sn-abcd.googlevideo.com/videoplayback?[REDACTED]",
+        )
+        self.assertNotIn("203.0.113.42", redacted_url)
+        self.assertNotIn("SECRET_TOKEN", redacted_url)
+
+        self.assertEqual(
+            sanitize_log_text(r"Saving to C:\Users\Alice\Downloads\video.mkv"),
+            r"Saving to %USERPROFILE%\Downloads\video.mkv",
+        )
+        self.assertEqual(
+            sanitize_log_text("Saving to C:/Users/Alice/AppData/Local/Temp/job.part"),
+            "Saving to %USERPROFILE%/AppData/Local/Temp/job.part",
+        )
+
+        # 2) Progress noise filtering (while preserving parse_progress_line behavior)
+        aria_tick = "[#ed3aa5 1.5MiB/226MiB(0%) CN:16 DL:12MiB ETA:18s]"
+        ytdlp_mid = "[download]   0.7% of  226.00MiB at   10.00MiB/s ETA 00:22"
+        ytdlp_done = "[download] 100% of  226.00MiB in 00:00:18 at 12.50MiB/s"
+        self.assertTrue(is_progress_noise(aria_tick))
+        self.assertTrue(is_progress_noise(ytdlp_mid))
+        self.assertFalse(is_progress_noise(ytdlp_done))
+        # Ensure engine progress parser still parses intermediate yt-dlp ticks cleanly
+        self.assertIsNotNone(parse_progress_line(ytdlp_mid))
+
+        # 3) Structured formatting, level tags, GoogleTranslator compaction, and verbose flag
+        fixed_clock = lambda: datetime(2026, 12, 21, 12, 40, 9)
+        fmt = LogFormatter(verbose=False, clock=fixed_clock)
+        self.assertIsNone(fmt.format_line(aria_tick))
+        self.assertIsNone(fmt.format_line(ytdlp_mid))
+        self.assertEqual(
+            fmt.format_line(ytdlp_done),
+            "[12:40:09] [OK   ] [download] 100% of  226.00MiB in 00:00:18 at 12.50MiB/s",
+        )
+        glued_done = (
+            "[#2c150e 64MiB/64MiB(99%) CN:2 DL:1.1MiB]"
+            "[download] 100% of   64.37MiB in 00:00:57 at 1.12MiB/s"
+        )
+        self.assertEqual(
+            fmt.format_line(glued_done),
+            "[12:40:09] [OK   ] [download] 100% of   64.37MiB in 00:00:57 at 1.12MiB/s",
+        )
+        glued_mid = (
+            "[#2c150e 32MiB/64MiB(50%) CN:4 DL:1.5MiB]"
+            "[download]  50.5% of   64.37MiB at   1.50MiB/s ETA 00:21"
+        )
+        self.assertIsNone(fmt.format_line(glued_mid))
+        self.assertEqual(
+            fmt.format_line("WARNING: Some streams missing"),
+            "[12:40:09] [WARN ] WARNING: Some streams missing",
+        )
+        self.assertEqual(
+            fmt.format_line("ERROR: HTTP Error 403: Forbidden", is_error=True),
+            "[12:40:09] [ERROR] ERROR: HTTP Error 403: Forbidden",
+        )
+        self.assertEqual(
+            fmt.format_line(r"Destination: C:\Users\Alice\Downloads\test.mkv"),
+            r"[12:40:09] [INFO ] Destination: %USERPROFILE%\Downloads\test.mkv",
+        )
+        multiline_gt = (
+            "[localize] Tier 2 (uk): GoogleTranslator error "
+            "(RequestException: 429 Too Many Requests\n"
+            "You made too many requests to the server.\n"
+            "Please try again later.) — trying Google gtx fallback"
+        )
+        self.assertEqual(
+            fmt.format_line(multiline_gt),
+            "[12:40:09] [WARN ] [localize] GoogleTranslator rate limit — falling back to Google gtx",
+        )
+
+        # Routine extraction lines hidden when verbose=False, kept when verbose=True
+        noisy_lines = [
+            "[youtube] Extracting URL: https://youtu.be/abc123",
+            "[youtube] abc123: Downloading webpage",
+            "[youtube] abc123: Downloading tv client config",
+            "[youtube] abc123: Downloading android vr player API JSON",
+            r"[info] Writing video subtitles to: C:\Users\Alice\Downloads\sub.uk.vtt",
+            r"Deleting original file C:\Users\Alice\Downloads\tmp.f137.mp4 (pass -k to keep)",
+            r"Deleting existing file C:\Users\Alice\Downloads\old.mkv",
+        ]
+        kept_lines = [
+            "[youtube] [jsc:deno] Solving JS challenges using deno",
+            "WARNING: n challenge solving failed",
+            "ERROR: Sign in to confirm your age",
+            "[download] aria2c returned HTTP 403 / exit 22 — retrying anonymously...",
+            "[info] abc123: Downloading 1 format(s): 400+251-en",
+            r"[MoveFiles] Moving file to C:\Users\Alice\Downloads\final.mkv",
+        ]
+        for nl in noisy_lines:
+            self.assertTrue(is_verbose_noise(nl), f"Expected verbose noise: {nl}")
+            self.assertIsNone(fmt.format_line(nl), f"Expected filtered when verbose=False: {nl}")
+        for kl in kept_lines:
+            self.assertFalse(is_verbose_noise(kl), f"Expected kept line: {kl}")
+            self.assertIsNotNone(fmt.format_line(kl), f"Expected kept when verbose=False: {kl}")
+
+        fmt_verbose = LogFormatter(verbose=True, clock=fixed_clock)
+        for nl in noisy_lines:
+            self.assertIsNotNone(fmt_verbose.format_line(nl), f"Expected kept when verbose=True: {nl}")
+
+        # 4) Task separator banner passes through without extra timestamp prefix
+        sep = format_task_separator("0abebd9a9999", r"Demo from C:\Users\Alice\Video")
+        self.assertEqual(sep, "─── [0abebd9a] Demo from %USERPROFILE%\\Video ───")
+        self.assertEqual(fmt.format_line(sep), sep)
+
+        # 5) Queue manager emits task separator, and ErrorDialog / ConsoleLogWindow copy sanitized text
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+                logged_qm: list[str] = []
+                done_ev = threading.Event()
+                qm = DownloadQueueManager(
+                    app.engine,
+                    on_job_updated=lambda j: done_ev.set() if j.status == JobStatus.COMPLETED else None,
+                    on_log=logged_qm.append,
+                )
+                try:
+                    job = DownloadJob(
+                        job_id="0abebd9affff",
+                        url="https://youtu.be/sep123456",
+                        title="Sample Task Title",
+                        video_option=VideoFormatOption("1080p", 1080, 30, "137", "137"),
+                    )
+                    with patch.object(app.engine, "run_download", return_value=(JobStatus.COMPLETED, "")):
+                        qm.enqueue(job, True)
+                        self.assertTrue(done_ev.wait(timeout=2.0))
+                finally:
+                    qm.shutdown()
+                self.assertIn("─── [0abebd9a] Sample Task Title ───", logged_qm)
+
+                # ErrorDialog sanitizes raw_log for Copy Raw Log
+                err = TranslatedError(
+                    ErrorCategory.HTTP_BLOCKED,
+                    "Blocked",
+                    f"Failed at {raw_url} for C:\\Users\\Bob\\Downloads\\out.mp4",
+                )
+                edlg = ErrorDialog(app, err)
+                try:
+                    app.update()
+                    edlg._copy_raw_log()
+                    copied_err = edlg.clipboard_get()
+                    self.assertIn("videoplayback?[REDACTED]", copied_err)
+                    self.assertIn("%USERPROFILE%", copied_err)
+                    self.assertNotIn("203.0.113.42", copied_err)
+                    self.assertNotIn("Bob", copied_err)
+                finally:
+                    edlg.destroy()
+                    app.update()
+
+                # ConsoleLogWindow sanitizes Copy All even if textbox contained unredacted text
+                cwin = app.open_console_window()
+                assert cwin is not None
+                app.update()
+                cwin.textbox.configure(state="normal")
+                cwin.textbox.delete("1.0", "end")
+                cwin.textbox.insert("end", f"{raw_url}\nC:\\Users\\Carol\\Downloads\\a.mkv\n")
+                cwin.textbox.configure(state="disabled")
+                cwin._copy_all_logs()
+                copied_console = cwin.clipboard_get()
+                self.assertIn("videoplayback?[REDACTED]", copied_console)
+                self.assertIn("%USERPROFILE%", copied_console)
+                self.assertNotIn("SECRET_TOKEN", copied_console)
+                self.assertNotIn("Carol", copied_console)
+                cwin.close()
+                app.update()
+            finally:
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+
+    def test_mkv_audio_track_language_and_title_metadata_ppa_and_mp4_sterile(self) -> None:
+        import shlex
+
+        from yt_sniper.engine import to_iso639_2
+
+        # 1) BCP-47 / ISO 639-1 normalization to ISO 639-2
+        self.assertEqual(to_iso639_2("en-US"), "eng")
+        self.assertEqual(to_iso639_2("uk"), "ukr")
+        self.assertEqual(to_iso639_2("pt_BR"), "por")
+        self.assertEqual(to_iso639_2("es-419"), "spa")
+        self.assertEqual(to_iso639_2("de"), "deu")
+        self.assertEqual(to_iso639_2("fr"), "fra")
+        self.assertEqual(to_iso639_2("pl"), "pol")
+        self.assertEqual(to_iso639_2("ja"), "jpn")
+        self.assertEqual(to_iso639_2("ru"), "rus")
+        self.assertEqual(to_iso639_2("fil"), "fil")
+        self.assertEqual(to_iso639_2("zz"), "und")
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            engine = YTDLPEngine(cfg)
+            env = EnvironmentStatus(
+                yt_dlp_ok=True,
+                ffmpeg_ok=True,
+                ffprobe_ok=True,
+                cookies_ok=False,
+                cookies_path=tmp_path / "cookies.txt",
+                base_dir=tmp_path,
+            )
+            video_opt = VideoFormatOption("1080p", 1080, 30, "247", "137")
+            audio_en = AudioTrackOption("English", "en-US", "Original", "140-17", "140-17")
+            audio_uk = AudioTrackOption("Ukrainian", "uk", "", "140-5", "140-5")
+            audio_de = AudioTrackOption("German", "de", "", "140-7", "140-7")
+            audio_default = AudioTrackOption("Default Audio", "", "", "bestaudio", "bestaudio[ext=m4a]")
+            sub_en = SubtitleTrackOption("en", "English")
+            sub_uk = SubtitleTrackOption("uk", "Ukrainian")
+            sub_de = SubtitleTrackOption("de", "German")
+
+            try:
+                with patch.object(cfg, "check_environment", return_value=env):
+                    # 2) 3-track MKV (en-US + uk + de) in Ukrainian UI locale:
+                    #    uses native autonyms for both audio (Merger+ffmpeg:) and subtitles (EmbedSubtitle+ffmpeg:)
+                    set_language("uk")
+                    job_mkv_2 = DownloadJob(
+                        job_id="mkva2",
+                        url="https://youtu.be/dualtrack",
+                        title="Dual Track MKV",
+                        video_option=video_opt,
+                        selected_audios=[audio_en, audio_uk, audio_de],
+                        selected_subtitles=[sub_en, sub_uk, sub_de],
+                        keep_mkv=True,
+                        remove_sponsors=True,
+                    )
+                    cmd_mkv_2 = engine.build_download_command(job_mkv_2, has_separate_audio=True)
+                    ppa_entries = [
+                        cmd_mkv_2[i + 1]
+                        for i in range(len(cmd_mkv_2) - 1)
+                        if cmd_mkv_2[i] == "--postprocessor-args"
+                    ]
+                    merger_entries = [p for p in ppa_entries if p.startswith("Merger+ffmpeg:")]
+                    sub_entries = [p for p in ppa_entries if p.startswith("EmbedSubtitle+ffmpeg:")]
+                    self.assertEqual(len(merger_entries), 1)
+                    self.assertEqual(len(sub_entries), 1)
+                    payload = merger_entries[0][len("Merger+ffmpeg:"):]
+                    self.assertIn("-disposition:a:0 default -disposition:a:1 0 -disposition:a:2 0", payload)
+                    self.assertIn('-metadata:s:a:0 language=eng -metadata:s:a:0 title="English"', payload)
+                    self.assertIn('-metadata:s:a:1 language=ukr -metadata:s:a:1 title="Українська"', payload)
+                    self.assertIn('-metadata:s:a:2 language=deu -metadata:s:a:2 title="Deutsch"', payload)
+                    tokens = shlex.split(payload, posix=True)
+                    self.assertIn("title=English", tokens)
+                    self.assertIn("title=Українська", tokens)
+                    self.assertIn("title=Deutsch", tokens)
+
+                    sub_payload = sub_entries[0][len("EmbedSubtitle+ffmpeg:"):]
+                    self.assertIn('-metadata:s:s:0 language=eng -metadata:s:s:0 title="English"', sub_payload)
+                    self.assertIn('-metadata:s:s:1 language=ukr -metadata:s:s:1 title="Українська"', sub_payload)
+                    self.assertIn('-metadata:s:s:2 language=deu -metadata:s:s:2 title="Deutsch"', sub_payload)
+                    self.assertIn("--embed-chapters", cmd_mkv_2)
+                    self.assertIn("--embed-thumbnail", cmd_mkv_2)
+                    self.assertIn("--embed-subs", cmd_mkv_2)
+                    self.assertIn("--sponsorblock-remove", cmd_mkv_2)
+
+                    # 3) Single-track MKV (en) in English UI locale
+                    set_language("en")
+                    job_mkv_1 = DownloadJob(
+                        job_id="mkva1",
+                        url="https://youtu.be/singletrack",
+                        title="Single Track MKV",
+                        video_option=video_opt,
+                        selected_audios=[audio_en],
+                        keep_mkv=True,
+                    )
+                    cmd_mkv_1 = engine.build_download_command(job_mkv_1, has_separate_audio=True)
+                    self.assertEqual(cmd_mkv_1.count("--postprocessor-args"), 1)
+                    self.assertEqual(
+                        cmd_mkv_1[cmd_mkv_1.index("--postprocessor-args") + 1],
+                        'Merger+ffmpeg:-metadata:s:a:0 language=eng -metadata:s:a:0 title="English"',
+                    )
+
+                    # 4) Single-track MKV with empty language (Default Audio) -> no spurious metadata arg
+                    job_mkv_def = DownloadJob(
+                        job_id="mkvdef",
+                        url="https://youtu.be/defaultaud",
+                        title="Default Audio MKV",
+                        video_option=video_opt,
+                        selected_audios=[audio_default],
+                        keep_mkv=True,
+                    )
+                    cmd_mkv_def = engine.build_download_command(job_mkv_def, has_separate_audio=True)
+                    self.assertNotIn("--postprocessor-args", cmd_mkv_def)
+
+                    # 5) 2-track MP4 (even with preserve_metadata=True) -> no audio or subtitle metadata injected
+                    set_language("uk")
+                    job_mp4_2 = DownloadJob(
+                        job_id="mp4a2",
+                        url="https://youtu.be/dualmp4",
+                        title="Dual Track MP4",
+                        video_option=video_opt,
+                        selected_audios=[audio_en, audio_uk],
+                        selected_subtitles=[sub_en, sub_uk],
+                        keep_mkv=False,
+                    )
+                    setattr(job_mp4_2, "preserve_metadata", True)
+                    cmd_mp4_2 = engine.build_download_command(job_mp4_2, has_separate_audio=True)
+                    ppa_mp4 = cmd_mp4_2[cmd_mp4_2.index("--postprocessor-args") + 1]
+                    self.assertEqual(ppa_mp4, "Merger+ffmpeg:-disposition:a:0 default -disposition:a:1 0")
+                    self.assertNotIn("-metadata:s:a:", ppa_mp4)
+                    self.assertFalse(any("EmbedSubtitle+ffmpeg:" in arg for arg in cmd_mp4_2))
+            finally:
+                set_language(prev_lang)
 
 
 

@@ -20,6 +20,7 @@ from ..clipboard import CHANNEL_TABS, build_channel_tab_url, extract_channel_bas
 from ..config import THEME, AppConfig, get_icon_path
 from ..engine import YTDLPEngine
 from ..i18n import get_language, t
+from ..log_sanitizer import sanitize_log_text
 from ..models import EnvironmentStatus, PlaylistEntry, ToolUpdateInfo, TranslatedError, VideoMetadata
 from ..title_localizer import (
     LocalizedMetadataResult,
@@ -937,7 +938,7 @@ class MissingDependenciesDialog(_RevealDarkModal):
 class ErrorDialog(DarkModal):
     def __init__(self, master, translated: TranslatedError) -> None:
         super().__init__(master, title=t("dialog.err.title"), width=540, height=240)
-        self._raw_log = translated.raw_log or translated.reason
+        self._raw_log = sanitize_log_text(translated.raw_log or translated.reason)
 
         ctk.CTkLabel(
             self.card,

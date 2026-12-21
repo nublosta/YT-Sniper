@@ -8,6 +8,7 @@ import customtkinter as ctk
 
 from ..config import THEME, get_icon_path
 from ..i18n import t
+from ..log_sanitizer import sanitize_log_text
 from .dialogs import clamp_window_position, get_screen_work_area
 from .keyboard import bind_tab_traversal, install_focus_rings_recursive, restore_focus
 
@@ -509,11 +510,11 @@ class ConsoleLogWindow(ctk.CTkToplevel):
             text = ""
         if text:
             self.clipboard_clear()
-            self.clipboard_append(text)
+            self.clipboard_append(sanitize_log_text(text))
         return "break"
 
     def _copy_all_logs(self) -> None:
         text = self.textbox.get("1.0", "end-1c")
         if text:
             self.clipboard_clear()
-            self.clipboard_append(text)
+            self.clipboard_append(sanitize_log_text(text))

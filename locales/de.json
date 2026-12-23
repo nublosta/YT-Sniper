@@ -329,5 +329,16 @@
   "dialog.playlist_select.btn_next_page": "Vor ›",
   "dialog.playlist_select.page_prefix": "Seite",
   "dialog.playlist_select.page_suffix": "/ {pages} ({start}–{end} von {total})",
-  "dialog.playlist_mode.btn_searching": "Suche..."
+  "dialog.playlist_mode.btn_searching": "Suche...",
+  "top.btn.update_bridge": "Bridge aktualisieren",
+  "top.tooltip.bridge_out_of_sync": "Das StreamGrab-Bridge-Manifest fehlt oder ist veraltet. Klicken Sie zum Synchronisieren von bridge.json.",
+  "top.tooltip.bridge_streamgrab_outdated": "StreamGrab muss auf v{min_version} oder neuer aktualisiert werden.",
+  "top.tooltip.bridge_version_mismatch": "Das StreamGrab-Bridge-Protokoll stimmt nicht mit YT-Sniper ({bridge_version}) überein.",
+  "log.bridge_received": "[bridge] URL von StreamGrab erhalten: {url}",
+  "log.bridge_updated": "[bridge] Bridge-Manifest synchronisiert: {path}",
+  "log.bridge_streamgrab_outdated": "[bridge] StreamGrab v{current} ist älter als erforderlich v{required}.",
+  "log.bridge_version_mismatch": "[bridge] StreamGrab-Bridge v{current} stimmt nicht mit YT-Sniper v{required} überein.",
+  "dialog.bridge.title": "StreamGrab-Bridge",
+  "dialog.bridge.streamgrab_outdated": "bridge.json wurde aktualisiert, aber Ihre StreamGrab-Erweiterung (v{current}) ist älter als erforderlich (v{required}). Bitte aktualisieren Sie StreamGrab und laden Sie es neu.",
+  "dialog.bridge.version_mismatch": "bridge.json wurde aktualisiert, aber Ihr StreamGrab-Bridge-Protokoll (v{current}) stimmt nicht mit YT-Sniper (v{required}) überein. Bitte aktualisieren Sie StreamGrab."
 }

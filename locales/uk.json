@@ -329,5 +329,16 @@
   "dialog.playlist_select.btn_next_page": "Наступна ›",
   "dialog.playlist_select.page_prefix": "Сторінка",
   "dialog.playlist_select.page_suffix": "/ {pages} ({start}–{end} із {total})",
-  "dialog.playlist_mode.btn_searching": "Шукаємо..."
+  "dialog.playlist_mode.btn_searching": "Шукаємо...",
+  "top.btn.update_bridge": "Оновити місток",
+  "top.tooltip.bridge_out_of_sync": "Маніфест містка StreamGrab відсутній або неактуальний. Натисніть, щоб оновити bridge.json.",
+  "top.tooltip.bridge_streamgrab_outdated": "Потрібно оновити StreamGrab до версії v{min_version} або новішої.",
+  "top.tooltip.bridge_version_mismatch": "Протокол містка StreamGrab не збігається з YT-Sniper ({bridge_version}).",
+  "log.bridge_received": "[bridge] Отримано URL від StreamGrab: {url}",
+  "log.bridge_updated": "[bridge] Оновлено маніфест містка: {path}",
+  "log.bridge_streamgrab_outdated": "[bridge] StreamGrab v{current} старіший за потрібну версію v{required}.",
+  "log.bridge_version_mismatch": "[bridge] Версія містка StreamGrab v{current} не збігається з YT-Sniper v{required}.",
+  "dialog.bridge.title": "Місток StreamGrab",
+  "dialog.bridge.streamgrab_outdated": "bridge.json оновлено, але розширення StreamGrab (v{current}) старіше за потрібну версію (v{required}). Оновіть StreamGrab і перезавантажте його.",
+  "dialog.bridge.version_mismatch": "bridge.json оновлено, але протокол містка StreamGrab (v{current}) не збігається з YT-Sniper (v{required}). Оновіть StreamGrab."
 }

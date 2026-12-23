@@ -81,6 +81,8 @@ THEME = {
     "warning": "#F59E0B",
     "error": "#EF4444",
     "info": "#3B82F6",
+    "coral": "#FF6F61",
+    "coral_hover": "#E85A4F",
 }
 
 

@@ -329,5 +329,16 @@
   "dialog.playlist_select.btn_next_page": "अगला ›",
   "dialog.playlist_select.page_prefix": "पृष्ठ",
   "dialog.playlist_select.page_suffix": "/ {pages} ({total} में से {start}–{end})",
-  "dialog.playlist_mode.btn_searching": "खोज रहे हैं..."
+  "dialog.playlist_mode.btn_searching": "खोज रहे हैं...",
+  "top.btn.update_bridge": "ब्रिज अपडेट करें",
+  "top.tooltip.bridge_out_of_sync": "StreamGrab ब्रिज मेनिफ़ेस्ट अनुपलब्ध या पुराना है। bridge.json सिंक करने के लिए क्लिक करें।",
+  "top.tooltip.bridge_streamgrab_outdated": "StreamGrab को v{min_version} या नए संस्करण में अपडेट करना आवश्यक है।",
+  "top.tooltip.bridge_version_mismatch": "StreamGrab ब्रिज प्रोटोकॉल YT-Sniper ({bridge_version}) से मेल नहीं खाता।",
+  "log.bridge_received": "[bridge] StreamGrab से URL प्राप्त हुआ: {url}",
+  "log.bridge_updated": "[bridge] ब्रिज मेनिफ़ेस्ट सिंक किया गया: {path}",
+  "log.bridge_streamgrab_outdated": "[bridge] StreamGrab v{current} आवश्यक v{required} से पुराना है।",
+  "log.bridge_version_mismatch": "[bridge] StreamGrab ब्रिज v{current} YT-Sniper v{required} से मेल नहीं खाता।",
+  "dialog.bridge.title": "StreamGrab ब्रिज",
+  "dialog.bridge.streamgrab_outdated": "bridge.json अपडेट हो गया है, लेकिन आपका StreamGrab एक्सटेंशन (v{current}) आवश्यक संस्करण (v{required}) से पुराना है। कृपया StreamGrab अपडेट करें और रीलोड करें।",
+  "dialog.bridge.version_mismatch": "bridge.json अपडेट हो गया है, लेकिन आपका StreamGrab ब्रिज प्रोटोकॉल (v{current}) YT-Sniper (v{required}) से मेल नहीं खाता। कृपया StreamGrab अपडेट करें।"
 }

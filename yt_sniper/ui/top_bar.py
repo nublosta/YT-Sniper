@@ -8,6 +8,7 @@ from typing import Callable
 
 import customtkinter as ctk
 
+from ..bridge import BridgeStatus
 from ..config import THEME, AppConfig
 from ..engine import YTDLPEngine
 from ..i18n import SUPPORTED_LANGUAGES, code_from_label, get_language_label, t
@@ -108,6 +109,7 @@ class TopBar(ctk.CTkFrame):
         on_open_tools: Callable[[], None] | None = None,
         on_open_console: Callable[[], None] | None = None,
         on_language_changed: Callable[[str], None] | None = None,
+        on_update_bridge: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(master, fg_color=THEME["surface"], corner_radius=12,
                          border_width=1, border_color=THEME["border"])
@@ -119,6 +121,8 @@ class TopBar(ctk.CTkFrame):
         self.on_open_tools = on_open_tools
         self.on_open_console = on_open_console
         self.on_language_changed = on_language_changed
+        self.on_update_bridge = on_update_bridge
+        self._bridge_status: BridgeStatus | None = None
         self._console_error_indicator: bool = False
         self._console_error_count: int = 0
 
@@ -146,6 +150,20 @@ class TopBar(ctk.CTkFrame):
         self.status_pill.pack(side="left")
         self.status_pill.bind("<Button-1>", lambda _e: self._open_tools())
         self._tooltip = _HoverTooltip(self.status_pill)
+
+        self.update_bridge_btn = ctk.CTkButton(
+            status_wrap,
+            text=t("top.btn.update_bridge"),
+            height=28,
+            width=124,
+            corner_radius=10,
+            fg_color=THEME["coral"],
+            hover_color=THEME["coral_hover"],
+            text_color="#FFFFFF",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._on_update_bridge_clicked,
+        )
+        self._bridge_tooltip = _HoverTooltip(self.update_bridge_btn)
 
         actions = ctk.CTkFrame(self, fg_color="transparent")
         actions.grid(row=0, column=2, padx=(6, 16), pady=10, sticky="e")
@@ -204,6 +222,41 @@ class TopBar(ctk.CTkFrame):
         if self.on_open_console is not None:
             self.on_open_console()
 
+    def _on_update_bridge_clicked(self) -> None:
+        self._bridge_tooltip.hide()
+        if self.on_update_bridge is not None:
+            self.on_update_bridge()
+
+    def _refresh_bridge_tooltip(self) -> None:
+        status = self._bridge_status
+        if status is None or not status.needs_update:
+            self._bridge_tooltip.set_text("")
+            return
+        if status.reason == "streamgrab_outdated":
+            tip = t("top.tooltip.bridge_streamgrab_outdated", min_version=status.min_streamgrab_version)
+        elif status.reason == "bridge_version_mismatch":
+            tip = t("top.tooltip.bridge_version_mismatch", bridge_version=status.expected_bridge_version)
+        else:
+            tip = t("top.tooltip.bridge_out_of_sync")
+        self._bridge_tooltip.set_text(tip)
+
+    def set_bridge_status(self, status: BridgeStatus | None) -> None:
+        self._bridge_status = status
+        if status is not None and status.needs_update:
+            self.update_bridge_btn.configure(
+                text=t("top.btn.update_bridge"),
+                fg_color=THEME["coral"],
+                hover_color=THEME["coral_hover"],
+            )
+            self._refresh_bridge_tooltip()
+            if not self.update_bridge_btn.winfo_manager():
+                self.update_bridge_btn.pack(side="left", padx=(8, 0))
+        else:
+            self._bridge_tooltip.hide()
+            self._bridge_tooltip.set_text("")
+            if self.update_bridge_btn.winfo_manager():
+                self.update_bridge_btn.pack_forget()
+
     @property
     def console_error_count(self) -> int:
         return self._console_error_count
@@ -253,6 +306,8 @@ class TopBar(ctk.CTkFrame):
         self.tools_btn.configure(text=t("top.btn.tools_cookies"))
         self._tools_tooltip.set_text("Ctrl+T")
         self._console_tooltip.set_text("Ctrl+L")
+        self.update_bridge_btn.configure(text=t("top.btn.update_bridge"))
+        self._refresh_bridge_tooltip()
         self._refresh_console_btn()
         self.refresh()
 
@@ -325,3 +380,4 @@ class TopBar(ctk.CTkFrame):
 
     def shutdown(self) -> None:
         self._tooltip.hide()
+        self._bridge_tooltip.hide()

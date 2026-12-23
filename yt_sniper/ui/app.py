@@ -10,12 +10,23 @@ from typing import Callable
 
 import customtkinter as ctk
 
+from .. import __version__
+from ..bridge import (
+    BridgeStatus,
+    detect_bridge_status,
+    read_bridge_manifest,
+    resolve_launch_command,
+    write_bridge_manifest,
+)
 from ..clipboard import (
     build_channel_tab_url,
     classify_youtube_url,
     extract_channel_base_and_tab,
+    is_valid_http_url,
+    normalize_youtube_url,
     short_url_title,
 )
+from ..single_instance import focus_existing_window
 from ..config import THEME, AppConfig, get_icon_path
 from ..engine import (
     DEFAULT_PLAYLIST_LIMIT,
@@ -103,7 +114,13 @@ def _is_critical_auto_update_log(msg: str) -> bool:
 
 
 class YTSniperApp(ctk.CTk):
-    def __init__(self, app_config: AppConfig | None = None, start_hidden: bool = False) -> None:
+    def __init__(
+        self,
+        app_config: AppConfig | None = None,
+        start_hidden: bool = False,
+        initial_fetch_url: str | None = None,
+        bridge_status_provider: Callable[[], BridgeStatus] | None = None,
+    ) -> None:
         self.config_ = app_config if app_config is not None else AppConfig()
         initial_lang = (
             self.config_.language
@@ -121,6 +138,11 @@ class YTSniperApp(ctk.CTk):
             pass
         super().__init__(fg_color=THEME["bg"])
         self._start_hidden = bool(start_hidden)
+        self._initial_fetch_url = (initial_fetch_url or "").strip() or None
+        self._bridge_status_provider = bridge_status_provider
+        self._bridge_status: BridgeStatus | None = None
+        self._topmost_after_id: str | None = None
+        self._initial_fetch_after_id: str | None = None
         self._closing = False
         self._is_fetching = False
         self._tools_dialog: ToolsAndCookiesDialog | None = None
@@ -175,6 +197,7 @@ class YTSniperApp(ctk.CTk):
             on_open_tools=self.open_tools_dialog,
             on_open_console=self.open_console_window,
             on_language_changed=self._on_language_changed,
+            on_update_bridge=self.update_bridge,
         )
         self.top_bar.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
         self.url_bar = UrlBar(self, self.fetch_metadata, on_add_batch=self.add_batch_urls)
@@ -263,8 +286,15 @@ class YTSniperApp(ctk.CTk):
         self._restore_ready = True
         self.bind("<Unmap>", self._on_root_unmap, add="+")
         self.bind("<Map>", self._on_root_map, add="+")
-        if not self._start_hidden:
+        if self._bridge_status_provider is not None:
+            self.refresh_bridge_status()
+        elif not self._start_hidden:
             self._start_background_auto_updates()
+            self._start_background_bridge_check()
+        if self._initial_fetch_url:
+            self._initial_fetch_after_id = self.after(
+                150, lambda u=self._initial_fetch_url: self.handle_external_fetch(u)
+            )
 
     # ----------------------------------------------------------------- helpers
     def _start_background_auto_updates(self) -> None:
@@ -278,6 +308,176 @@ class YTSniperApp(ctk.CTk):
             )
 
         threading.Thread(target=_worker, name="tool-auto-update", daemon=True).start()
+
+    def _start_background_bridge_check(self) -> None:
+        def _worker() -> None:
+            status = detect_bridge_status()
+            self.ui_call(lambda s=status: self._apply_bridge_status(s))
+
+        threading.Thread(target=_worker, name="bridge-status-check", daemon=True).start()
+
+    def _apply_bridge_status(self, status: BridgeStatus) -> None:
+        if self._closing:
+            return
+        self._bridge_status = status
+        if hasattr(self, "top_bar"):
+            self.top_bar.set_bridge_status(status)
+
+    def refresh_bridge_status(self) -> BridgeStatus:
+        provider = self._bridge_status_provider
+        status = provider() if provider is not None else detect_bridge_status()
+        self._apply_bridge_status(status)
+        return status
+
+    def _show_bridge_notice(self, message: str) -> None:
+        dlg = DarkModal(self, title=t("dialog.bridge.title"), width=480, height=200)
+        ctk.CTkLabel(
+            dlg.card,
+            text=t("dialog.bridge.title"),
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=THEME["coral"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 6))
+        ctk.CTkLabel(
+            dlg.card,
+            text=message,
+            font=ctk.CTkFont(size=12),
+            text_color=THEME["text"],
+            anchor="w",
+            justify="left",
+            wraplength=430,
+        ).grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 14))
+        btns = ctk.CTkFrame(dlg.card, fg_color="transparent")
+        btns.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 16))
+        ctk.CTkButton(
+            btns,
+            text=t("dialog.btn.ok"),
+            width=96,
+            height=32,
+            fg_color=THEME["coral"],
+            hover_color=THEME["coral_hover"],
+            text_color="#FFFFFF",
+            command=lambda: dlg._finish("ok"),
+        ).pack(side="right")
+        dlg.show()
+
+    def update_bridge(self) -> BridgeStatus:
+        """Sync bridge.json with the current executable and re-check StreamGrab compatibility."""
+        old_manifest = read_bridge_manifest()
+        old_ver = str(old_manifest.get("version") or "?") if old_manifest else None
+        old_exe = str(old_manifest.get("exe_path") or "?") if old_manifest else None
+        new_exe, _new_args = resolve_launch_command()
+        try:
+            written = write_bridge_manifest()
+            if old_manifest is not None:
+                self.log(
+                    f"[bridge] Updated bridge.json ({written}): "
+                    f"v{old_ver} · {old_exe} -> v{__version__} · {new_exe}"
+                )
+            else:
+                self.log(f"[bridge] Registered bridge.json ({written}): v{__version__} · {new_exe}")
+        except OSError as exc:
+            self.log(f"✖ {exc}", is_error=True)
+        status = self.refresh_bridge_status()
+        if status.needs_update:
+            if status.reason == "streamgrab_outdated":
+                msg = t(
+                    "dialog.bridge.streamgrab_outdated",
+                    current=status.streamgrab.version or "?",
+                    required=status.min_streamgrab_version,
+                )
+                self.log(
+                    t(
+                        "log.bridge_streamgrab_outdated",
+                        current=status.streamgrab.version or "?",
+                        required=status.min_streamgrab_version,
+                    ),
+                    is_error=True,
+                )
+                if not self._start_hidden:
+                    self._show_bridge_notice(msg)
+            elif status.reason == "bridge_version_mismatch":
+                msg = t(
+                    "dialog.bridge.version_mismatch",
+                    current=status.streamgrab.bridge_version or "?",
+                    required=status.expected_bridge_version,
+                )
+                self.log(
+                    t(
+                        "log.bridge_version_mismatch",
+                        current=status.streamgrab.bridge_version or "?",
+                        required=status.expected_bridge_version,
+                    ),
+                    is_error=True,
+                )
+                if not self._start_hidden:
+                    self._show_bridge_notice(msg)
+        return status
+
+    def _clear_topmost(self) -> None:
+        self._topmost_after_id = None
+        if self._closing:
+            return
+        try:
+            if self.winfo_exists():
+                self.attributes("-topmost", False)
+        except Exception:
+            pass
+
+    def bring_to_front(self) -> None:
+        """Restore and focus the main window when triggered via single-instance IPC."""
+        if self._closing or self._start_hidden:
+            return
+        try:
+            state = self.state()
+            if state in ("iconic", "withdrawn"):
+                self.deiconify()
+            self.attributes("-alpha", 1.0)
+            self.lift()
+            self.attributes("-topmost", True)
+            if self._topmost_after_id is not None:
+                try:
+                    self.after_cancel(self._topmost_after_id)
+                except Exception:
+                    pass
+            self._topmost_after_id = self.after(80, self._clear_topmost)
+            self.focus_force()
+        except Exception:
+            pass
+        focus_existing_window("YT-Sniper")
+
+    def handle_external_fetch(self, raw_url: str) -> bool:
+        """Accept a URL from --fetch CLI flag or IPC and route it into the fetch flow."""
+        self._initial_fetch_after_id = None
+        self.bring_to_front()
+        cleaned = str(raw_url or "").strip()
+        if not cleaned:
+            return False
+        norm = normalize_youtube_url(cleaned)
+        url = norm if norm is not None else (cleaned if is_valid_http_url(cleaned) else None)
+        if url is None:
+            self.url_bar._show_validation_error("url.invalid_input")
+            return False
+        self.log(t("log.bridge_received", url=url))
+        self.url_bar._set_text(url)
+        self.url_bar._clear_validation_error()
+        if classify_youtube_url(url) == "channel_playlists":
+            self.url_bar._show_validation_error("url.select_specific_playlist")
+            return False
+        if self._is_fetching:
+            self.cancel_fetch()
+        self.fetch_metadata(url)
+        return True
+
+    def handle_ipc_message(self, msg: dict[str, object]) -> None:
+        """Dispatch a validated IPC payload on the Tk main thread."""
+        if self._closing:
+            return
+        action = str(msg.get("action") or "").strip().lower()
+        if action == "fetch":
+            self.handle_external_fetch(str(msg.get("url") or ""))
+        elif action == "focus":
+            self.bring_to_front()
     def _scale(self) -> float:
         try:
             return float(self._get_window_scaling()) or 1.0
@@ -709,6 +909,7 @@ class YTSniperApp(ctk.CTk):
             self.show_dependency_guide,
             on_closed=self._on_tools_closed,
             trigger_widgets=[self.top_bar.tools_btn, self.top_bar.status_pill],
+            on_update_bridge=self.update_bridge,
         )
         self._tools_dialog = dlg
         dlg.show()
@@ -758,6 +959,7 @@ class YTSniperApp(ctk.CTk):
 
     def _get_focus_order(self) -> list:
         widgets = [
+            self.top_bar.update_bridge_btn,
             self.top_bar.lang_menu,
             self.top_bar.tools_btn,
             self.top_bar.console_btn,
@@ -1762,6 +1964,14 @@ class YTSniperApp(ctk.CTk):
             except Exception:
                 pass
             self._reveal_after_id = None
+        for attr in ("_topmost_after_id", "_initial_fetch_after_id"):
+            aid = getattr(self, attr, None)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
         self._cancel_restore_timers()
         with self._prompt_lock:
             for ev in self._pending_prompts:

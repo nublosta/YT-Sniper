@@ -329,5 +329,16 @@
   "dialog.playlist_select.btn_next_page": "Berikutnya ›",
   "dialog.playlist_select.page_prefix": "Halaman",
   "dialog.playlist_select.page_suffix": "/ {pages} ({start}–{end} dari {total})",
-  "dialog.playlist_mode.btn_searching": "Mencari..."
+  "dialog.playlist_mode.btn_searching": "Mencari...",
+  "top.btn.update_bridge": "Perbarui Bridge",
+  "top.tooltip.bridge_out_of_sync": "Manifes bridge StreamGrab tidak ditemukan atau tidak sinkron. Klik untuk menyinkronkan bridge.json.",
+  "top.tooltip.bridge_streamgrab_outdated": "StreamGrab perlu diperbarui ke v{min_version} atau yang lebih baru.",
+  "top.tooltip.bridge_version_mismatch": "Protokol bridge StreamGrab tidak cocok dengan YT-Sniper ({bridge_version}).",
+  "log.bridge_received": "[bridge] Menerima URL dari StreamGrab: {url}",
+  "log.bridge_updated": "[bridge] Manifes bridge disinkronkan: {path}",
+  "log.bridge_streamgrab_outdated": "[bridge] StreamGrab v{current} lebih lama dari versi yang diperlukan v{required}.",
+  "log.bridge_version_mismatch": "[bridge] Bridge StreamGrab v{current} tidak cocok dengan YT-Sniper v{required}.",
+  "dialog.bridge.title": "Bridge StreamGrab",
+  "dialog.bridge.streamgrab_outdated": "bridge.json telah diperbarui, tetapi ekstensi StreamGrab Anda (v{current}) lebih lama dari yang diperlukan (v{required}). Harap perbarui dan muat ulang StreamGrab.",
+  "dialog.bridge.version_mismatch": "bridge.json telah diperbarui, tetapi protokol bridge StreamGrab Anda (v{current}) tidak cocok dengan YT-Sniper (v{required}). Harap perbarui StreamGrab."
 }

@@ -17,8 +17,10 @@ def focus_existing_window(title: str = "YT-Sniper") -> bool:
         hwnd = user32.FindWindowW(None, title)
         if not hwnd:
             return False
+        sw_show = 5
         sw_restore = 9
-        user32.ShowWindow(hwnd, sw_restore)
+        cmd = sw_restore if user32.IsIconic(hwnd) else sw_show
+        user32.ShowWindow(hwnd, cmd)
         user32.SetForegroundWindow(hwnd)
         return True
     except Exception:

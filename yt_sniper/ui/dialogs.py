@@ -16,6 +16,14 @@ from typing import Callable
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageTk
 
+from .. import __version__
+from ..bridge import (
+    BridgeStatus,
+    is_bridge_manifest_synced,
+    read_bridge_manifest,
+    resolve_launch_command,
+    write_bridge_manifest,
+)
 from ..clipboard import CHANNEL_TABS, build_channel_tab_url, extract_channel_base_and_tab
 from ..config import THEME, AppConfig, get_icon_path
 from ..engine import YTDLPEngine
@@ -1020,8 +1028,9 @@ class ToolsAndCookiesDialog(DarkModal):
         on_open_dep_guide: Callable[[str], str],
         on_closed: Callable[[], None] | None = None,
         trigger_widgets: list[tk.Misc] | None = None,
+        on_update_bridge: Callable[[], BridgeStatus] | None = None,
     ) -> None:
-        super().__init__(master, title=t("dialog.tools.title"), width=505, height=550)
+        super().__init__(master, title=t("dialog.tools.title"), width=505, height=625)
         self._deactivate_windows_window_header_manipulation = True
         try:
             self.attributes("-alpha", 0.0)
@@ -1036,6 +1045,7 @@ class ToolsAndCookiesDialog(DarkModal):
         self.on_select_cookies = on_select_cookies
         self.on_open_dep_guide = on_open_dep_guide
         self.on_closed = on_closed
+        self.on_update_bridge = on_update_bridge
         self._trigger_widgets = list(trigger_widgets or [])
         self._updating = False
         self._destroyed = False
@@ -1228,6 +1238,44 @@ class ToolsAndCookiesDialog(DarkModal):
         )
         self.clear_cookies_btn.pack(side="left")
 
+        # Section 3: StreamGrab Bridge (always accessible for registering/switching builds)
+        bridge_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
+        bridge_card.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 10))
+        bridge_card.columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            bridge_card,
+            text=t("dialog.bridge.title"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=12, pady=(10, 2))
+
+        self.update_bridge_btn = ctk.CTkButton(
+            bridge_card,
+            text=t("top.btn.update_bridge"),
+            height=28,
+            width=132,
+            corner_radius=8,
+            fg_color=THEME["coral"],
+            hover_color=THEME["coral_hover"],
+            text_color="#FFFFFF",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._on_update_bridge,
+        )
+        self.update_bridge_btn.grid(row=0, column=1, rowspan=2, sticky="e", padx=12, pady=10)
+
+        self.bridge_info_lbl = ctk.CTkLabel(
+            bridge_card,
+            text="",
+            font=ctk.CTkFont(family="Consolas", size=10),
+            text_color=THEME["text_muted"],
+            anchor="w",
+            wraplength=310,
+        )
+        self.bridge_info_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 10))
+        self._refresh_bridge_info()
+
         self.feedback_lbl = ctk.CTkLabel(
             self.card,
             text="",
@@ -1236,11 +1284,11 @@ class ToolsAndCookiesDialog(DarkModal):
             anchor="w",
             wraplength=440,
         )
-        self.feedback_lbl.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 6))
+        self.feedback_lbl.grid(row=5, column=0, sticky="ew", padx=18, pady=(0, 6))
 
-        self.card.rowconfigure(5, weight=1)
+        self.card.rowconfigure(6, weight=1)
         footer = ctk.CTkFrame(self.card, fg_color="transparent")
-        footer.grid(row=6, column=0, sticky="ew", padx=18, pady=(0, 16))
+        footer.grid(row=7, column=0, sticky="ew", padx=18, pady=(0, 16))
 
         self.refresh_btn = ctk.CTkButton(
             footer,
@@ -1292,12 +1340,61 @@ class ToolsAndCookiesDialog(DarkModal):
             (
                 self.select_cookies_btn,
                 self.clear_cookies_btn,
+                self.update_bridge_btn,
                 self.refresh_btn,
                 self.update_btn,
                 self.close_btn,
             )
         )
         return widgets
+
+    def _refresh_bridge_info(self) -> None:
+        manifest = read_bridge_manifest()
+        if not manifest:
+            self.bridge_info_lbl.configure(text="bridge.json: missing")
+        else:
+            ver = str(manifest.get("version") or "?")
+            exe = str(manifest.get("exe_path") or "?")
+            self.bridge_info_lbl.configure(text=f"v{ver} · {exe}")
+
+        if is_bridge_manifest_synced(manifest):
+            self.update_bridge_btn.configure(
+                text=f"✓ {t('top.status.ready')}",
+                state="disabled",
+                fg_color=THEME["success"],
+                hover_color=THEME["success"],
+                text_color="#06120D",
+                text_color_disabled="#06120D",
+            )
+        else:
+            self.update_bridge_btn.configure(
+                text=t("top.btn.update_bridge"),
+                state="normal",
+                fg_color=THEME["coral"],
+                hover_color=THEME["coral_hover"],
+                text_color="#FFFFFF",
+            )
+
+    def _on_update_bridge(self) -> None:
+        if self.on_update_bridge is not None:
+            self.on_update_bridge()
+        else:
+            old_manifest = read_bridge_manifest()
+            old_ver = str(old_manifest.get("version") or "?") if old_manifest else None
+            old_exe = str(old_manifest.get("exe_path") or "?") if old_manifest else None
+            new_exe, _new_args = resolve_launch_command()
+            try:
+                written = write_bridge_manifest()
+                if old_manifest is not None:
+                    self.on_log(
+                        f"[bridge] Updated bridge.json ({written}): "
+                        f"v{old_ver} · {old_exe} -> v{__version__} · {new_exe}"
+                    )
+                else:
+                    self.on_log(f"[bridge] Registered bridge.json ({written}): v{__version__} · {new_exe}")
+            except OSError as exc:
+                self.on_log(f"✖ {exc}")
+        self._refresh_bridge_info()
 
     def close(self) -> None:
         self._finish("close")

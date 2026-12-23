@@ -1,6 +1,6 @@
 # YT-Sniper
 
-![Version](https://img.shields.io/badge/version-v2.9.0-blue)
+![Version](https://img.shields.io/badge/version-v2.9.1-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776AB)
 ![Tests](https://img.shields.io/badge/tests-41%2B%20passing-brightgreen)

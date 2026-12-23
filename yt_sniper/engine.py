@@ -1085,6 +1085,32 @@ def _pick_best_thumb(data: dict) -> str | None:
 
 
 DEFAULT_PLAYLIST_LIMIT = 50
+_GENERIC_AUTHOR_NAMES = frozenset({"youtube", "unknown channel"})
+
+
+def is_single_author_playlist(
+    entries: list[PlaylistEntry],
+    fallback_channel: str = "",
+) -> bool:
+    """Return True when all playlist entries belong to the same author.
+
+    Prefers stable channel/uploader IDs when available, falling back to
+    channel/uploader display names. Generic placeholders are ignored.
+    """
+    author_keys: set[str] = set()
+    for entry in entries:
+        aid = str(getattr(entry, "author_id", "") or "").strip().lower()
+        ch = str(getattr(entry, "channel", "") or "").strip().lower()
+        if aid and aid not in _GENERIC_AUTHOR_NAMES:
+            author_keys.add(f"id:{aid}")
+        elif ch and ch not in _GENERIC_AUTHOR_NAMES:
+            author_keys.add(f"name:{ch}")
+    if len(author_keys) == 1:
+        return True
+    if len(author_keys) > 1:
+        return False
+    fb = str(fallback_channel or "").strip().lower()
+    return bool(fb and fb not in _GENERIC_AUTHOR_NAMES)
 
 
 def _parse_playlist_metadata(
@@ -1124,6 +1150,7 @@ def _parse_playlist_metadata(
         if not entry_thumb and entry_id:
             entry_thumb = f"https://i.ytimg.com/vi/{entry_id}/hqdefault.jpg"
         entry_channel = str(raw.get("uploader") or raw.get("channel") or "").strip()
+        entry_author_id = str(raw.get("channel_id") or raw.get("uploader_id") or "").strip()
         entries.append(
             PlaylistEntry(
                 id=entry_id or str(idx),
@@ -1133,6 +1160,7 @@ def _parse_playlist_metadata(
                 duration_text=dur_txt,
                 thumbnail_url=entry_thumb,
                 channel=entry_channel,
+                author_id=entry_author_id,
             )
         )
 

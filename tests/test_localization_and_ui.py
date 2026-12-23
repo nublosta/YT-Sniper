@@ -6436,7 +6436,7 @@ class LocalizationAndUITests(unittest.TestCase):
                         self.assertIn(k, data, f"{k} missing in {code}.json")
                         self.assertTrue(str(data[k]).strip(), f"{k} empty in {code}.json")
 
-                # 4) Step 1 mode dialog: /show/ allows both; /playlist disables batch mode
+                # 4) Step 1 mode dialog: single-author playlists allow both; multi-author disables batch mode
                 for btn_attr, expected in (
                     ("cancel_btn", "cancel"),
                     ("individual_btn", "individual"),
@@ -6449,7 +6449,27 @@ class LocalizationAndUITests(unittest.TestCase):
                     getattr(md, btn_attr).invoke()
                     self.assertEqual(md.result, expected)
 
-                md_pl = PlaylistModeDialog(app, pl_meta)
+                # Single-author regular /playlist also allows batch mode
+                md_single_pl = PlaylistModeDialog(app, pl_meta)
+                self.assertEqual(md_single_pl.batch_btn.cget("state"), "normal")
+                self.assertEqual(md_single_pl.mixed_playlist_note_lbl.winfo_manager(), "")
+                md_single_pl.batch_btn.invoke()
+                self.assertEqual(md_single_pl.result, "batch")
+
+                # Multi-author playlist disables batch mode and displays note
+                mixed_pl_meta = parse_metadata(
+                    pl_url,
+                    {
+                        "_type": "playlist",
+                        "title": "Mixed Playlist",
+                        "uploader": "Curator",
+                        "entries": [
+                            {"id": "m1", "title": "Track 1", "duration": 180, "channel_id": "UC111", "uploader": "Artist A"},
+                            {"id": "m2", "title": "Track 2", "duration": 200, "channel_id": "UC222", "uploader": "Artist B"},
+                        ],
+                    },
+                )
+                md_pl = PlaylistModeDialog(app, mixed_pl_meta)
                 self.assertEqual(md_pl.batch_btn.cget("state"), "disabled")
                 self.assertEqual(md_pl.individual_btn.cget("state"), "normal")
                 self.assertEqual(md_pl.mixed_playlist_note_lbl.winfo_manager(), "grid")
@@ -9268,6 +9288,8 @@ class LocalizationAndUITests(unittest.TestCase):
                     app.update()
                     self.assertTrue(pm_started.wait(timeout=1.0))
                     self.assertEqual(pmd.individual_btn.cget("text"), "Шукаємо...")
+                    self.assertEqual(pmd.individual_btn.cget("state"), "disabled")
+                    self.assertEqual(pmd.individual_btn.cget("fg_color"), THEME["secondary"])
                     self.assertEqual(pmd.cancel_btn.cget("state"), "normal")
                     pm_release.set()
                     deadline = _t.monotonic() + 2.0
@@ -9276,11 +9298,12 @@ class LocalizationAndUITests(unittest.TestCase):
                         _t.sleep(0.01)
                     self.assertEqual(pmd.individual_btn.cget("text"), "Перейти до вибору відео")
                     self.assertEqual(pmd.individual_btn.cget("state"), "normal")
+                    self.assertEqual(pmd.individual_btn.cget("fg_color"), THEME["accent"])
                 finally:
                     pmd.destroy()
                     app.update()
 
-                # Clicking confirm while Searching... waits and auto-finishes once prefetch completes
+                # Clicking confirm while Searching... is ignored (does not slip through)
                 set_language("en")
                 pm2_started = threading.Event()
                 pm2_release = threading.Event()
@@ -9294,21 +9317,25 @@ class LocalizationAndUITests(unittest.TestCase):
                     app.update()
                     self.assertTrue(pm2_started.wait(timeout=1.0))
                     self.assertEqual(pmd2.individual_btn.cget("text"), "Searching...")
-                    pmd2._choose_individual()
-                    self.assertEqual(pmd2._pending_choice, "individual")
                     self.assertEqual(pmd2.individual_btn.cget("state"), "disabled")
+                    self.assertEqual(pmd2.individual_btn.cget("fg_color"), THEME["secondary"])
+                    pmd2._choose_individual()
+                    self.assertIsNone(pmd2._pending_choice)
                     pm2_release.set()
                     deadline = _t.monotonic() + 2.0
-                    while _t.monotonic() < deadline and pmd2.winfo_exists():
+                    while _t.monotonic() < deadline and pmd2._prefetch_running:
                         app.update()
                         _t.sleep(0.01)
-                    self.assertEqual(pmd2.result, "individual")
+                    self.assertTrue(pmd2.winfo_exists())
+                    self.assertEqual(pmd2.individual_btn.cget("state"), "normal")
+                    self.assertEqual(pmd2.individual_btn.cget("fg_color"), THEME["accent"])
+                    self.assertEqual(pmd2.result, "cancel")
                 finally:
                     if pmd2.winfo_exists():
                         pmd2.destroy()
                         app.update()
 
-                # Cancel immediately aborts pending prefetch without blocking
+                # Closing via X (WM_DELETE_WINDOW) while Searching... behaves identically to Cancel
                 cancel_seen = threading.Event()
 
                 def _pm3_runner(cancel_ev: threading.Event) -> None:
@@ -9320,7 +9347,11 @@ class LocalizationAndUITests(unittest.TestCase):
                 try:
                     app.update()
                     self.assertEqual(pmd3.individual_btn.cget("text"), "Searching...")
+                    self.assertEqual(pmd3.individual_btn.cget("fg_color"), THEME["secondary"])
+                    close_cmd = pmd3.protocol("WM_DELETE_WINDOW")
+                    self.assertTrue(bool(close_cmd))
                     pmd3._finish("cancel")
+                    self.assertEqual(pmd3.result, "cancel")
                     self.assertTrue(cancel_seen.wait(timeout=1.0))
                 finally:
                     if pmd3.winfo_exists():
@@ -9999,7 +10030,138 @@ class LocalizationAndUITests(unittest.TestCase):
         self.assertIn("skipped", msg_none.lower())
         self.assertFalse(any(c.args[0][:2] == ["winget", "upgrade"] for c in mock_none.call_args_list))
 
+    def test_unified_author_based_playlist_batch_and_modal_close(self) -> None:
+        from yt_sniper.engine import is_single_author_playlist, parse_metadata
+        from yt_sniper.models import PlaylistEntry
 
+        # Prefer stable author_id (channel_id / uploader_id) over display names
+        self.assertTrue(
+            is_single_author_playlist(
+                [
+                    PlaylistEntry("1", "Ep 1", "https://youtu.be/1", channel="Alias A", author_id="UC_SAME"),
+                    PlaylistEntry("2", "Ep 2", "https://youtu.be/2", channel="Alias B", author_id="UC_SAME"),
+                ]
+            )
+        )
+        self.assertFalse(
+            is_single_author_playlist(
+                [
+                    PlaylistEntry("1", "Ep 1", "https://youtu.be/1", channel="SameName", author_id="UC_ONE"),
+                    PlaylistEntry("2", "Ep 2", "https://youtu.be/2", channel="SameName", author_id="UC_TWO"),
+                ]
+            )
+        )
+        # Fallback to channel/uploader name when IDs are absent
+        self.assertTrue(
+            is_single_author_playlist(
+                [
+                    PlaylistEntry("1", "Ep 1", "https://youtu.be/1", channel="SoloChannel"),
+                    PlaylistEntry("2", "Ep 2", "https://youtu.be/2", channel="solochannel"),
+                ]
+            )
+        )
+        self.assertFalse(
+            is_single_author_playlist(
+                [
+                    PlaylistEntry("1", "Ep 1", "https://youtu.be/1", channel="Channel A"),
+                    PlaylistEntry("2", "Ep 2", "https://youtu.be/2", channel="Channel B"),
+                ]
+            )
+        )
+        # Empty/generic names fall back to playlist channel
+        self.assertTrue(
+            is_single_author_playlist(
+                [PlaylistEntry("1", "Ep 1", "https://youtu.be/1", channel="YouTube")],
+                fallback_channel="CreatorHub",
+            )
+        )
+        self.assertFalse(
+            is_single_author_playlist(
+                [PlaylistEntry("1", "Ep 1", "https://youtu.be/1", channel="")],
+                fallback_channel="YouTube",
+            )
+        )
+
+        # parse_metadata populates PlaylistEntry.author_id from channel_id / uploader_id
+        meta = parse_metadata(
+            "https://www.youtube.com/playlist?list=PLAuthorIds",
+            {
+                "_type": "playlist",
+                "title": "Author IDs Playlist",
+                "uploader": "PlaylistOwner",
+                "entries": [
+                    {"id": "a1", "title": "V1", "channel_id": "UC100", "uploader": "One"},
+                    {"id": "a2", "title": "V2", "uploader_id": "@two", "uploader": "Two"},
+                ],
+            },
+        )
+        self.assertEqual(meta.entries[0].author_id, "UC100")
+        self.assertEqual(meta.entries[1].author_id, "@two")
+        self.assertFalse(is_single_author_playlist(meta.entries, meta.channel))
+
+        # PlaylistModeDialog hides Individual while Searching... runs, then reveals it on completion
+        import threading
+        import time as _t
+        from yt_sniper.config import THEME, AppConfig
+        from yt_sniper.i18n import get_language, set_language
+        from yt_sniper.ui.app import YTSniperApp
+        from yt_sniper.ui.dialogs import PlaylistModeDialog
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                set_language("uk")
+                for allow_author in (True, False):
+                    pl_started = threading.Event()
+                    pl_release = threading.Event()
+
+                    def _runner(_ev: threading.Event) -> None:
+                        pl_started.set()
+                        pl_release.wait(timeout=2.0)
+
+                    dlg = PlaylistModeDialog(
+                        app,
+                        meta,
+                        prefetch_runner=_runner,
+                        author_check=lambda res=allow_author: res,
+                    )
+                    try:
+                        app.update()
+                        self.assertTrue(pl_started.wait(timeout=1.0))
+                        # While searching: Individual is hidden; Batch displays disabled gray Searching...
+                        self.assertEqual(dlg.individual_btn.winfo_manager(), "")
+                        self.assertEqual(dlg.batch_btn.winfo_manager(), "pack")
+                        self.assertEqual(dlg.batch_btn.cget("text"), "Шукаємо...")
+                        self.assertEqual(dlg.batch_btn.cget("state"), "disabled")
+                        self.assertEqual(dlg.batch_btn.cget("fg_color"), THEME["secondary"])
+                        self.assertEqual(dlg.cancel_btn.cget("state"), "normal")
+
+                        pl_release.set()
+                        deadline = _t.monotonic() + 2.0
+                        while _t.monotonic() < deadline and dlg._prefetch_running:
+                            app.update()
+                            _t.sleep(0.01)
+
+                        # After completion: Individual is revealed with proper active/secondary styling
+                        self.assertEqual(dlg.individual_btn.winfo_manager(), "pack")
+                        self.assertEqual(dlg.individual_btn.cget("state"), "normal")
+                        if allow_author:
+                            self.assertEqual(dlg.batch_btn.cget("state"), "normal")
+                            self.assertEqual(dlg.batch_btn.cget("fg_color"), THEME["accent"])
+                            self.assertEqual(dlg.individual_btn.cget("fg_color"), THEME["secondary"])
+                        else:
+                            self.assertEqual(dlg.batch_btn.cget("state"), "disabled")
+                            self.assertEqual(dlg.batch_btn.cget("fg_color"), THEME["secondary"])
+                            self.assertEqual(dlg.individual_btn.cget("fg_color"), THEME["accent"])
+                    finally:
+                        if dlg.winfo_exists():
+                            dlg.destroy()
+                            app.update()
+            finally:
+                set_language(prev_lang)
+                app.destroy()
 
 
 if __name__ == "__main__":

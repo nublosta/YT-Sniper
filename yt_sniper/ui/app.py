@@ -36,6 +36,7 @@ from ..engine import (
     build_playlist_batch_video_options,
     check_disk_space,
     estimate_job_size_bytes,
+    is_single_author_playlist,
     purge_stale_temp_dirs,
 )
 from ..i18n import SUPPORTED_CODES, detect_system_language, get_language, set_language, t
@@ -1326,7 +1327,15 @@ class YTSniperApp(ctk.CTk):
                 )
 
             prefetch_runner = _run_prefetch
-        return PlaylistModeDialog(self, meta, prefetch_runner=prefetch_runner).show()
+        author_check: Callable[[], bool] | None = None
+        if meta.playlist_kind not in ("channel_root", "channel_tab"):
+            author_check = lambda: is_single_author_playlist(meta.entries, meta.channel)
+        return PlaylistModeDialog(
+            self,
+            meta,
+            prefetch_runner=prefetch_runner,
+            author_check=author_check,
+        ).show()
 
     def _prompt_playlist_selection(self, meta: VideoMetadata, mode: str) -> list[PlaylistEntry] | None:
         is_ch_root = meta.playlist_kind == "channel_root"
@@ -1433,7 +1442,7 @@ class YTSniperApp(ctk.CTk):
             self.media_card.reset_preview(clear_url=False)
             self.log(t("log.playlist_cancelled"))
             return
-        if mode == "batch" and not (meta.is_show or meta.playlist_kind == "show"):
+        if mode == "batch" and not is_single_author_playlist(selected, meta.channel):
             mode = "individual"
         if mode == "batch":
             total_dur = sum(e.duration_seconds for e in selected if e.duration_seconds) or None

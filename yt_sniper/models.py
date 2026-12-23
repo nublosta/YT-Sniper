@@ -87,6 +87,7 @@ class PlaylistEntry:
     duration_text: str = ""
     thumbnail_url: str | None = None
     channel: str = ""
+    author_id: str = ""
 
 
 @dataclass

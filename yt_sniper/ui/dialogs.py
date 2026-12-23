@@ -26,7 +26,7 @@ from ..bridge import (
 )
 from ..clipboard import CHANNEL_TABS, build_channel_tab_url, extract_channel_base_and_tab
 from ..config import THEME, AppConfig, get_icon_path
-from ..engine import YTDLPEngine
+from ..engine import YTDLPEngine, is_single_author_playlist
 from ..i18n import get_language, t
 from ..log_sanitizer import sanitize_log_text
 from ..models import EnvironmentStatus, PlaylistEntry, ToolUpdateInfo, TranslatedError, VideoMetadata
@@ -1882,21 +1882,24 @@ class PlaylistModeDialog(_RevealDarkModal):
         playlist_meta: VideoMetadata,
         *,
         prefetch_runner: Callable[[threading.Event], None] | None = None,
+        author_check: Callable[[], bool] | None = None,
         prefetch_timeout_s: float = 20.0,
     ) -> None:
         self._is_channel = playlist_meta.playlist_kind in ("channel_root", "channel_tab")
-        self._allow_batch = (not self._is_channel) and bool(
-            playlist_meta.is_show or playlist_meta.playlist_kind == "show"
+        self._allow_batch = (not self._is_channel) and is_single_author_playlist(
+            playlist_meta.entries,
+            playlist_meta.channel,
         )
         self._batch_tooltip: _HoverTooltip | None = None
         self._prefetch_timeout_s = max(0.05, float(prefetch_timeout_s))
         self._prefetch_running = False
         self._prefetch_gen = 0
         self._prefetch_cancel = threading.Event()
-        self._prefetch_queue: queue.Queue[int] = queue.Queue()
+        self._prefetch_queue: queue.Queue[tuple[int, bool | None]] = queue.Queue()
         self._prefetch_poll_id: str | None = None
         self._prefetch_timeout_id: str | None = None
         self._pending_choice: str | None = None
+        self._author_check = author_check
         super().__init__(
             master,
             title=t("dialog.playlist_mode.channel_title") if self._is_channel else t("dialog.playlist_mode.title"),
@@ -2044,12 +2047,81 @@ class PlaylistModeDialog(_RevealDarkModal):
             enable_arrows=True,
         )
         if prefetch_runner is not None:
-            self.start_tier1_prefetch(prefetch_runner)
+            self.start_tier1_prefetch(prefetch_runner, author_check=author_check)
 
     def _primary_confirm_btn(self) -> ctk.CTkButton:
         if self._allow_batch and self.batch_btn is not None:
             return self.batch_btn
         return self.individual_btn
+
+    def _apply_batch_availability(self, allow_batch: bool) -> None:
+        if self._is_channel:
+            return
+        self._allow_batch = bool(allow_batch)
+        if self._allow_batch:
+            self.mixed_playlist_note_lbl.grid_remove()
+            self.summary_lbl.grid_configure(pady=(0, 14))
+            if self._batch_tooltip is not None:
+                self._batch_tooltip.hide()
+                self._batch_tooltip.set_text("")
+        else:
+            self.summary_lbl.grid_configure(pady=(0, 6))
+            self.mixed_playlist_note_lbl.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 12))
+            if self.batch_btn is not None:
+                if self._batch_tooltip is None:
+                    self._batch_tooltip = _HoverTooltip(self.batch_btn, wraplength=300, bounds_widget=self)
+                self._batch_tooltip.set_text(t("dialog.playlist_mode.mixed_playlist_note"))
+
+    def _restore_button_styles(self) -> None:
+        if self._is_channel:
+            self.individual_btn.configure(
+                text=self._individual_default_text,
+                state="normal",
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                text_color="#FFFFFF",
+                font=ctk.CTkFont(weight="bold"),
+            )
+            return
+        if self._allow_batch and self.batch_btn is not None:
+            self.batch_btn.configure(
+                text=self._batch_default_text,
+                state="normal",
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                text_color="#FFFFFF",
+                font=ctk.CTkFont(weight="bold"),
+            )
+            self.individual_btn.configure(
+                text=self._individual_default_text,
+                state="normal",
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color="#FFFFFF",
+                font=ctk.CTkFont(weight="normal"),
+            )
+        else:
+            if self.batch_btn is not None:
+                self.batch_btn.configure(
+                    text=self._batch_default_text,
+                    state="disabled",
+                    fg_color=THEME["secondary"],
+                    hover_color=THEME["secondary"],
+                    text_color="#FFFFFF",
+                    text_color_disabled=THEME["text_muted"],
+                    font=ctk.CTkFont(weight="normal"),
+                )
+            self.individual_btn.configure(
+                text=self._individual_default_text,
+                state="normal",
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                text_color="#FFFFFF",
+                font=ctk.CTkFont(weight="bold"),
+            )
+        # Re-pack Individual after Batch to preserve right-to-left order and spacing.
+        if not self.individual_btn.winfo_manager():
+            self.individual_btn.pack(side="right", padx=(0, 8))
 
     def _cancel_prefetch_timers(self) -> None:
         for attr in ("_prefetch_poll_id", "_prefetch_timeout_id"):
@@ -2064,36 +2136,28 @@ class PlaylistModeDialog(_RevealDarkModal):
     def _stop_prefetch(self) -> None:
         self._prefetch_gen += 1
         self._prefetch_running = False
+        self._pending_choice = None
         self._prefetch_cancel.set()
         self._cancel_prefetch_timers()
 
-    def _complete_prefetch(self) -> None:
-        if not self._prefetch_running:
+    def _complete_prefetch(self, author_result: bool | None = None) -> None:
+        if not self._prefetch_running or self._destroyed or self._finished:
             return
         self._prefetch_running = False
-        self._cancel_prefetch_timers()
-        pending = self._pending_choice
         self._pending_choice = None
-        if not self._destroyed:
+        self._cancel_prefetch_timers()
+        if author_result is not None and not self._is_channel:
+            self._apply_batch_availability(author_result)
+        if not self._destroyed and not self._finished:
             try:
                 if self.winfo_exists():
-                    self.individual_btn.configure(
-                        text=self._individual_default_text,
-                        state="normal",
-                    )
-                    if self.batch_btn is not None:
-                        self.batch_btn.configure(
-                            text=self._batch_default_text,
-                            state="normal" if self._allow_batch else "disabled",
-                        )
+                    self._restore_button_styles()
             except Exception:
                 pass
-        if pending in ("individual", "batch") and not self._destroyed:
-            self._finish(pending)
 
     def _poll_prefetch(self) -> None:
         self._prefetch_poll_id = None
-        if self._destroyed or not self._prefetch_running:
+        if self._destroyed or self._finished or not self._prefetch_running:
             return
         try:
             if not self.winfo_exists():
@@ -2101,27 +2165,34 @@ class PlaylistModeDialog(_RevealDarkModal):
         except Exception:
             return
         done = False
+        author_result: bool | None = None
         while True:
             try:
-                gen = self._prefetch_queue.get_nowait()
+                gen, res = self._prefetch_queue.get_nowait()
             except queue.Empty:
                 break
             if gen == self._prefetch_gen:
                 done = True
+                author_result = res
         if done:
-            self._complete_prefetch()
+            self._complete_prefetch(author_result=author_result)
             return
         self._prefetch_poll_id = self.after(15, self._poll_prefetch)
 
     def _on_prefetch_timeout(self, gen: int) -> None:
         self._prefetch_timeout_id = None
-        if self._destroyed or not self._prefetch_running or gen != self._prefetch_gen:
+        if self._destroyed or self._finished or not self._prefetch_running or gen != self._prefetch_gen:
             return
         self._prefetch_cancel.set()
         self._complete_prefetch()
 
-    def start_tier1_prefetch(self, runner: Callable[[threading.Event], None]) -> None:
-        """Start a cancellable background Tier 1 prefetch, showing Searching... on confirm button."""
+    def start_tier1_prefetch(
+        self,
+        runner: Callable[[threading.Event], None],
+        *,
+        author_check: Callable[[], bool] | None = None,
+    ) -> None:
+        """Start a cancellable background Tier 1 prefetch, disabling confirm button as gray Searching..."""
         self._stop_prefetch()
         self._prefetch_cancel = threading.Event()
         cancel_ev = self._prefetch_cancel
@@ -2130,17 +2201,41 @@ class PlaylistModeDialog(_RevealDarkModal):
         self._prefetch_running = True
         searching_txt = t("dialog.playlist_mode.btn_searching")
         try:
-            self._primary_confirm_btn().configure(text=searching_txt)
+            if not self._is_channel and self.batch_btn is not None:
+                # Hide Individual while Searching... runs so only Cancel and Searching... are shown.
+                self.individual_btn.pack_forget()
+                self.batch_btn.configure(
+                    text=searching_txt,
+                    state="disabled",
+                    fg_color=THEME["secondary"],
+                    hover_color=THEME["secondary"],
+                    text_color_disabled=THEME["text_muted"],
+                )
+            else:
+                self.individual_btn.configure(
+                    text=searching_txt,
+                    state="disabled",
+                    fg_color=THEME["secondary"],
+                    hover_color=THEME["secondary"],
+                    text_color_disabled=THEME["text_muted"],
+                )
             self.cancel_btn.configure(state="normal")
         except Exception:
             pass
 
         def _work() -> None:
+            author_res: bool | None = None
             try:
-                runner(cancel_ev)
+                if author_check is not None and not cancel_ev.is_set():
+                    author_res = bool(author_check())
+            except Exception:
+                author_res = None
+            try:
+                if not cancel_ev.is_set():
+                    runner(cancel_ev)
             except Exception:
                 pass
-            self._prefetch_queue.put(gen)
+            self._prefetch_queue.put((gen, author_res))
 
         threading.Thread(target=_work, name="playlist-tier1-prefetch", daemon=True).start()
         timeout_ms = max(50, int(round(self._prefetch_timeout_s * 1000)))
@@ -2149,29 +2244,11 @@ class PlaylistModeDialog(_RevealDarkModal):
 
     def _choose_individual(self) -> None:
         if self._prefetch_running:
-            self._pending_choice = "individual"
-            try:
-                self.individual_btn.configure(state="disabled")
-                if self.batch_btn is not None:
-                    self.batch_btn.configure(state="disabled")
-                self._primary_confirm_btn().configure(text=t("dialog.playlist_mode.btn_searching"))
-            except Exception:
-                pass
             return
         self._finish("individual")
 
     def _choose_batch(self) -> None:
-        if not self._allow_batch:
-            return
-        if self._prefetch_running:
-            self._pending_choice = "batch"
-            try:
-                self.individual_btn.configure(state="disabled")
-                if self.batch_btn is not None:
-                    self.batch_btn.configure(state="disabled")
-                self._primary_confirm_btn().configure(text=t("dialog.playlist_mode.btn_searching"))
-            except Exception:
-                pass
+        if not self._allow_batch or self._prefetch_running:
             return
         self._finish("batch")
 

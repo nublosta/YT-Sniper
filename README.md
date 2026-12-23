@@ -1,6 +1,6 @@
 # YT-Sniper
 
-![Version](https://img.shields.io/badge/version-v2.8.0-blue)
+![Version](https://img.shields.io/badge/version-v2.9.0-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776AB)
 ![Tests](https://img.shields.io/badge/tests-41%2B%20passing-brightgreen)
@@ -155,6 +155,15 @@ YT-Sniper supports full keyboard-first navigation across the main window and dia
 | `Ctrl+T` (`Ctrl+Е`) | Main window | Open / focus Tools & Cookies |
 | `Space` | Focused list row / control | Toggle focused row selection (with key-repeat protection) or activate focused control |
 | `Esc` | Active dialog / page-jump input | Close active dialog (restoring focus) or cancel page-jump edit |
+
+## StreamGrab Bridge Integration
+
+YT-Sniper integrates with the **StreamGrab** browser extension (Chrome / Edge / Chromium / Brave / Vivaldi) for one-click **"Download in YT-Sniper"** handoffs:
+
+- **One-click browser launch**: Sends the active video URL directly from StreamGrab to YT-Sniper via its native messaging host.
+- **Safe `bridge.json` registration (`%LOCALAPPDATA%\YT-Sniper\bridge.json`)**: On startup, YT-Sniper auto-creates or repairs `bridge.json` only when it is missing, invalid, or points to a deleted executable. If another valid copy is already registered, startup leaves it untouched so secondary copies never silently hijack the bridge.
+- **Clear controls & Journal logging**: Inside **Tools & Cookies** (and the top header bar when attention is needed), the **StreamGrab Bridge** button shows a disabled green **✓ Ready** state when synced with the running instance, or an enabled coral **Update Bridge** button when mismatched or stale. Startup decisions, explicit `old → new` updates, and incoming `--fetch` URLs are logged concisely to the Journal.
+- **Warm-start IPC handoff (`--fetch`)**: When YT-Sniper is already running, a secondary launch forwards the URL over loopback TCP using `%LOCALAPPDATA%\YT-Sniper\ipc.json` (token-authenticated) and focuses the existing window without spawning a duplicate.
 
 ## Optional Cookies Configuration
 

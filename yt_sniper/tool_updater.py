@@ -34,9 +34,12 @@ UPDATE_INTERVAL_SECONDS: dict[str, float] = {
     "deno": 30 * 86400.0,
 }
 
+FFMPEG_WINGET_IDS: tuple[str, ...] = ("yt-dlp.FFmpeg", "Gyan.FFmpeg")
+DEFAULT_FFMPEG_WINGET_ID: str = "yt-dlp.FFmpeg"
+
 TOOL_PACKAGE_IDS: dict[str, dict[str, str]] = {
     "yt-dlp": {"winget": "yt-dlp.yt-dlp", "choco": "yt-dlp", "pipx": "yt-dlp", "pip": "yt-dlp"},
-    "ffmpeg": {"winget": "Gyan.FFmpeg", "choco": "ffmpeg"},
+    "ffmpeg": {"winget": DEFAULT_FFMPEG_WINGET_ID, "choco": "ffmpeg"},
     "aria2c": {"winget": "aria2.aria2", "choco": "aria2"},
     "deno": {"winget": "DenoLand.Deno", "choco": "deno"},
 }
@@ -112,15 +115,44 @@ def _fast_path_manager(tool_key: str, binary_path: Path) -> str | None:
     return None
 
 
+def get_winget_candidate_ids(tool_key: str) -> tuple[str, ...]:
+    """Return whitelisted WinGet package IDs for tool_key in preference order."""
+    if tool_key == "ffmpeg":
+        return FFMPEG_WINGET_IDS
+    pkg_id = TOOL_PACKAGE_IDS.get(tool_key, {}).get("winget")
+    return (pkg_id,) if pkg_id else ()
+
+
+def detect_installed_winget_id(
+    tool_key: str,
+    binary_path: Path | None = None,
+) -> str | None:
+    """Detect which whitelisted WinGet package ID is installed for tool_key."""
+    candidates = get_winget_candidate_ids(tool_key)
+    if not candidates:
+        return None
+    if binary_path is not None:
+        norm = str(binary_path).replace("\\", "/").lower()
+        for cid in candidates:
+            cid_low = cid.lower()
+            if f"/{cid_low}_" in norm or f"/{cid_low}/" in norm or cid_low in norm:
+                return cid
+    if shutil.which("winget"):
+        for cid in candidates:
+            code, out = _run_quiet_cmd(
+                ["winget", "list", "--id", cid, "--exact", "--accept-source-agreements"]
+            )
+            if code == 0 and cid.lower() in out.lower():
+                return cid
+    return None
+
+
 def _probe_package_managers(tool_key: str) -> str | None:
     """Non-invasively check whether winget, choco, or pipx manages tool_key."""
     pkg_ids = TOOL_PACKAGE_IDS.get(tool_key, {})
 
-    winget_id = pkg_ids.get("winget")
-    if winget_id and shutil.which("winget"):
-        code, out = _run_quiet_cmd(["winget", "list", "--id", winget_id, "-e", "--accept-source-agreements"])
-        if code == 0 and winget_id.lower() in out.lower():
-            return "winget"
+    if detect_installed_winget_id(tool_key) is not None:
+        return "winget"
 
     choco_id = pkg_ids.get("choco")
     if choco_id and shutil.which("choco"):
@@ -294,16 +326,22 @@ def run_tool_update(
             return code == 0, summary
 
         if update_method == "winget":
-            pkg_id = TOOL_PACKAGE_IDS.get(tool_key, {}).get("winget")
-            if not pkg_id:
+            candidates = get_winget_candidate_ids(tool_key)
+            if not candidates:
                 return False, "missing winget package id"
+            if len(candidates) > 1:
+                pkg_id = detect_installed_winget_id(tool_key, binary_path)
+                if not pkg_id:
+                    return True, "skipped (not installed via winget)"
+            else:
+                pkg_id = candidates[0]
             code, out = _run_quiet_cmd(
                 [
                     "winget",
                     "upgrade",
                     "--id",
                     pkg_id,
-                    "-e",
+                    "--exact",
                     "--accept-package-agreements",
                     "--accept-source-agreements",
                     "--silent",

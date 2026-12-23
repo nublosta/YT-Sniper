@@ -51,7 +51,7 @@ DEPENDENCY_SPECS: dict[str, dict[str, str]] = {
     },
     "ffmpeg": {
         "display_name": "ffmpeg / ffprobe",
-        "winget_id": "Gyan.FFmpeg",
+        "winget_id": "yt-dlp.FFmpeg",
         "purpose_key": "dialog.install.purpose.ffmpeg",
         "i18n_prefix": "dialog.dep.ffmpeg",
         "url": "https://github.com/BtbN/FFmpeg-Builds/releases/latest",

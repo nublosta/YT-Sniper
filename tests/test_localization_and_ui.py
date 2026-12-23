@@ -3730,7 +3730,7 @@ class LocalizationAndUITests(unittest.TestCase):
         # Verify winget IDs and command construction for all 4 components
         expected_ids = {
             "yt-dlp": "yt-dlp.yt-dlp",
-            "ffmpeg": "Gyan.FFmpeg",
+            "ffmpeg": "yt-dlp.FFmpeg",
             "aria2c": "aria2.aria2",
             "deno": "DenoLand.Deno",
         }
@@ -6052,7 +6052,7 @@ class LocalizationAndUITests(unittest.TestCase):
                         detect_tool_updatability("ffmpeg", arbitrary_ffmpeg, "PATH", probe_managers=False),
                         ToolUpdateInfo(True, "winget"),
                     )
-                    mock_cmd.assert_called_once()
+                    self.assertEqual(mock_cmd.call_count, 2)
 
             # 3) Config defaults, persistence, intervals, and background update runner
             settings_path = Path(td) / "settings.json"
@@ -6885,7 +6885,12 @@ class LocalizationAndUITests(unittest.TestCase):
                     "yt_sniper.tool_updater._run_quiet_cmd",
                     return_value=(-1978335189, "No available upgrade found.\nNo newer package versions are available."),
                 ):
-                    ok, msg = run_tool_update("ffmpeg", Path(td) / "ffmpeg.exe", "winget", Path(td))
+                    ok, msg = run_tool_update(
+                        "ffmpeg",
+                        Path(td) / "Microsoft" / "WinGet" / "Packages" / "Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe" / "ffmpeg.exe",
+                        "winget",
+                        Path(td),
+                    )
                     self.assertTrue(ok)
                     self.assertIn("up to date", msg.lower())
 
@@ -9921,6 +9926,78 @@ class LocalizationAndUITests(unittest.TestCase):
                     self.assertFalse(any("Metadata+ffmpeg:" in arg for arg in cmd_sparse))
             finally:
                 set_language(prev_lang)
+
+    def test_ffmpeg_winget_whitelist_detection_and_exact_upgrade(self) -> None:
+        from yt_sniper.tool_updater import (
+            DEFAULT_FFMPEG_WINGET_ID,
+            FFMPEG_WINGET_IDS,
+            detect_installed_winget_id,
+            run_tool_update,
+        )
+
+        self.assertEqual(FFMPEG_WINGET_IDS, ("yt-dlp.FFmpeg", "Gyan.FFmpeg"))
+        self.assertEqual(DEFAULT_FFMPEG_WINGET_ID, "yt-dlp.FFmpeg")
+        self.assertEqual(DEPENDENCY_SPECS["ffmpeg"]["winget_id"], "yt-dlp.FFmpeg")
+
+        # Path inspection detects both whitelisted IDs without invoking winget list
+        with patch("yt_sniper.tool_updater._run_quiet_cmd") as mock_cmd:
+            self.assertEqual(
+                detect_installed_winget_id(
+                    "ffmpeg",
+                    Path(r"C:\Users\u\AppData\Local\Microsoft\WinGet\Packages\yt-dlp.FFmpeg_Microsoft.Winget.Source_abc\bin\ffmpeg.exe"),
+                ),
+                "yt-dlp.FFmpeg",
+            )
+            self.assertEqual(
+                detect_installed_winget_id(
+                    "ffmpeg",
+                    Path(r"C:\Users\u\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_abc\bin\ffmpeg.exe"),
+                ),
+                "Gyan.FFmpeg",
+            )
+            mock_cmd.assert_not_called()
+
+        # winget list --id <id> --exact detects Gyan.FFmpeg and upgrade strictly uses Gyan.FFmpeg
+        calls: list[list[str]] = []
+
+        def _fake_winget(cmd: list[str], timeout: float = 6.0) -> tuple[int, str]:
+            calls.append(cmd)
+            if cmd[:2] == ["winget", "list"]:
+                if "Gyan.FFmpeg" in cmd:
+                    return 0, "FFmpeg Gyan.FFmpeg 7.1"
+                return -1978335212, "No installed package found matching input criteria."
+            if cmd[:2] == ["winget", "upgrade"]:
+                return 0, "Successfully installed"
+            return 1, "unexpected"
+
+        with patch("yt_sniper.tool_updater.shutil.which", return_value=r"C:\Windows\System32\winget.exe"), \
+             patch("yt_sniper.tool_updater._run_quiet_cmd", side_effect=_fake_winget):
+            ok, msg = run_tool_update("ffmpeg", Path(r"C:\Tools\ffmpeg.exe"), "winget", Path(r"C:\Tools"))
+        self.assertTrue(ok)
+        self.assertEqual(msg, "Successfully installed")
+        self.assertIn(
+            ["winget", "list", "--id", "yt-dlp.FFmpeg", "--exact", "--accept-source-agreements"],
+            calls,
+        )
+        self.assertIn(
+            ["winget", "list", "--id", "Gyan.FFmpeg", "--exact", "--accept-source-agreements"],
+            calls,
+        )
+        self.assertIn(
+            [
+                "winget", "upgrade", "--id", "Gyan.FFmpeg", "--exact",
+                "--accept-package-agreements", "--accept-source-agreements", "--silent",
+            ],
+            calls,
+        )
+
+        # Neither whitelisted ID installed -> skip cleanly without running upgrade
+        with patch("yt_sniper.tool_updater.shutil.which", return_value=r"C:\Windows\System32\winget.exe"), \
+             patch("yt_sniper.tool_updater._run_quiet_cmd", return_value=(-1978335212, "Not found")) as mock_none:
+            ok_none, msg_none = run_tool_update("ffmpeg", Path(r"C:\Tools\ffmpeg.exe"), "winget", Path(r"C:\Tools"))
+        self.assertTrue(ok_none)
+        self.assertIn("skipped", msg_none.lower())
+        self.assertFalse(any(c.args[0][:2] == ["winget", "upgrade"] for c in mock_none.call_args_list))
 
 
 

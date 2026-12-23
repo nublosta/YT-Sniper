@@ -1577,6 +1577,9 @@ class MediaCard(ctk.CTkFrame):
             localize_title=bool(self.localize_title_switch.get()),
             live_status=str(getattr(self.meta, "live_status", "") or ""),
             wait_for_live_end=(str(getattr(self.meta, "live_status", "") or "") in ("is_live", "is_upcoming")),
+            channel=str(getattr(self.meta, "channel", "") or ""),
+            upload_date=str(getattr(self.meta, "upload_date", "") or ""),
+            description=str(getattr(self.meta, "description", "") or ""),
         )
 
     def _update_add_state(self) -> None:

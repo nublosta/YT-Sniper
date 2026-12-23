@@ -9552,6 +9552,19 @@ class LocalizationAndUITests(unittest.TestCase):
             sanitize_log_text("Saving to C:/Users/Alice/AppData/Local/Temp/job.part"),
             "Saving to %USERPROFILE%/AppData/Local/Temp/job.part",
         )
+        # Sensitive headers, bearer tokens, and auth query params are redacted cleanly
+        self.assertEqual(
+            sanitize_log_text("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret"),
+            "Authorization: [REDACTED]",
+        )
+        self.assertEqual(
+            sanitize_log_text("Cookie: SID=abc123; SAPISID=xyz789"),
+            "Cookie: [REDACTED]",
+        )
+        self.assertEqual(
+            sanitize_log_text("GET https://example.com/api?access_token=SECRET123&page=1"),
+            "GET https://example.com/api?access_token=[REDACTED]&page=1",
+        )
 
         # 2) Progress noise filtering (while preserving parse_progress_line behavior)
         aria_tick = "[#ed3aa5 1.5MiB/226MiB(0%) CN:16 DL:12MiB ETA:18s]"
@@ -9841,7 +9854,71 @@ class LocalizationAndUITests(unittest.TestCase):
                     ppa_mp4 = cmd_mp4_2[cmd_mp4_2.index("--postprocessor-args") + 1]
                     self.assertEqual(ppa_mp4, "Merger+ffmpeg:-disposition:a:0 default -disposition:a:1 0")
                     self.assertNotIn("-metadata:s:a:", ppa_mp4)
+                    self.assertNotIn("--embed-metadata", cmd_mp4_2)
                     self.assertFalse(any("EmbedSubtitle+ffmpeg:" in arg for arg in cmd_mp4_2))
+                    self.assertFalse(any("Metadata+ffmpeg:" in arg for arg in cmd_mp4_2))
+
+                    # 6) Extended MKV container metadata: --embed-metadata + Metadata+ffmpeg overrides
+                    parsed_meta = parse_metadata(
+                        "https://youtu.be/extmeta1",
+                        {
+                            "id": "extmeta1",
+                            "title": "Original Video Title",
+                            "uploader": "Open Science Lab",
+                            "upload_date": "20261223",
+                            "description": "Line 1\nLine 2 description",
+                            "duration": 120,
+                            "formats": [
+                                {"format_id": "247", "vcodec": "vp9", "acodec": "none", "ext": "webm", "height": 720, "fps": 30},
+                                {"format_id": "251", "vcodec": "none", "acodec": "opus", "ext": "webm", "language": "en", "abr": 128},
+                            ],
+                        },
+                    )
+                    self.assertEqual(parsed_meta.upload_date, "20261223")
+                    self.assertEqual(parsed_meta.description, "Line 1\nLine 2 description")
+
+                    job_ext = DownloadJob(
+                        job_id="ext1",
+                        url=parsed_meta.url,
+                        title="Локалізована назва",
+                        video_option=video_opt,
+                        selected_audios=[audio_default],
+                        keep_mkv=True,
+                        localize_title=True,
+                        channel=parsed_meta.channel,
+                        upload_date=parsed_meta.upload_date,
+                        description=parsed_meta.description,
+                    )
+                    cmd_ext = engine.build_download_command(job_ext, has_separate_audio=True)
+                    self.assertIn("--embed-metadata", cmd_ext)
+                    meta_entries = [
+                        cmd_ext[i + 1]
+                        for i in range(len(cmd_ext) - 1)
+                        if cmd_ext[i] == "--postprocessor-args" and cmd_ext[i + 1].startswith("Metadata+ffmpeg:")
+                    ]
+                    self.assertEqual(len(meta_entries), 1)
+                    meta_payload = meta_entries[0][len("Metadata+ffmpeg:"):]
+                    self.assertIn('-metadata title="Локалізована назва"', meta_payload)
+                    self.assertIn('-metadata artist="Open Science Lab"', meta_payload)
+                    self.assertIn('-metadata author="Open Science Lab"', meta_payload)
+                    self.assertIn('-metadata date="2026-12-23"', meta_payload)
+
+                    # Missing/unknown/invalid fields produce no broken Metadata+ffmpeg: flags
+                    job_sparse = DownloadJob(
+                        job_id="sparse1",
+                        url="https://youtu.be/sparse1",
+                        title="Plain Video",
+                        video_option=video_opt,
+                        selected_audios=[audio_default],
+                        keep_mkv=True,
+                        localize_title=False,
+                        channel="Unknown Channel",
+                        upload_date="not-a-date",
+                        description="",
+                    )
+                    cmd_sparse = engine.build_download_command(job_sparse, has_separate_audio=True)
+                    self.assertIn("--embed-metadata", cmd_sparse)
+                    self.assertFalse(any("Metadata+ffmpeg:" in arg for arg in cmd_sparse))
             finally:
                 set_language(prev_lang)
 

@@ -163,6 +163,31 @@ def _build_mkv_subtitle_metadata_args(subtitles: list[SubtitleTrackOption]) -> s
     return " ".join(parts)
 
 
+def _normalize_iso_date(raw_date: str | None) -> str:
+    """Normalize a yt-dlp YYYYMMDD or YYYY-MM-DD date string to ISO YYYY-MM-DD."""
+    clean = (raw_date or "").strip()
+    if len(clean) == 8 and clean.isdigit():
+        return f"{clean[:4]}-{clean[4:6]}-{clean[6:8]}"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", clean):
+        return clean
+    return ""
+
+
+def _build_mkv_container_metadata_args(job: DownloadJob) -> str:
+    """Build safe FFmpeg container-level metadata overrides for MKV outputs."""
+    parts: list[str] = []
+    if job.localize_title and (job.title or "").strip():
+        parts.append(f'-metadata title="{_escape_ppa_value(job.title)}"')
+    channel = (job.channel or "").strip()
+    if channel and channel != "Unknown Channel":
+        escaped_channel = _escape_ppa_value(channel)
+        parts.append(f'-metadata artist="{escaped_channel}" -metadata author="{escaped_channel}"')
+    iso_date = _normalize_iso_date(job.upload_date)
+    if iso_date:
+        parts.append(f'-metadata date="{iso_date}"')
+    return " ".join(parts)
+
+
 def _append_postprocessor_ffmpeg_args(cmd: list[str], pp_name: str, extra_args: str) -> None:
     """Append extra flags to an existing '<pp_name>:' --postprocessor-args entry, or add one."""
     if not extra_args:
@@ -1193,6 +1218,8 @@ def parse_metadata(
         duration_seconds=dur_val,
     )
     subtitles = _parse_subtitle_options(data.get("subtitles"), original_lang=original_lang)
+    upload_date = str(data.get("upload_date") or data.get("release_date") or "").strip()
+    description = str(data.get("description") or "").strip()
     return VideoMetadata(
         url=url,
         title=title,
@@ -1206,6 +1233,8 @@ def parse_metadata(
         subtitles=subtitles,
         original_language=original_lang,
         live_status=live_status,
+        upload_date=upload_date,
+        description=description,
     )
 
 
@@ -1923,9 +1952,14 @@ class YTDLPEngine:
         # MKV is the rich-metadata container; keep MP4 and non-MKV audio outputs sterile.
         output_is_mkv = bool(job.keep_mkv) and (not v.is_audio_only or len(audios) >= 2)
         if output_is_mkv and bool(getattr(job, "preserve_metadata", True)):
-            for flag in ("--embed-chapters", "--embed-thumbnail"):
+            # --embed-metadata writes title, artist/uploader, date, description/comment, and purl
+            # safely via yt-dlp's temporary ffmetadata file (avoiding Windows CLI length limits).
+            for flag in ("--embed-metadata", "--embed-chapters", "--embed-thumbnail"):
                 if flag not in cmd:
                     cmd.append(flag)
+            container_meta_args = _build_mkv_container_metadata_args(job)
+            if container_meta_args:
+                _append_postprocessor_ffmpeg_args(cmd, "Metadata+ffmpeg", container_meta_args)
             audio_meta_args = _build_mkv_audio_metadata_args(audios)
             if audio_meta_args:
                 _append_merger_ffmpeg_args(cmd, audio_meta_args)

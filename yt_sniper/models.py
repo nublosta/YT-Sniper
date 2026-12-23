@@ -112,6 +112,8 @@ class VideoMetadata:
     live_status: str = ""
     playlist_limit_applied: int | None = None
     has_more_entries: bool = False
+    upload_date: str = ""
+    description: str = ""
 
     def __post_init__(self) -> None:
         if not self.original_title:
@@ -173,3 +175,6 @@ class DownloadJob:
     live_status: str = ""
     wait_for_live_end: bool = False
     is_resuming: bool = False
+    channel: str = ""
+    upload_date: str = ""
+    description: str = ""

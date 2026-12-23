@@ -1668,6 +1668,9 @@ class YTSniperApp(ctk.CTk):
                         has_separate_audio=meta.has_separate_audio,
                         remove_sponsors=bool(preset.get("remove_sponsors", False)),
                         localize_title=bool(preset.get("localize_title", False)),
+                        channel=str(getattr(meta, "channel", "") or ""),
+                        upload_date=str(getattr(meta, "upload_date", "") or ""),
+                        description=str(getattr(meta, "description", "") or ""),
                     )
                 )
             else:

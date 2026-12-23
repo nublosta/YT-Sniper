@@ -9,10 +9,21 @@ _VIDEOPLAYBACK_URL_RE = re.compile(
     r"(https?://[^\s'\"<>]*videoplayback)\?[^\s'\"<>)\]]+",
     re.IGNORECASE,
 )
-_WIN_USERS_BS_RE = re.compile(r"(?<!\w)[A-Za-z]:\\Users\\[^\\/\s'\"<>:;,*?]+", re.IGNORECASE)
-_WIN_USERS_FS_RE = re.compile(r"(?<!\w)[A-Za-z]:/Users/[^\\/\s'\"<>:;,*?]+", re.IGNORECASE)
+_SENSITIVE_HEADER_RE = re.compile(
+    r"\b(authorization|proxy-authorization|cookie|set-cookie|x-youtube-identity-token|x-goog-visitor-id)(\s*[:=]\s*)([^\r\n]+)",
+    re.IGNORECASE,
+)
+_BEARER_TOKEN_RE = re.compile(r"\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE)
+_SENSITIVE_QUERY_PARAM_RE = re.compile(
+    r"([?&](?:access_token|id_token|refresh_token|api_key|token|auth|SAPISID|LOGIN_INFO)=)[^&\s'\"<>)\]]+",
+    re.IGNORECASE,
+)
+_WIN_USERS_RE = re.compile(
+    r"(?<!\w)[A-Za-z]:[\\/]Users[\\/][^\\/\s'\"<>:;,*?]+",
+    re.IGNORECASE,
+)
+_NEWLINES_RE = re.compile(r"[\r\n]+")
 
-_ARIA2_TICK_RE = re.compile(r"^\[#[0-9a-fA-F]{6}\s+.*\]$")
 _ARIA2_INLINE_TICK_RE = re.compile(r"\[#[0-9a-fA-F]{6}\s+[^\]]*\]")
 _YTDLP_INTERMEDIATE_PCT_RE = re.compile(r"^\[download\]\s+\d{1,2}\.\d+%\s+of\s+", re.IGNORECASE)
 _YTDLP_COMPLETE_PCT_RE = re.compile(r"^\[download\]\s+100(?:\.0+)?%\s+of\s+", re.IGNORECASE)
@@ -46,18 +57,19 @@ TASK_SEPARATOR_PREFIX = "─── "
 
 
 def sanitize_log_text(text: str) -> str:
-    """Redact signed videoplayback query strings and local Windows user profile paths."""
+    """Redact signed URLs, auth/session headers, tokens, and local user profile paths."""
     if not text:
         return text
     out = _VIDEOPLAYBACK_URL_RE.sub(r"\1?[REDACTED]", text)
+    out = _SENSITIVE_QUERY_PARAM_RE.sub(r"\1[REDACTED]", out)
+    out = _SENSITIVE_HEADER_RE.sub(r"\1\2[REDACTED]", out)
+    out = _BEARER_TOKEN_RE.sub(r"\1 [REDACTED]", out)
     user_profile = os.environ.get("USERPROFILE", "").strip().rstrip("\\/")
     if user_profile:
-        variants = {user_profile, user_profile.replace("\\", "/")}
-        for variant in variants:
+        for variant in {user_profile, user_profile.replace("\\", "/")}:
             if variant:
                 out = re.sub(re.escape(variant), "%USERPROFILE%", out, flags=re.IGNORECASE)
-    out = _WIN_USERS_BS_RE.sub("%USERPROFILE%", out)
-    out = _WIN_USERS_FS_RE.sub("%USERPROFILE%", out)
+    out = _WIN_USERS_RE.sub("%USERPROFILE%", out)
     return out
 
 
@@ -73,11 +85,9 @@ def is_progress_noise(line: str) -> bool:
     clean = (line or "").strip()
     if not clean:
         return False
-    if _ARIA2_TICK_RE.match(clean):
+    if not strip_aria2_progress_ticks(clean):
         return True
-    if _YTDLP_INTERMEDIATE_PCT_RE.match(clean):
-        return True
-    return False
+    return bool(_YTDLP_INTERMEDIATE_PCT_RE.match(clean))
 
 
 def is_verbose_noise(line: str) -> bool:
@@ -85,13 +95,9 @@ def is_verbose_noise(line: str) -> bool:
     clean = (line or "").strip()
     if not clean:
         return False
-    for pat in _VERBOSE_KEEP_PATTERNS:
-        if pat.search(clean):
-            return False
-    for pat in _VERBOSE_NOISE_PATTERNS:
-        if pat.search(clean):
-            return True
-    return False
+    if any(pat.search(clean) for pat in _VERBOSE_KEEP_PATTERNS):
+        return False
+    return any(pat.search(clean) for pat in _VERBOSE_NOISE_PATTERNS)
 
 
 def compact_google_translator_rate_limit(line: str) -> str | None:
@@ -104,7 +110,7 @@ def compact_google_translator_rate_limit(line: str) -> str | None:
 def format_task_separator(job_id: str, title: str) -> str:
     """Format a visual separator banner for the start of a queued download task."""
     short_id = (job_id or "").strip()[:8] or "task"
-    clean_title = sanitize_log_text((title or "").strip()).replace("\r", " ").replace("\n", " ")
+    clean_title = _NEWLINES_RE.sub(" ", sanitize_log_text((title or "").strip()))
     return f"{TASK_SEPARATOR_PREFIX}[{short_id}] {clean_title} ───"
 
 
@@ -163,8 +169,7 @@ class LogFormatter:
             message = compacted
             level = "WARN "
         else:
-            message = sanitize_log_text(line)
-            message = re.sub(r"[\r\n]+", " ", message).strip()
+            message = _NEWLINES_RE.sub(" ", sanitize_log_text(line)).strip()
             level = _classify_level(message, is_error=is_error)
 
         ts = self._clock().strftime("%H:%M:%S")

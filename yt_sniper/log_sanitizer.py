@@ -118,7 +118,7 @@ def _classify_level(message: str, *, is_error: bool = False) -> str:
     stripped = (message or "").lstrip()
     low = stripped.lower()
     if is_error or stripped.startswith(("✖", "ERROR:", "FATAL:", "[ERROR]")):
-        return "ERROR"
+        return "ERROR".center(5)
     if (
         stripped.startswith(("WARNING:", "WARN:", "[WARN]", "[auth]"))
         or "aria2c returned http 403" in low
@@ -127,14 +127,14 @@ def _classify_level(message: str, *, is_error: bool = False) -> str:
         or "timed out — using default" in low
         or "rate limit" in low
     ):
-        return "WARN "
+        return "WARN".center(5)
     if (
-        stripped.startswith(("✔", "[MoveFiles]", "Loaded:", "Завантажено:", "Completed:"))
+        stripped.startswith(("✔", "[MoveFiles]", "Loaded:", "Завантажено:", "Completed:", "[meta] Loaded:", "[download] Completed:"))
         or _YTDLP_COMPLETE_PCT_RE.match(stripped)
         or "ready (" in low
     ):
-        return "OK   "
-    return "INFO "
+        return "OK".center(5)
+    return "INFO".center(5)
 
 
 class LogFormatter:
@@ -154,7 +154,7 @@ class LogFormatter:
         line = (raw_line or "").strip()
         if not line:
             return None
-        if line.startswith(TASK_SEPARATOR_PREFIX):
+        if line.startswith(TASK_SEPARATOR_PREFIX) or (len(line) >= 10 and set(line) == {"-"}):
             return sanitize_log_text(line)
         line = strip_aria2_progress_ticks(line)
         if not line:
@@ -167,7 +167,7 @@ class LogFormatter:
         compacted = compact_google_translator_rate_limit(line)
         if compacted is not None:
             message = compacted
-            level = "WARN "
+            level = "WARN".center(5)
         else:
             message = _NEWLINES_RE.sub(" ", sanitize_log_text(line)).strip()
             level = _classify_level(message, is_error=is_error)

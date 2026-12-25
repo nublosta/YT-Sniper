@@ -901,8 +901,9 @@ class LocalizationAndUITests(unittest.TestCase):
             self.assertEqual(im.size, (520, 240))
 
         build_bat = (root_dir / "build.bat").read_text(encoding="utf-8")
-        self.assertIn("--splash", build_bat)
+        self.assertNotIn("--splash", build_bat)
         self.assertIn("splash.png", build_bat)
+        self.assertNotIn("pyi_splash", (root_dir / "main.py").read_text(encoding="utf-8"))
 
         mutex_name = f"Local\\YT-Sniper-Test-{uuid.uuid4().hex}"
         g1 = SingleInstanceGuard(mutex_name)
@@ -920,21 +921,25 @@ class LocalizationAndUITests(unittest.TestCase):
         finally:
             g3.release()
 
-        # Verify close_splash_screen is safe when pyi_splash is absent and closes when present
-        app_main.close_splash_screen()
-        closed = []
-        fake_splash = types.SimpleNamespace(is_alive=lambda: True, close=lambda: closed.append(True))
-        with patch.dict(sys.modules, {"pyi_splash": fake_splash}):
-            app_main.close_splash_screen()
-        self.assertEqual(closed, [True])
+        # Verify SplashScreen creation and idempotent close work safely without PyInstaller splash
+        from yt_sniper.splash import SplashScreen
 
-        # Verify main() exits cleanly without creating YTSniperApp if mutex is already held
+        self.assertFalse(hasattr(app_main, "close_splash_screen"))
+        sp = SplashScreen(image_path=splash_path)
+        sp.show()
+        sp.close()
+        sp.close()
+        self.assertFalse(sp.is_alive())
+
+        # Verify main() exits cleanly without creating YTSniperApp or showing splash if mutex is held
         with patch.object(app_main.SingleInstanceGuard, "acquire", return_value=False):
-            with patch.object(app_main, "focus_existing_window") as mock_focus:
-                with patch.object(app_main, "YTSniperApp") as mock_app_cls:
-                    app_main.main()
-                    mock_focus.assert_called_once_with("YT-Sniper")
-                    mock_app_cls.assert_not_called()
+            with patch.object(app_main, "show_cold_start_splash") as mock_splash:
+                with patch.object(app_main, "focus_existing_window") as mock_focus:
+                    with patch.object(app_main, "YTSniperApp") as mock_app_cls:
+                        app_main.main()
+                        mock_splash.assert_not_called()
+                        mock_focus.assert_called_once_with("YT-Sniper")
+                        mock_app_cls.assert_not_called()
 
     def test_modal_and_main_window_reveal_settle_and_rapid_cycles(self) -> None:
         import time as _t
@@ -8189,9 +8194,10 @@ class LocalizationAndUITests(unittest.TestCase):
                     while _t.monotonic() < deadline and dlg_t2._loading_active:
                         app.update()
                         _t.sleep(0.01)
-                    self.assertFalse(dlg_t2.localize_var.get())
-                    self.assertEqual(dlg_t2.localize_switch.cget("state"), "disabled")
-                    self.assertIn("Original t 1", dlg_t2.get_displayed_row_title(first_key) or "")
+                    # Paginated Show all preserves localization toggle ON/enabled and keeps cached titles
+                    self.assertTrue(dlg_t2.localize_var.get())
+                    self.assertEqual(dlg_t2.localize_switch.cget("state"), "normal")
+                    self.assertIn("Переклад t001", dlg_t2.get_displayed_row_title(first_key) or "")
                 finally:
                     dlg_t2.destroy()
                     app.update()
@@ -9619,7 +9625,7 @@ class LocalizationAndUITests(unittest.TestCase):
         self.assertIsNone(fmt.format_line(ytdlp_mid))
         self.assertEqual(
             fmt.format_line(ytdlp_done),
-            "[12:40:09] [OK   ] [download] 100% of  226.00MiB in 00:00:18 at 12.50MiB/s",
+            "[12:40:09] [  OK ] [download] 100% of  226.00MiB in 00:00:18 at 12.50MiB/s",
         )
         glued_done = (
             "[#2c150e 64MiB/64MiB(99%) CN:2 DL:1.1MiB]"
@@ -9627,7 +9633,7 @@ class LocalizationAndUITests(unittest.TestCase):
         )
         self.assertEqual(
             fmt.format_line(glued_done),
-            "[12:40:09] [OK   ] [download] 100% of   64.37MiB in 00:00:57 at 1.12MiB/s",
+            "[12:40:09] [  OK ] [download] 100% of   64.37MiB in 00:00:57 at 1.12MiB/s",
         )
         glued_mid = (
             "[#2c150e 32MiB/64MiB(50%) CN:4 DL:1.5MiB]"
@@ -9636,7 +9642,7 @@ class LocalizationAndUITests(unittest.TestCase):
         self.assertIsNone(fmt.format_line(glued_mid))
         self.assertEqual(
             fmt.format_line("WARNING: Some streams missing"),
-            "[12:40:09] [WARN ] WARNING: Some streams missing",
+            "[12:40:09] [ WARN] WARNING: Some streams missing",
         )
         self.assertEqual(
             fmt.format_line("ERROR: HTTP Error 403: Forbidden", is_error=True),
@@ -9644,7 +9650,7 @@ class LocalizationAndUITests(unittest.TestCase):
         )
         self.assertEqual(
             fmt.format_line(r"Destination: C:\Users\Alice\Downloads\test.mkv"),
-            r"[12:40:09] [INFO ] Destination: %USERPROFILE%\Downloads\test.mkv",
+            r"[12:40:09] [ INFO] Destination: %USERPROFILE%\Downloads\test.mkv",
         )
         multiline_gt = (
             "[localize] Tier 2 (uk): GoogleTranslator error "
@@ -9654,7 +9660,7 @@ class LocalizationAndUITests(unittest.TestCase):
         )
         self.assertEqual(
             fmt.format_line(multiline_gt),
-            "[12:40:09] [WARN ] [localize] GoogleTranslator rate limit — falling back to Google gtx",
+            "[12:40:09] [ WARN] [localize] GoogleTranslator rate limit — falling back to Google gtx",
         )
 
         # Routine extraction lines hidden when verbose=False, kept when verbose=True
@@ -10162,6 +10168,894 @@ class LocalizationAndUITests(unittest.TestCase):
             finally:
                 set_language(prev_lang)
                 app.destroy()
+
+    def test_channel_apply_to_remaining_and_uniform_startup_logs(self) -> None:
+        from yt_sniper.config import AppConfig, get_locales_dir
+        from yt_sniper.i18n import SUPPORTED_CODES, get_language, set_language
+        from yt_sniper.models import AudioTrackOption, PlaylistEntry, SubtitleTrackOption, VideoFormatOption, VideoMetadata
+        from yt_sniper.ui.app import YTSniperApp
+
+        # 1) All 9 locales define media.btn.apply_remaining
+        locales_dir = get_locales_dir()
+        for code in SUPPORTED_CODES:
+            data = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+            self.assertIn("media.btn.apply_remaining", data, f"Missing key in {code}.json")
+            self.assertTrue(str(data["media.btn.apply_remaining"]).strip())
+        uk_data = json.loads((locales_dir / "uk.json").read_text(encoding="utf-8"))
+        en_data = json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))
+        self.assertEqual(uk_data["media.btn.apply_remaining"], "Застосувати до решти обраних")
+        self.assertEqual(en_data["media.btn.apply_remaining"], "Apply to Remaining Selected")
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = AppConfig(settings_path=root / "settings.json")
+            cfg.language = "uk"
+            cfg.downloads_dir = root / "downloads"
+            cfg.downloads_dir.mkdir(parents=True, exist_ok=True)
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+                # 2) Startup logs are uniform English even when UI language is Ukrainian
+                joined_logs = "\n".join(app._log_buffer)
+                self.assertIn("[init] Base folder:", joined_logs)
+                self.assertIn("[deps] yt-dlp", joined_logs)
+                self.assertIn("[deps] ffmpeg", joined_logs)
+                self.assertNotIn("Базова тека", joined_logs)
+                self.assertNotIn("yt-dlp готовий", joined_logs)
+
+                # 3) Apply to Remaining Selected button visibility & manual copy behavior
+                set_language("uk")
+                app.media_card.apply_language()
+                self.assertEqual(app.media_card.apply_remaining_btn.cget("text"), "Застосувати до решти обраних")
+
+                entries = [
+                    PlaylistEntry("v1", "Video 1", "https://www.youtube.com/watch?v=v1"),
+                    PlaylistEntry("v2", "Video 2", "https://www.youtube.com/watch?v=v2"),
+                    PlaylistEntry("v3", "Video 3", "https://www.youtube.com/watch?v=v3"),
+                ]
+                meta_v1 = VideoMetadata(
+                    url=entries[0].url,
+                    title=entries[0].title,
+                    channel="TestCh",
+                    duration_seconds=120,
+                    duration_text="2:00",
+                    thumbnail_url=None,
+                    video_options=[
+                        VideoFormatOption("1080p MP4", 1080, 30, "137", "137"),
+                        VideoFormatOption("720p MP4", 720, 30, "136", "136"),
+                    ],
+                    audio_options=[
+                        AudioTrackOption("English (Original)", "en", "original", "251", "140"),
+                        AudioTrackOption("Ukrainian", "uk", "dub", "251-1", "140-1"),
+                    ],
+                    has_separate_audio=True,
+                    subtitles=[SubtitleTrackOption("uk", "Ukrainian", False)],
+                )
+
+                # Hidden in regular (non-channel) playlist wizard
+                app._playlist_wizard_active = True
+                app._playlist_wizard_is_channel = False
+                app._playlist_wizard_entries = list(entries)
+                app._playlist_wizard_index = 0
+                app.media_card.set_playlist_wizard_state(1, 3, allow_apply_remaining=False)
+                app.media_card.show_metadata(app.media_card._token, meta_v1)
+                self.assertEqual(app.media_card.apply_remaining_btn.winfo_manager(), "")
+
+                # Hidden on last item of channel wizard (current == total)
+                app._playlist_wizard_is_channel = True
+                app.media_card.set_playlist_wizard_state(3, 3, allow_apply_remaining=True)
+                self.assertEqual(app.media_card.apply_remaining_btn.winfo_manager(), "")
+
+                # Visible and enabled on item 1 / 3 of channel wizard inside right-hand action column
+                app._playlist_wizard_index = 0
+                app.media_card.set_playlist_wizard_state(1, 3, allow_apply_remaining=True)
+                app.media_card.set_engine_ready(True)
+                app.media_card.video_menu.set("720p MP4")
+                app.media_card.audio_picker.set_options(
+                    meta_v1.audio_options,
+                    [a.label for a in meta_v1.audio_options],
+                    [1],
+                )
+                app.media_card.sub_picker.set_options(
+                    meta_v1.subtitles,
+                    [s.label for s in meta_v1.subtitles],
+                    [0],
+                )
+                app.media_card.mkv_switch.deselect()  # keep_mkv = True
+                app.media_card.sponsorblock_switch.select()  # remove_sponsors = True
+                self.assertEqual(app.media_card.apply_remaining_btn.winfo_manager(), "grid")
+                self.assertEqual(app.media_card.apply_remaining_btn.cget("state"), "normal")
+                self.assertIs(app.media_card.apply_remaining_btn.master, app.media_card.add_btn.master)
+                self.assertEqual(int(app.media_card.add_btn.cget("height")), 56)
+                self.assertEqual(int(app.media_card.apply_remaining_btn.grid_info()["row"]), 1)
+                self.assertEqual(int(app.media_card.add_btn.grid_info()["row"]), 0)
+
+                with patch.object(app, "_ensure_download_deps", return_value=True), \
+                     patch("yt_sniper.ui.app.check_disk_space", return_value=(True, None)), \
+                     patch.object(app.queue, "enqueue") as mock_enqueue, \
+                     patch.object(app.queue, "localize_queued_jobs_async"):
+                    app.media_card.apply_remaining_btn.invoke()
+
+                self.assertEqual(mock_enqueue.call_count, 3)
+                queued_jobs = [call.args[0] for call in mock_enqueue.call_args_list]
+                self.assertEqual([j.url for j in queued_jobs], [e.url for e in entries])
+                for j in queued_jobs:
+                    self.assertEqual(j.video_option.height, 720)
+                    self.assertEqual([a.language for a in j.selected_audios], ["uk"])
+                    self.assertEqual([s.lang_code for s in j.selected_subtitles], ["uk"])
+                    self.assertTrue(j.keep_mkv)
+                    self.assertTrue(j.remove_sponsors)
+                self.assertFalse(app._playlist_wizard_active)
+                self.assertEqual(app.media_card.apply_remaining_btn.winfo_manager(), "")
+                self.assertEqual(int(app.media_card.add_btn.cget("height")), 94)
+            finally:
+                set_language(prev_lang)
+                app.on_close(force=True)
+
+            # Spanish UI also keeps uniform English technical startup logs (sequential CTk root)
+            cfg_es = AppConfig(settings_path=root / "settings_es.json")
+            cfg_es.language = "es"
+            app_es = YTSniperApp(cfg_es, start_hidden=True)
+            try:
+                es_logs = "\n".join(app_es._log_buffer)
+                self.assertIn("[init] Base folder:", es_logs)
+                self.assertNotIn("Carpeta base", es_logs)
+            finally:
+                set_language(prev_lang)
+                app_es.on_close(force=True)
+
+    def test_bulk_playlist_channel_prefetch_uses_tier1_only_not_tier2_tier3(self) -> None:
+        import time as _t
+        from yt_sniper.config import AppConfig
+        from yt_sniper.i18n import get_language, set_language
+        from yt_sniper.models import PlaylistEntry, VideoMetadata
+        from yt_sniper.title_localizer import (
+            Tier1PrefetchCache,
+            localize_video_metadata,
+            translate_title_tier2,
+        )
+        from yt_sniper.ui.app import YTSniperApp
+        from yt_sniper.ui.dialogs import PlaylistSelectDialog
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                set_language("uk")
+                entries = [
+                    PlaylistEntry("vid00000001", "Original English Title 1", "https://www.youtube.com/watch?v=vid00000001"),
+                    PlaylistEntry("vid00000002", "Original English Title 2", "https://www.youtube.com/watch?v=vid00000002"),
+                ]
+                meta = VideoMetadata(
+                    url="https://www.youtube.com/playlist?list=PLtier1Only",
+                    title="Bulk Test",
+                    channel="TestCh",
+                    duration_seconds=None,
+                    duration_text="",
+                    thumbnail_url=None,
+                    video_options=[],
+                    audio_options=[],
+                    has_separate_audio=True,
+                    is_playlist=True,
+                    playlist_kind="playlist",
+                    entry_count=2,
+                    entries=entries,
+                )
+
+                # 1) Prefetch phase calls Tier 1 only (never Tier 2/3 translators)
+                prefetch_cache = Tier1PrefetchCache()
+                with patch("yt_sniper.title_localizer.translate_title_tier2") as mock_prefetch_t2:
+                    prefetch_cache.prefetch_batch(
+                        [(e.url, e.title) for e in entries],
+                        "uk",
+                        fetcher=lambda u, _l, _t: ("Офіційна 1", None) if u.endswith("vid00000001") else (None, None),
+                    )
+                mock_prefetch_t2.assert_not_called()
+
+                # 2) App wires PlaylistSelectDialog with both Tier 1 check and progressive Tier 2/3 callbacks
+                captured_kwargs: dict = {}
+
+                class _StubDlg:
+                    def __init__(self, _master, _meta, **kwargs) -> None:
+                        captured_kwargs.update(kwargs)
+                        self.localize_titles_enabled = False
+                        self.selected_entries = []
+
+                    def show(self) -> str:
+                        return "cancel"
+
+                with patch("yt_sniper.ui.app.PlaylistSelectDialog", _StubDlg):
+                    app._prompt_playlist_selection(meta, "individual")
+                self.assertIsNotNone(captured_kwargs.get("on_check_tier1_entry"))
+                self.assertIsNotNone(captured_kwargs.get("on_localize_entry"))
+                self.assertIsNotNone(captured_kwargs.get("on_translate_tier2_entry"))
+
+                # 3) Explicit [translate] logs for Tier 1, Tier 2, Tier 3, and Failed
+                logs: list[str] = []
+                res_t1 = localize_video_metadata(
+                    entries[0].url,
+                    entries[0].title,
+                    None,
+                    "uk",
+                    tier1_cache=prefetch_cache,
+                    on_log=logs.append,
+                )
+                self.assertEqual(res_t1.title, "Офіційна 1")
+                self.assertTrue(any(l.startswith("[translate] Tier 1 (yt-dlp): vid00000001 -> Офіційна 1") for l in logs))
+
+                logs_t2: list[str] = []
+                with patch("deep_translator.GoogleTranslator") as mock_gt, \
+                     patch("yt_sniper.title_localizer.get_tier2_cooldown_state", return_value=(False, None)):
+                    mock_gt.return_value.translate.return_value = "Переклад гугл"
+                    out_t2 = translate_title_tier2(
+                        "English title", "uk", on_log=logs_t2.append, video_id="abc12345678"
+                    )
+                self.assertEqual(out_t2, "Переклад гугл")
+                self.assertIn("[translate] Tier 2 (deep-translator): abc12345678 -> Переклад гугл", logs_t2)
+
+                logs_t3: list[str] = []
+                with patch("deep_translator.GoogleTranslator") as mock_gt, \
+                     patch("deep_translator.MyMemoryTranslator") as mock_mm, \
+                     patch("yt_sniper.title_localizer._translate_via_google_gtx", return_value=None), \
+                     patch("yt_sniper.title_localizer.get_tier2_cooldown_state", return_value=(False, None)):
+                    mock_gt.return_value.translate.side_effect = RuntimeError("fail")
+                    mock_mm.return_value.translate.return_value = "Переклад маймеморі"
+                    out_t3 = translate_title_tier2(
+                        "English title", "uk", on_log=logs_t3.append, video_id="xyz98765432"
+                    )
+                self.assertEqual(out_t3, "Переклад маймеморі")
+                self.assertTrue(any(l.startswith("[translate] Failed (deep-translator): xyz98765432 ->") for l in logs_t3))
+                self.assertIn("[translate] Tier 3 (MyMemory): xyz98765432 -> Переклад маймеморі", logs_t3)
+
+                # 4) Toggle ON triggers progressive Tier 2/3 fallback only on MISS items
+                t2_called: list[str] = []
+
+                def _on_t2(entry: PlaylistEntry, _lang: str):
+                    t2_called.append(entry.id)
+                    return localize_video_metadata(
+                        entry.url, entry.title, None, "uk", tier1_cache=prefetch_cache, skip_tier1=True
+                    )
+
+                with patch("yt_sniper.title_localizer.translate_title_tier2", return_value="Перекладено v2"):
+                    dlg = PlaylistSelectDialog(
+                        app,
+                        meta,
+                        mode="individual",
+                        tier1_cache=prefetch_cache,
+                        on_translate_tier2_entry=_on_t2,
+                    )
+                    try:
+                        app.update()
+                        dlg.localize_var.set(True)
+                        dlg._on_localize_toggled()
+                        deadline = _t.monotonic() + 2.0
+                        while _t.monotonic() < deadline and dlg._localize_active:
+                            app.update()
+                            _t.sleep(0.01)
+                        k0 = dlg._entry_key(entries[0])
+                        k1 = dlg._entry_key(entries[1])
+                        self.assertIn("Офіційна 1", dlg.get_displayed_row_title(k0) or "")
+                        self.assertIn("Перекладено v2", dlg.get_displayed_row_title(k1) or "")
+                        self.assertEqual(t2_called, ["vid00000002"])
+                    finally:
+                        dlg.destroy()
+                        app.update()
+            finally:
+                set_language(prev_lang)
+                app.on_close(force=True)
+
+    def test_translate_short_cooldown_mymemory_unchanged_and_cancel_guard(self) -> None:
+        import threading
+        from yt_sniper.title_localizer import (
+            reset_gt_short_cooldown,
+            translate_title_tier2,
+        )
+
+        reset_gt_short_cooldown()
+        try:
+            # 1) GoogleTranslator rate limit triggers 60s short cooldown -> second call skips it completely
+            logs_1: list[str] = []
+            with patch("deep_translator.GoogleTranslator") as mock_gt, \
+                 patch("yt_sniper.title_localizer._translate_via_google_gtx", return_value="Гугл gtx переклад") as mock_gtx, \
+                 patch("yt_sniper.title_localizer.get_tier2_cooldown_state", return_value=(False, None)):
+                mock_gt.return_value.translate.side_effect = RuntimeError("Server Error: You made too many requests")
+                out1 = translate_title_tier2("Title One", "uk", on_log=logs_1.append, video_id="vid00000011")
+                out2 = translate_title_tier2("Title Two", "uk", on_log=logs_1.append, video_id="vid00000012")
+            self.assertEqual(out1, "Гугл gtx переклад")
+            self.assertEqual(out2, "Гугл gtx переклад")
+            self.assertEqual(mock_gt.return_value.translate.call_count, 1)
+            self.assertEqual(mock_gtx.call_count, 2)
+            self.assertTrue(any("skipping for 60s" in line for line in logs_1))
+
+            # 2) MyMemory "unchanged translation" does NOT trigger 24h cooldown even after GoogleTranslator 429
+            reset_gt_short_cooldown()
+            logs_2: list[str] = []
+            with patch("deep_translator.GoogleTranslator") as mock_gt, \
+                 patch("deep_translator.MyMemoryTranslator") as mock_mm, \
+                 patch("yt_sniper.title_localizer._translate_via_google_gtx", return_value=None), \
+                 patch("yt_sniper.title_localizer.get_tier2_cooldown_state", return_value=(False, None)), \
+                 patch("yt_sniper.title_localizer.record_tier2_rate_limit") as mock_record:
+                mock_gt.return_value.translate.side_effect = RuntimeError("429 Too Many Requests")
+                mock_mm.return_value.translate.return_value = "Title Unchanged"
+                out_miss = translate_title_tier2(
+                    "Title Unchanged", "uk", on_log=logs_2.append, video_id="vid00000013"
+                )
+            self.assertIsNone(out_miss)
+            mock_record.assert_not_called()
+            self.assertTrue(any("unchanged translation" in line for line in logs_2))
+
+            # 2b) Actual MyMemory quota / 429 error DOES record 24h cooldown
+            reset_gt_short_cooldown()
+            with patch("deep_translator.GoogleTranslator") as mock_gt, \
+                 patch("deep_translator.MyMemoryTranslator") as mock_mm, \
+                 patch("yt_sniper.title_localizer._translate_via_google_gtx", return_value=None), \
+                 patch("yt_sniper.title_localizer.get_tier2_cooldown_state", return_value=(False, None)), \
+                 patch("yt_sniper.title_localizer.record_tier2_rate_limit", return_value="15:30") as mock_record:
+                mock_gt.return_value.translate.side_effect = RuntimeError("fail")
+                mock_mm.return_value.translate.return_value = "MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS"
+                out_quota = translate_title_tier2("Title Quota", "uk", video_id="vid00000014")
+            self.assertIsNone(out_quota)
+            mock_record.assert_called_once()
+
+            # 3) Cancelled event stops Tier 2/3 immediately with zero network/provider calls
+            reset_gt_short_cooldown()
+            cancel_ev = threading.Event()
+            cancel_ev.set()
+            with patch("deep_translator.GoogleTranslator") as mock_gt, \
+                 patch("yt_sniper.title_localizer._translate_via_google_gtx") as mock_gtx, \
+                 patch("deep_translator.MyMemoryTranslator") as mock_mm:
+                out_cancel = translate_title_tier2(
+                    "Title Cancelled", "uk", video_id="vid00000015", cancel_event=cancel_ev
+                )
+            self.assertIsNone(out_cancel)
+            mock_gt.assert_not_called()
+            mock_gtx.assert_not_called()
+            mock_mm.assert_not_called()
+        finally:
+            reset_gt_short_cooldown()
+
+    def test_batch_translation_summary_report_and_index_markers(self) -> None:
+        import time as _t
+        from yt_sniper.config import AppConfig
+        from yt_sniper.i18n import get_language, set_language
+        from yt_sniper.models import PlaylistEntry, VideoMetadata
+        from yt_sniper.title_localizer import (
+            LocalizedMetadataResult,
+            Tier1PrefetchCache,
+            format_translation_summary,
+            reset_gt_short_cooldown,
+        )
+        from yt_sniper.ui.app import YTSniperApp
+        from yt_sniper.ui.dialogs import PlaylistSelectDialog
+
+        summary = format_translation_summary(
+            tier1_indices=[1, 4],
+            clean_indices=[2],
+            fallback_indices=[3],
+            failed_indices=[5],
+            skipped_indices=[6, 7],
+        )
+        self.assertEqual(
+            summary,
+            "[translate] Summary: Tier 1: 2 (#1, #4) | Tier 2/3 clean: 1 (#2) | Fallback: 1 (#3) | Failed: 1 (#5) | Skipped/cancelled: 2",
+        )
+
+        reset_gt_short_cooldown()
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                set_language("uk")
+                entries = [
+                    PlaylistEntry("vid00000021", "One", "https://www.youtube.com/watch?v=vid00000021"),
+                    PlaylistEntry("vid00000022", "Two", "https://www.youtube.com/watch?v=vid00000022"),
+                    PlaylistEntry("vid00000023", "Three", "https://www.youtube.com/watch?v=vid00000023"),
+                    PlaylistEntry("vid00000024", "Four", "https://www.youtube.com/watch?v=vid00000024"),
+                ]
+                meta = VideoMetadata(
+                    url="https://www.youtube.com/playlist?list=PLsummary",
+                    title="Summary Test",
+                    channel="Ch",
+                    duration_seconds=None,
+                    duration_text="",
+                    thumbnail_url=None,
+                    video_options=[],
+                    audio_options=[],
+                    has_separate_audio=True,
+                    is_playlist=True,
+                    playlist_kind="playlist",
+                    entry_count=4,
+                    entries=entries,
+                )
+                cache = Tier1PrefetchCache()
+                cache.put_hit(entries[0].url, "uk", "Один")
+                cache.put_miss(entries[1].url, "uk")
+                cache.put_miss(entries[2].url, "uk")
+                cache.put_miss(entries[3].url, "uk")
+
+                captured_logs: list[str] = []
+                t2_seen: list[tuple[str, int | None]] = []
+
+                def _on_t2(entry: PlaylistEntry, _lang: str, _cancel_ev=None, entry_index: int | None = None):
+                    t2_seen.append((entry.id, entry_index))
+                    if entry.id == "vid00000022":
+                        return LocalizedMetadataResult("Два", None, "tier2")
+                    if entry.id == "vid00000023":
+                        return LocalizedMetadataResult("Три", None, "tier3_fallback")
+                    return LocalizedMetadataResult(entry.title, None, "original")
+
+                dlg = PlaylistSelectDialog(
+                    app,
+                    meta,
+                    mode="individual",
+                    tier1_cache=cache,
+                    on_translate_tier2_entry=_on_t2,
+                    on_log=captured_logs.append,
+                )
+                try:
+                    app.update()
+                    dlg.localize_var.set(True)
+                    dlg._on_localize_toggled()
+                    deadline = _t.monotonic() + 2.0
+                    while _t.monotonic() < deadline and dlg._localize_active:
+                        app.update()
+                        _t.sleep(0.01)
+                finally:
+                    dlg.destroy()
+                    app.update()
+
+                # Strict Tier 1 -> Tier 2/3 gating: entry #1 (Tier 1 HIT) was never sent to Tier 2/3
+                self.assertEqual(
+                    t2_seen,
+                    [("vid00000022", 2), ("vid00000023", 3), ("vid00000024", 4)],
+                )
+                self.assertIn("-" * 60, captured_logs)
+                self.assertIn("[translate] Page 1/1 (#1–#4) started", captured_logs)
+                from yt_sniper.log_sanitizer import LogFormatter
+                fmt = LogFormatter()
+                self.assertEqual(fmt.format_line("-" * 60), "-" * 60)
+                started_fmt = fmt.format_line("[translate] Page 1/1 (#1–#4) started")
+                self.assertIsNotNone(started_fmt)
+                self.assertIn("[ INFO] [translate] Page 1/1 (#1–#4) started", started_fmt)
+                summary_lines = [line for line in captured_logs if line.startswith("[translate] Summary:")]
+                self.assertEqual(len(summary_lines), 1)
+                self.assertEqual(
+                    summary_lines[0],
+                    "[translate] Summary: Tier 1: 1 (#1) | Tier 2/3 clean: 1 (#2) | Fallback: 1 (#3) | Failed: 1 (#4)",
+                )
+            finally:
+                set_language(prev_lang)
+                app.on_close(force=True)
+                reset_gt_short_cooldown()
+
+    def test_playlist_select_page_switch_preserves_localize_switch_and_cache(self) -> None:
+        import time as _t
+        from yt_sniper.config import AppConfig
+        from yt_sniper.i18n import get_language, set_language
+        from yt_sniper.models import PlaylistEntry, VideoMetadata
+        from yt_sniper.title_localizer import LocalizedMetadataResult
+        from yt_sniper.ui.app import YTSniperApp
+        from yt_sniper.ui.dialogs import PlaylistSelectDialog
+
+        prev_lang = get_language()
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                set_language("uk")
+                entries_50 = [
+                    PlaylistEntry(f"ep{i:03d}abcdef", f"Original {i}", f"https://www.youtube.com/watch?v=ep{i:03d}abcdef")
+                    for i in range(1, 51)
+                ]
+                entries_120 = [
+                    PlaylistEntry(f"ep{i:03d}abcdef", f"Original {i}", f"https://www.youtube.com/watch?v=ep{i:03d}abcdef")
+                    for i in range(1, 121)
+                ]
+                meta_50 = VideoMetadata(
+                    url="https://www.youtube.com/@testch/videos",
+                    title="TestCh - Videos",
+                    channel="TestCh",
+                    duration_seconds=None,
+                    duration_text="",
+                    thumbnail_url=None,
+                    video_options=[],
+                    audio_options=[],
+                    has_separate_audio=True,
+                    is_playlist=True,
+                    playlist_kind="channel_tab",
+                    entry_count=50,
+                    entries=entries_50,
+                    playlist_limit_applied=50,
+                    has_more_entries=True,
+                )
+                meta_120 = VideoMetadata(
+                    url="https://www.youtube.com/@testch/videos",
+                    title="TestCh - Videos",
+                    channel="TestCh",
+                    duration_seconds=None,
+                    duration_text="",
+                    thumbnail_url=None,
+                    video_options=[],
+                    audio_options=[],
+                    has_separate_audio=True,
+                    is_playlist=True,
+                    playlist_kind="channel_tab",
+                    entry_count=120,
+                    entries=entries_120,
+                    playlist_limit_applied=None,
+                    has_more_entries=False,
+                )
+
+                translated_calls: list[str] = []
+
+                def _loc(entry: PlaylistEntry, _lang: str, _cancel=None, _idx=None) -> LocalizedMetadataResult:
+                    translated_calls.append(entry.id)
+                    return LocalizedMetadataResult(f"Локалізовано {entry.id}", None, "tier2")
+
+                dlg = PlaylistSelectDialog(
+                    app,
+                    meta_50,
+                    mode="individual",
+                    on_load_all=lambda _u: meta_120,
+                    on_localize_entry=_loc,
+                )
+                try:
+                    app.update()
+                    # Enable localize on page 1 (first 50)
+                    dlg.localize_var.set(True)
+                    dlg._on_localize_toggled()
+                    deadline = _t.monotonic() + 3.0
+                    while _t.monotonic() < deadline and dlg._localize_active:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertEqual(len(translated_calls), 50)
+                    k1 = dlg._entry_key(entries_120[0])
+                    self.assertIn("Локалізовано ep001abcdef", dlg.get_displayed_row_title(k1) or "")
+
+                    # Show all (120 items -> 3 pages): switch must stay ON and enabled
+                    dlg.show_all_var.set(True)
+                    dlg._on_show_all_toggled()
+                    deadline = _t.monotonic() + 3.0
+                    while _t.monotonic() < deadline and dlg._loading_active:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertEqual(dlg.total_pages, 3)
+                    self.assertTrue(dlg.localize_var.get())
+                    self.assertEqual(dlg.localize_switch.cget("state"), "normal")
+
+                    # Switch to page 2 (items 51-100): triggers progressive localization for uncached page 2
+                    dlg.go_to_page(1)
+                    deadline = _t.monotonic() + 3.0
+                    while _t.monotonic() < deadline and dlg._localize_active:
+                        app.update()
+                        _t.sleep(0.01)
+                    self.assertTrue(dlg.localize_var.get())
+                    self.assertEqual(dlg.localize_switch.cget("state"), "normal")
+                    self.assertEqual(len(translated_calls), 100)
+                    k51 = dlg._entry_key(entries_120[50])
+                    self.assertIn("Локалізовано ep051abcdef", dlg.get_displayed_row_title(k51) or "")
+
+                    # Return to page 1: switch stays ON/enabled, cached titles stay visible, no duplicate calls
+                    dlg.go_to_page(0)
+                    app.update()
+                    self.assertTrue(dlg.localize_var.get())
+                    self.assertEqual(dlg.localize_switch.cget("state"), "normal")
+                    self.assertIn("Локалізовано ep001abcdef", dlg.get_displayed_row_title(k1) or "")
+                    self.assertEqual(len(translated_calls), 100)
+                finally:
+                    dlg.destroy()
+                    app.update()
+            finally:
+                set_language(prev_lang)
+                app.on_close(force=True)
+
+    def test_clipboard_history_fallback_and_url_bar_integration(self) -> None:
+        import sys
+        import types
+        from yt_sniper.clipboard import get_latest_url_from_clipboard_history
+        from yt_sniper.config import AppConfig
+        from yt_sniper.ui.app import YTSniperApp
+
+        class _FakeContent:
+            def __init__(self, text: str | None) -> None:
+                self._text = text
+
+            def contains(self, fmt: str) -> bool:
+                return fmt == "Text" and self._text is not None
+
+            async def get_text_async(self) -> str:
+                return self._text or ""
+
+        class _FakeItem:
+            def __init__(self, text: str | None) -> None:
+                self.content = _FakeContent(text)
+
+        class _FakeHistoryResult:
+            def __init__(self, items: list[_FakeItem]) -> None:
+                self.items = items
+
+        def _make_fake_winrt(enabled: bool, texts: list[str | None]):
+            class _FakeClipboard:
+                @staticmethod
+                def is_history_enabled() -> bool:
+                    return enabled
+
+                @staticmethod
+                async def get_history_items_async():
+                    return _FakeHistoryResult([_FakeItem(t) for t in texts])
+
+            class _FakeFormats:
+                text = "Text"
+
+            mod = types.ModuleType("winrt.windows.applicationmodel.datatransfer")
+            mod.Clipboard = _FakeClipboard
+            mod.StandardDataFormats = _FakeFormats
+            return mod
+
+        # 1) History disabled -> returns None cleanly
+        with patch.dict(sys.modules, {"winrt.windows.applicationmodel.datatransfer": _make_fake_winrt(False, ["https://youtu.be/dQw4w9WgXcQ"])}):
+            self.assertIsNone(get_latest_url_from_clipboard_history())
+
+        # 2) WinRT unavailable -> returns None cleanly
+        with patch.dict(sys.modules, {"winrt.windows.applicationmodel.datatransfer": None}):
+            self.assertIsNone(get_latest_url_from_clipboard_history())
+
+        # 3) Plain text newest, YouTube URL older -> returns newest valid YouTube URL
+        fake_mod = _make_fake_winrt(
+            True,
+            ["just plain text", None, "check https://youtu.be/dQw4w9WgXcQ out", "https://youtu.be/older123456"],
+        )
+        with patch.dict(sys.modules, {"winrt.windows.applicationmodel.datatransfer": fake_mod}):
+            self.assertEqual(
+                get_latest_url_from_clipboard_history(),
+                "https://youtu.be/dQw4w9WgXcQ",
+            )
+
+        # 4) UrlBar.paste_and_fetch integration
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+                fetched: list[str] = []
+                app.url_bar.on_fetch = fetched.append
+
+                # 4a) Active clipboard already has a valid URL -> prefers active clipboard, skips history
+                with patch("yt_sniper.ui.url_bar.get_clipboard_text", return_value="https://youtu.be/active12345"), \
+                     patch("yt_sniper.ui.url_bar.get_latest_url_from_clipboard_history") as mock_hist:
+                    app.url_bar.paste_and_fetch()
+                self.assertEqual(fetched, ["https://youtu.be/active12345"])
+                mock_hist.assert_not_called()
+
+                # 4b) Active clipboard has plain text, history has YouTube URL -> falls back to history
+                fetched.clear()
+                with patch("yt_sniper.ui.url_bar.get_clipboard_text", return_value="some plain text"), \
+                     patch("yt_sniper.ui.url_bar.get_latest_url_from_clipboard_history", return_value="https://youtu.be/fromhist123") as mock_hist:
+                    app.url_bar.paste_and_fetch()
+                self.assertEqual(fetched, ["https://youtu.be/fromhist123"])
+                mock_hist.assert_called_once()
+
+                # 4c) Active clipboard has plain text and history has nothing -> no fetch, shows error
+                fetched.clear()
+                with patch("yt_sniper.ui.url_bar.get_clipboard_text", return_value="plain text only"), \
+                     patch("yt_sniper.ui.url_bar.get_latest_url_from_clipboard_history", return_value=None):
+                    app.url_bar.paste_and_fetch()
+                self.assertEqual(fetched, [])
+                self.assertTrue(bool(app.url_bar._validation_error_key))
+            finally:
+                app.on_close(force=True)
+
+    def test_journal_button_progress_ticker_and_channel_log_tags(self) -> None:
+        from yt_sniper.config import AppConfig
+        from yt_sniper.i18n import get_language, set_language, t
+        from yt_sniper.models import PlaylistEntry, VideoMetadata
+        from yt_sniper.ui.app import YTSniperApp
+        from yt_sniper.ui.dialogs import PlaylistSelectDialog
+
+        prev_lang = get_language()
+        set_language("uk")
+        try:
+            # 1) Percentage progress label formatting & reset across page sizes
+            base = t("media.localize_titles_plural")
+            self.assertEqual(PlaylistSelectDialog.format_localize_progress_label(None, None), base)
+            self.assertEqual(PlaylistSelectDialog.format_localize_progress_label(17, 50), f"{base} (34%)")
+            self.assertEqual(PlaylistSelectDialog.format_localize_progress_label(1, 2), f"{base} (50%)")
+            self.assertEqual(PlaylistSelectDialog.format_localize_progress_label(10, 10), f"{base} (100%)")
+
+            with tempfile.TemporaryDirectory() as td:
+                cfg = AppConfig(settings_path=Path(td) / "settings.json")
+                app = YTSniperApp(cfg, start_hidden=True)
+                try:
+                    app.update()
+                    ch_meta = VideoMetadata(
+                        url="https://www.youtube.com/@somech",
+                        title="SomeCh",
+                        channel="SomeCh",
+                        duration_seconds=None,
+                        duration_text="",
+                        thumbnail_url=None,
+                        video_options=[],
+                        audio_options=[],
+                        has_separate_audio=True,
+                        is_playlist=True,
+                        playlist_kind="channel_root",
+                        entry_count=1,
+                        entries=[PlaylistEntry("vid00000099", "Ep", "https://www.youtube.com/watch?v=vid00000099")],
+                    )
+                    pl_meta = VideoMetadata(
+                        url="https://www.youtube.com/playlist?list=PLsome",
+                        title="SomePL",
+                        channel="SomeCh",
+                        duration_seconds=None,
+                        duration_text="",
+                        thumbnail_url=None,
+                        video_options=[],
+                        audio_options=[],
+                        has_separate_audio=True,
+                        is_playlist=True,
+                        playlist_kind="playlist",
+                        entry_count=1,
+                        entries=[PlaylistEntry("vid00000098", "Ep", "https://www.youtube.com/watch?v=vid00000098")],
+                    )
+                    # 2) [channel] vs [playlist] log tags
+                    self.assertEqual(app._list_log_tag(ch_meta), "channel")
+                    self.assertEqual(app._list_log_tag(pl_meta), "playlist")
+                    with patch.object(app, "_prompt_playlist_mode", return_value="cancel"):
+                        app._handle_playlist_loaded(ch_meta)
+                        app._handle_playlist_loaded(pl_meta)
+                    joined = "\n".join(app._log_buffer)
+                    self.assertIn("[channel] Loaded: SomeCh", joined)
+                    self.assertIn("[channel] Cancelled", joined)
+                    self.assertIn("[playlist] Loaded: SomePL", joined)
+                    self.assertIn("[playlist] Cancelled", joined)
+
+                    # 3) Journal button inside PlaylistSelectDialog opens/raises Journal
+                    console_calls: list[bool] = []
+                    dlg = PlaylistSelectDialog(
+                        app,
+                        ch_meta,
+                        mode="individual",
+                        channel_base_url=ch_meta.url,
+                        on_open_console=lambda: console_calls.append(True),
+                    )
+                    try:
+                        app.update()
+                        self.assertEqual(dlg.journal_btn.cget("text"), t("top.btn.console"))
+                        dlg.journal_btn.invoke()
+                        self.assertEqual(console_calls, [True])
+                    finally:
+                        dlg.destroy()
+                        app.update()
+                finally:
+                    app.on_close(force=True)
+        finally:
+            set_language(prev_lang)
+
+    def test_win32_modal_blocks_main_window_without_grab_set(self) -> None:
+        import sys
+        from types import SimpleNamespace
+        from yt_sniper.ui.dialogs import DarkModal, _MODAL_LOCK_ATTR
+
+        parent = SimpleNamespace()
+        calls: list[tuple[object, bool]] = []
+        grabs: list[str] = []
+
+        m1 = SimpleNamespace(
+            master=parent,
+            grab_set=lambda: grabs.append("set1"),
+            grab_release=lambda: grabs.append("rel1"),
+        )
+        m2 = SimpleNamespace(
+            master=parent,
+            grab_set=lambda: grabs.append("set2"),
+            grab_release=lambda: grabs.append("rel2"),
+        )
+
+        # Windows path: ref-counted overlay on main window only, zero grab_set() and zero EnableWindow()
+        with patch.object(sys, "platform", "win32"), \
+             patch("yt_sniper.ui.dialogs._show_modal_overlay", side_effect=lambda w: calls.append((w, True))), \
+             patch("yt_sniper.ui.dialogs._hide_modal_overlay", side_effect=lambda w: calls.append((w, False))):
+            DarkModal._acquire_modal_block(m1)
+            self.assertEqual(getattr(parent, _MODAL_LOCK_ATTR), 1)
+            self.assertEqual(calls, [(parent, True)])
+            self.assertEqual(grabs, [])
+
+            # Nested modal increments depth without recreating overlay
+            DarkModal._acquire_modal_block(m2)
+            self.assertEqual(getattr(parent, _MODAL_LOCK_ATTR), 2)
+            self.assertEqual(calls, [(parent, True)])
+            self.assertEqual(grabs, [])
+
+            # Closing inner modal leaves overlay active
+            DarkModal._release_modal_block(m2)
+            self.assertEqual(getattr(parent, _MODAL_LOCK_ATTR), 1)
+            self.assertEqual(calls, [(parent, True)])
+
+            # Closing outer modal removes overlay; repeated release is idempotent
+            DarkModal._release_modal_block(m1)
+            DarkModal._release_modal_block(m1)
+            self.assertEqual(getattr(parent, _MODAL_LOCK_ATTR), 0)
+            self.assertEqual(calls, [(parent, True), (parent, False)])
+
+        # Non-Windows path: falls back to grab_set() / grab_release()
+        m3 = SimpleNamespace(
+            master=SimpleNamespace(),
+            grab_set=lambda: grabs.append("set3"),
+            grab_release=lambda: grabs.append("rel3"),
+        )
+        with patch.object(sys, "platform", "linux"):
+            DarkModal._acquire_modal_block(m3)
+            DarkModal._release_modal_block(m3)
+        self.assertEqual(grabs, ["set3", "rel3"])
+
+    def test_standalone_journal_tailer_parent_pid_and_icon(self) -> None:
+        import os
+        from PIL import Image
+        from yt_sniper.bridge import parse_cli_args
+        from yt_sniper.config import get_journal_icon_path
+        from yt_sniper.ui.journal_viewer import (
+            JournalLogTailer,
+            append_log_line,
+            is_parent_process_alive,
+            truncate_log_file,
+        )
+
+        # 1) Custom icon exists with multi-resolution sizes
+        ico = get_journal_icon_path()
+        self.assertIsNotNone(ico)
+        assert ico is not None
+        self.assertTrue(ico.is_file())
+        with Image.open(ico) as im:
+            self.assertEqual(im.size, (256, 256))
+
+        # 2) CLI flags parse cleanly
+        args = parse_cli_args(["--journal-viewer", "C:\\tmp\\s.log", "--parent-pid", "1234", "--lang", "uk"])
+        self.assertEqual(args.journal_viewer, "C:\\tmp\\s.log")
+        self.assertEqual(args.parent_pid, 1234)
+        self.assertEqual(args.lang, "uk")
+
+        # 3) Parent PID liveness check
+        self.assertTrue(is_parent_process_alive(0))
+        self.assertTrue(is_parent_process_alive(os.getpid()))
+        self.assertFalse(is_parent_process_alive(99999999))
+
+        # 4) Tailer reads incremental lines, preserves raw divider, detects clear/truncate
+        with tempfile.TemporaryDirectory() as td:
+            log_file = Path(td) / "session.log"
+            tailer = JournalLogTailer(log_file)
+            self.assertEqual(tailer.poll(), (False, []))
+
+            append_log_line(log_file, "-" * 60)
+            append_log_line(log_file, "[12:00:00] [ INFO] [translate] Page 1/2 (#1–#50) started")
+            cleared, lines = tailer.poll()
+            self.assertFalse(cleared)
+            self.assertEqual(lines, ["-" * 60, "[12:00:00] [ INFO] [translate] Page 1/2 (#1–#50) started"])
+            self.assertEqual(tailer.poll(), (False, []))
+
+            truncate_log_file(log_file)
+            cleared2, lines2 = tailer.poll()
+            self.assertTrue(cleared2)
+            self.assertEqual(lines2, [])
+
+        # 5) Centered level badges and regex color-tag matching
+        from yt_sniper.log_sanitizer import LogFormatter
+        from yt_sniper.ui.journal_viewer import _line_tag
+
+        fmt = LogFormatter()
+        ok_line = fmt.format_line("[meta] Loaded: Example")
+        assert ok_line is not None
+        self.assertIn("[  OK ]", ok_line)
+        self.assertEqual(_line_tag(ok_line), "ok")
+        self.assertEqual(_line_tag("[12:00:00] [ INFO] hello"), None)
+        self.assertEqual(_line_tag("[12:00:00] [ WARN] caution"), "warn")
+        self.assertEqual(_line_tag("[12:00:00] [ ERR ] boom"), "error")
+        self.assertEqual(_line_tag("[12:00:00] [ERROR] boom"), "error")
+        self.assertEqual(_line_tag("ERROR: yt-dlp failed"), "error")
+        self.assertEqual(_line_tag("Traceback (most recent call last):"), "error")
+        self.assertEqual(_line_tag("-" * 60), "sep")
 
 
 if __name__ == "__main__":

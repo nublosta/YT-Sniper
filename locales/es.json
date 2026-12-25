@@ -340,5 +340,9 @@
   "log.bridge_version_mismatch": "[bridge] El puente de StreamGrab v{current} no coincide con YT-Sniper v{required}.",
   "dialog.bridge.title": "Puente de StreamGrab",
   "dialog.bridge.streamgrab_outdated": "Se actualizó bridge.json, pero tu extensión StreamGrab (v{current}) es anterior a la requerida (v{required}). Actualiza StreamGrab y recárgala.",
-  "dialog.bridge.version_mismatch": "Se actualizó bridge.json, pero el protocolo del puente de StreamGrab (v{current}) no coincide con YT-Sniper (v{required}). Actualiza StreamGrab."
+  "dialog.bridge.version_mismatch": "Se actualizó bridge.json, pero el protocolo del puente de StreamGrab (v{current}) no coincide con YT-Sniper (v{required}). Actualiza StreamGrab.",
+  "media.btn.apply_remaining": "Aplicar al resto de seleccionados",
+  "queue.log.confirm_clear": "¿Confirmar?",
+  "queue.log.cleared": "¡Limpiado!",
+  "queue.log.clear_confirm": "Confirmar"
 }

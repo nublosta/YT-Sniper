@@ -340,5 +340,9 @@
   "log.bridge_version_mismatch": "[bridge] StreamGrab köprüsü v{current}, YT-Sniper v{required} ile uyuşmuyor.",
   "dialog.bridge.title": "StreamGrab Köprüsü",
   "dialog.bridge.streamgrab_outdated": "bridge.json yenilendi ancak StreamGrab uzantınız (v{current}) gerekli sürümden (v{required}) daha eski. Lütfen StreamGrab uzantısını güncelleyip yeniden yükleyin.",
-  "dialog.bridge.version_mismatch": "bridge.json yenilendi ancak StreamGrab köprü protokolünüz (v{current}) YT-Sniper (v{required}) ile uyuşmuyor. Lütfen StreamGrab uzantısını güncelleyin."
+  "dialog.bridge.version_mismatch": "bridge.json yenilendi ancak StreamGrab köprü protokolünüz (v{current}) YT-Sniper (v{required}) ile uyuşmuyor. Lütfen StreamGrab uzantısını güncelleyin.",
+  "media.btn.apply_remaining": "Kalan seçilenlere uygula",
+  "queue.log.confirm_clear": "Onayla?",
+  "queue.log.cleared": "Temizlendi!",
+  "queue.log.clear_confirm": "Onayla"
 }

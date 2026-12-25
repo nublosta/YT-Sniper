@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import re
+import subprocess
+import sys
 import threading
 import uuid
 from collections import deque
@@ -27,7 +30,7 @@ from ..clipboard import (
     short_url_title,
 )
 from ..single_instance import focus_existing_window
-from ..config import THEME, AppConfig, get_icon_path
+from ..config import THEME, AppConfig, get_base_dir, get_icon_path
 from ..engine import (
     DEFAULT_PLAYLIST_LIMIT,
     EngineError,
@@ -62,6 +65,7 @@ from ..title_localizer import (
 )
 from ..tool_updater import run_background_auto_updates
 from .console_window import ConsoleLogWindow
+from .journal_viewer import append_log_line, create_session_log_path, truncate_log_file
 from .dialogs import (
     AuthRequiredDialog,
     ConfirmExitDialog,
@@ -148,6 +152,10 @@ class YTSniperApp(ctk.CTk):
         self._is_fetching = False
         self._tools_dialog: ToolsAndCookiesDialog | None = None
         self._console_window: ConsoleLogWindow | None = None
+        self._journal_proc: subprocess.Popen | None = None
+        self._journal_log_path: Path = create_session_log_path(os.getpid())
+        truncate_log_file(self._journal_log_path)
+        self._active_modal: DarkModal | None = None
         self._lang_overlay: ctk.CTkFrame | None = None
         self._log_buffer: deque[str] = deque(maxlen=2000)
         self._log_formatter = LogFormatter(verbose=False)
@@ -170,6 +178,7 @@ class YTSniperApp(ctk.CTk):
         self.tier1_cache = Tier1PrefetchCache()
         self._fetch_gen = 0
         self._playlist_wizard_active: bool = False
+        self._playlist_wizard_is_channel: bool = False
         self._playlist_wizard_entries: list[PlaylistEntry] = []
         self._playlist_wizard_index: int = 0
         self._playlist_prefetch_gen: int = 0
@@ -183,6 +192,7 @@ class YTSniperApp(ctk.CTk):
         self._pending_prompts: list[threading.Event] = []
         self._prompt_lock = threading.Lock()
         self._reported_failed_jobs: set[str] = set()
+        self._reported_completed_jobs: set[str] = set()
         purge_stale_temp_dirs()
 
         self.columnconfigure(0, weight=1)
@@ -213,6 +223,7 @@ class YTSniperApp(ctk.CTk):
             on_add_playlist_batch=self.add_playlist_batch_jobs,
             on_skip_playlist_item=self.skip_playlist_wizard_current,
             on_exit_playlist=self.exit_playlist_wizard,
+            on_apply_channel_remaining=self.apply_channel_settings_to_remaining,
             tier1_cache=self.tier1_cache,
         )
         self.media_card.grid(row=2, column=0, sticky="ew", padx=14, pady=6)
@@ -258,19 +269,19 @@ class YTSniperApp(ctk.CTk):
         self.bind_all("<Control-KeyPress>", self._on_global_ctrl_key, add="+")
         self._on_env_changed()
         env = self.config_.check_environment()
-        self.log(t("log.base_dir", path=env.base_dir))
+        self.log(f"[init] Base folder: {env.base_dir}")
         if env.yt_dlp_ok:
-            self.log(t("log.ytdlp_ready", source=self.config_.yt_dlp_source))
+            self.log(f"[deps] yt-dlp ready ({self.config_.yt_dlp_source})")
         else:
-            self.log(t("log.ytdlp_missing"))
+            self.log("[deps] yt-dlp not found in app folder or system PATH")
         if env.ffmpeg_ok and env.ffprobe_ok:
-            self.log(t("log.ffmpeg_ready", source=self.config_.ffmpeg_source))
+            self.log(f"[deps] ffmpeg + ffprobe ready ({self.config_.ffmpeg_source})")
         else:
-            self.log(t("log.ffmpeg_missing"))
+            self.log("[deps] ffmpeg/ffprobe missing in app folder or system PATH — merging blocked until installed")
         if env.aria2c_ok:
-            self.log(t("log.aria2c_ready", source=self.config_.aria2c_source))
+            self.log(f"[deps] aria2c ready ({self.config_.aria2c_source})")
         if env.deno_ok:
-            self.log(t("log.deno_ready", source=self.config_.deno_source))
+            self.log(f"[deps] deno ready ({self.config_.deno_source})")
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self._apply_dark_titlebar()
@@ -459,7 +470,7 @@ class YTSniperApp(ctk.CTk):
         if url is None:
             self.url_bar._show_validation_error("url.invalid_input")
             return False
-        self.log(t("log.bridge_received", url=url))
+        self.log(f"[bridge] Received URL from StreamGrab: {url}")
         self.url_bar._set_text(url)
         self.url_bar._clear_validation_error()
         if classify_youtube_url(url) == "channel_playlists":
@@ -531,8 +542,18 @@ class YTSniperApp(ctk.CTk):
             return
         try:
             if self.winfo_exists():
+                if self.state() in ("iconic", "withdrawn"):
+                    self.deiconify()
                 self.attributes("-alpha", 1.0)
                 self.lift()
+                self.attributes("-topmost", True)
+                if self._topmost_after_id is not None:
+                    try:
+                        self.after_cancel(self._topmost_after_id)
+                    except Exception:
+                        pass
+                self._topmost_after_id = self.after(150, self._clear_topmost)
+                self.focus_force()
         except Exception:
             pass
 
@@ -718,6 +739,7 @@ class YTSniperApp(ctk.CTk):
         formatted = self._log_formatter.format_line(line, is_error=critical)
         if formatted is not None:
             self._log_buffer.append(formatted)
+            append_log_line(self._journal_log_path, formatted)
             win = getattr(self, "_console_window", None)
             if win is not None and win.winfo_exists():
                 win.append_line(formatted)
@@ -728,6 +750,7 @@ class YTSniperApp(ctk.CTk):
     def clear_logs(self) -> None:
         self._log_buffer.clear()
         self._critical_error_count = 0
+        truncate_log_file(self._journal_log_path)
         win = getattr(self, "_console_window", None)
         if win is not None and win.winfo_exists():
             win.clear_display()
@@ -736,24 +759,65 @@ class YTSniperApp(ctk.CTk):
     def _on_console_closed(self) -> None:
         self._console_window = None
 
+    def _terminate_journal_process(self) -> None:
+        proc = getattr(self, "_journal_proc", None)
+        self._journal_proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        try:
+            self._journal_log_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def open_console_window(self) -> ConsoleLogWindow | None:
         if self._closing:
             return None
-        win = self._console_window
-        if win is not None and win.winfo_exists():
-            win.set_error_count(self._critical_error_count)
-            win.show()
-            return win
-        win = ConsoleLogWindow(
-            self,
-            initial_lines=list(self._log_buffer),
-            on_clear=self.clear_logs,
-            on_closed=self._on_console_closed,
-            initial_error_count=self._critical_error_count,
-        )
-        self._console_window = win
-        win.show()
-        return win
+        if self._start_hidden:
+            return None
+        proc = self._journal_proc
+        if proc is not None and proc.poll() is None:
+            focus_existing_window(t("console.window.title"))
+            return None
+        if getattr(sys, "frozen", False):
+            cmd = [
+                sys.executable,
+                "--journal-viewer",
+                str(self._journal_log_path),
+                "--parent-pid",
+                str(os.getpid()),
+                "--lang",
+                get_language(),
+            ]
+        else:
+            cmd = [
+                sys.executable,
+                str((get_base_dir() / "main.py").resolve()),
+                "--journal-viewer",
+                str(self._journal_log_path),
+                "--parent-pid",
+                str(os.getpid()),
+                "--lang",
+                get_language(),
+            ]
+        try:
+            creationflags = 0
+            if sys.platform == "win32":
+                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            self._journal_proc = subprocess.Popen(
+                cmd,
+                close_fds=True,
+                creationflags=creationflags,
+            )
+        except Exception:
+            self._journal_proc = None
+        return None
 
     def _on_env_changed(self) -> None:
         if hasattr(self, "media_card"):
@@ -809,7 +873,7 @@ class YTSniperApp(ctk.CTk):
                 pass
 
     def _on_download_folder_changed(self, target: Path) -> None:
-        self.log(t("log.download_dir_changed", path=str(target)))
+        self.log(f"[init] Download folder changed: {target}")
 
     def _adjust_window_height(self, delta: int) -> None:
         self.update_idletasks()
@@ -877,7 +941,7 @@ class YTSniperApp(ctk.CTk):
     def _clear_pending_jobs(self) -> list[str]:
         ids = self.queue.clear_pending()
         if ids:
-            self.log(t("log.pending_cleared", count=len(ids)))
+            self.log(f"[queue] Cleared {len(ids)} pending job(s)")
         self._sync_queue_mode()
         return ids
 
@@ -977,6 +1041,7 @@ class YTSniperApp(ctk.CTk):
             self.media_card.localize_title_switch,
             self.media_card.sponsorblock_switch,
             self.media_card.download_btn,
+            self.media_card.apply_remaining_btn,
         ]
         widgets.extend(self.queue_panel.get_focus_widgets())
         return widgets
@@ -1186,7 +1251,7 @@ class YTSniperApp(ctk.CTk):
         self._is_fetching = True
         self.url_bar.set_busy(True)
         token = self.media_card.begin_loading(url)
-        self.log(t("log.fetching", url=url))
+        self.log(f"[meta] Fetching metadata: {url}")
         localize_on = bool(self.media_card.localize_title_switch.get())
         target_lang = get_language()
         url_kind = classify_youtube_url(url)
@@ -1237,7 +1302,7 @@ class YTSniperApp(ctk.CTk):
                         return
                     self.media_card.show_cancelled(token)
                     self._finish_fetch(token, gen)
-                    self.log("[fetch] Cancelled by user")
+                    self.log("[meta] Cancelled by user")
 
                 self.ui_call(on_cancelled)
                 return
@@ -1249,7 +1314,7 @@ class YTSniperApp(ctk.CTk):
                         return
                     self.media_card.show_error(token, translated.reason)
                     self._finish_fetch(token, gen)
-                    self.log(t("log.fetch_failed", reason=translated.reason), is_error=True)
+                    self.log(f"[meta] Fetch failed: {translated.reason}", is_error=True)
                     if translated.category == ErrorCategory.DEPENDENCY_MISSING:
                         self._ensure_critical_deps_or_prompt(fallback_missing=["yt-dlp"])
                     else:
@@ -1266,7 +1331,7 @@ class YTSniperApp(ctk.CTk):
                         return
                     self.media_card.show_error(token, msg)
                     self._finish_fetch(token, gen)
-                    self.log(t("log.fetch_failed", reason=msg), is_error=True)
+                    self.log(f"[meta] Fetch failed: {msg}", is_error=True)
                     ErrorDialog(self, translated).show()
 
                 self.ui_call(show_unexpected)
@@ -1287,7 +1352,7 @@ class YTSniperApp(ctk.CTk):
                     prefetch_tier1=True,
                 )
                 self._finish_fetch(token, gen)
-                self.log(t("log.loaded", title=meta.title))
+                self.log(f"[meta] Loaded: {meta.title}")
                 if self._playlist_wizard_active:
                     self._schedule_next_playlist_prefetch()
 
@@ -1341,27 +1406,46 @@ class YTSniperApp(ctk.CTk):
         is_ch_root = meta.playlist_kind == "channel_root"
         cookies_path = self._active_cookies_path()
 
-        def _localize_entry(entry: PlaylistEntry, target_lang: str):
+        def _log_translate(msg: str) -> None:
+            if self._closing:
+                return
+            self.ui_call(lambda m=msg: None if self._closing else self.log(m))
+
+        def _localize_entry(
+            entry: PlaylistEntry,
+            target_lang: str,
+            cancel_ev: threading.Event | None = None,
+            entry_index: int | None = None,
+        ):
             return localize_video_metadata(
                 entry.url,
                 entry.title,
                 entry.thumbnail_url,
                 target_lang,
                 cookies_path=cookies_path,
-                on_log=None,
+                on_log=_log_translate,
                 tier1_cache=self.tier1_cache,
+                cancel_event=cancel_ev,
+                entry_index=entry_index,
             )
 
-        def _translate_tier2_entry(entry: PlaylistEntry, target_lang: str):
+        def _translate_tier2_entry(
+            entry: PlaylistEntry,
+            target_lang: str,
+            cancel_ev: threading.Event | None = None,
+            entry_index: int | None = None,
+        ):
             return localize_video_metadata(
                 entry.url,
                 entry.title,
                 entry.thumbnail_url,
                 target_lang,
                 cookies_path=cookies_path,
-                on_log=None,
+                on_log=_log_translate,
                 tier1_cache=self.tier1_cache,
                 skip_tier1=True,
+                cancel_event=cancel_ev,
+                entry_index=entry_index,
             )
 
         def _check_tier1_entry(entry: PlaylistEntry, target_lang: str):
@@ -1406,20 +1490,28 @@ class YTSniperApp(ctk.CTk):
             ),
             on_cancel_load=self.engine.cancel_fetch,
             initial_localize_titles=bool(self.media_card.localize_title_switch.get()),
+            # Initial prefetch stays Tier 1 only; active user toggle runs progressive Tier 2/3 fallback.
             on_localize_entry=_localize_entry,
             on_check_tier1_entry=_check_tier1_entry,
             tier1_cache=self.tier1_cache,
             on_translate_tier2_entry=_translate_tier2_entry,
             on_prefetch_tab_tier1=_prefetch_tab_tier1,
+            on_log=_log_translate,
+            on_open_console=self.open_console_window,
         )
         if dlg.show() != "ok":
             return None
         self.media_card.set_localize_titles_enabled(dlg.localize_titles_enabled)
         return list(dlg.selected_entries)
 
+    @staticmethod
+    def _list_log_tag(meta: VideoMetadata) -> str:
+        return "channel" if meta.playlist_kind in ("channel_root", "channel_tab") else "playlist"
+
     def _handle_playlist_loaded(self, meta: VideoMetadata) -> None:
         count = meta.entry_count or len(meta.entries)
-        self.log(t("log.playlist_loaded", title=meta.title, count=count))
+        tag = self._list_log_tag(meta)
+        self.log(f"[{tag}] Loaded: {meta.title} ({count} items)")
         is_ch_root = meta.playlist_kind == "channel_root"
         if not meta.entries and not is_ch_root:
             self.media_card.reset_preview(clear_url=False)
@@ -1427,20 +1519,21 @@ class YTSniperApp(ctk.CTk):
         mode = self._prompt_playlist_mode(meta)
         if mode not in ("batch", "individual"):
             self.media_card.reset_preview(clear_url=False)
-            self.log(t("log.playlist_cancelled"))
+            self.log(f"[{tag}] Cancelled")
             return
+        is_ch = meta.playlist_kind in ("channel_root", "channel_tab")
         if is_ch_root:
             selected = self._prompt_playlist_selection(meta, "individual")
             if not selected:
                 self.media_card.reset_preview(clear_url=False)
-                self.log(t("log.playlist_cancelled"))
+                self.log(f"[{tag}] Cancelled")
                 return
-            self._start_playlist_individual_wizard(selected)
+            self._start_playlist_individual_wizard(selected, is_channel=True)
             return
         selected = self._prompt_playlist_selection(meta, mode)
         if not selected:
             self.media_card.reset_preview(clear_url=False)
-            self.log(t("log.playlist_cancelled"))
+            self.log(f"[{tag}] Cancelled")
             return
         if mode == "batch" and not is_single_author_playlist(selected, meta.channel):
             mode = "individual"
@@ -1475,7 +1568,7 @@ class YTSniperApp(ctk.CTk):
             self.url_bar.set_busy(True)
             self._probe_show_batch_tracks(batch_meta, selected[0], token, gen)
             return
-        self._start_playlist_individual_wizard(selected)
+        self._start_playlist_individual_wizard(selected, is_channel=is_ch)
 
     def _probe_show_batch_tracks(
         self,
@@ -1586,12 +1679,8 @@ class YTSniperApp(ctk.CTk):
 
         threading.Thread(target=_work, name="show-batch-probe", daemon=True).start()
 
-    def add_playlist_batch_jobs(self, entries: list[PlaylistEntry], preset: dict) -> None:
-        """Enqueue all selected playlist entries with shared MediaCard batch settings."""
-        if self._is_fetching or self.media_card.is_fetching or not entries:
-            return
-        if not self._ensure_download_deps():
-            return
+    def _build_batch_jobs_from_preset(self, entries: list[PlaylistEntry], preset: dict) -> list[DownloadJob]:
+        """Build DownloadJob items for entries using a shared MediaCard preset."""
         is_audio_only = bool(preset.get("is_audio_only", False))
         height = preset.get("height")
         q_label = str(preset.get("quality_label") or t("media.quality_best"))
@@ -1641,7 +1730,7 @@ class YTSniperApp(ctk.CTk):
         remove_sponsors = bool(preset.get("remove_sponsors", False))
         localize_title = bool(preset.get("localize_title", False))
 
-        jobs = [
+        return [
             DownloadJob(
                 job_id=uuid.uuid4().hex[:8],
                 url=entry.url,
@@ -1657,6 +1746,15 @@ class YTSniperApp(ctk.CTk):
             )
             for entry in entries
         ]
+
+    def add_playlist_batch_jobs(self, entries: list[PlaylistEntry], preset: dict) -> None:
+        """Enqueue all selected playlist entries with shared MediaCard batch settings."""
+        if self._is_fetching or self.media_card.is_fetching or not entries:
+            return
+        if not self._ensure_download_deps():
+            return
+        jobs = self._build_batch_jobs_from_preset(entries, preset)
+        localize_title = bool(preset.get("localize_title", False))
         total_est = sum(estimate_job_size_bytes(j) for j in jobs)
         ok, disk_err = check_disk_space(self.config_.downloads_dir, total_est)
         if not ok and disk_err is not None:
@@ -1669,14 +1767,62 @@ class YTSniperApp(ctk.CTk):
             self.queue.localize_queued_jobs_async(jobs)
         self.url_bar.mark_urls_seen([j.url for j in jobs])
         self.media_card.reset_preview(clear_url=True)
-        self.log(t("log.batch_queued", count=len(jobs)))
+        self.log(f"[playlist] Batch queued: {len(jobs)} items")
         self._sync_queue_mode()
 
-    def _start_playlist_individual_wizard(self, entries: list[PlaylistEntry]) -> None:
+    def apply_channel_settings_to_remaining(self) -> int:
+        """Explicitly copy current video settings to the remaining selected channel videos."""
+        if (
+            not self._playlist_wizard_active
+            or not self._playlist_wizard_is_channel
+            or self._is_fetching
+            or self.media_card.is_fetching
+            or self.media_card.is_localizing
+            or self.media_card.meta is None
+        ):
+            return 0
+        remaining_entries = list(self._playlist_wizard_entries[self._playlist_wizard_index + 1 :])
+        if not remaining_entries:
+            return 0
+        if not self._ensure_download_deps():
+            return 0
+        current_job = self.media_card.build_current_job()
+        preset = self.media_card.get_batch_preset()
+        remaining_jobs = self._build_batch_jobs_from_preset(remaining_entries, preset)
+        to_enqueue: list[tuple[DownloadJob, bool]] = []
+        if current_job is not None and not self.queue.has_matching_active_or_queued(current_job):
+            to_enqueue.append((current_job, self.media_card.meta.has_separate_audio))
+        for rj in remaining_jobs:
+            to_enqueue.append((rj, True))
+        if not to_enqueue:
+            return 0
+        total_est = sum(estimate_job_size_bytes(j) for j, _ in to_enqueue)
+        ok, disk_err = check_disk_space(self.config_.downloads_dir, total_est)
+        if not ok and disk_err is not None:
+            self.log(f"✖ {disk_err.reason}", is_error=True)
+            ErrorDialog(self, disk_err).show()
+            return 0
+        for j, has_sep in to_enqueue:
+            self.queue.enqueue(j, has_sep)
+        if bool(preset.get("localize_title", False)) and remaining_jobs:
+            self.queue.localize_queued_jobs_async(remaining_jobs)
+        self.url_bar.mark_urls_seen([j.url for j, _ in to_enqueue])
+        self.exit_playlist_wizard(cancelled=False, reset_card=True)
+        self.log(f"[channel] Batch queued: {len(to_enqueue)} items")
+        self._sync_queue_mode()
+        return len(to_enqueue)
+
+    def _start_playlist_individual_wizard(
+        self,
+        entries: list[PlaylistEntry],
+        *,
+        is_channel: bool = False,
+    ) -> None:
         self._playlist_prefetch_gen += 1
         with self._playlist_prefetch_lock:
             self._playlist_prefetch_cache.clear()
         self._playlist_wizard_active = True
+        self._playlist_wizard_is_channel = bool(is_channel)
         self._playlist_wizard_entries = list(entries)
         self._playlist_wizard_index = 0
         self._load_playlist_wizard_current()
@@ -1740,7 +1886,11 @@ class YTSniperApp(ctk.CTk):
             self.exit_playlist_wizard(cancelled=False)
             return
         entry = self._playlist_wizard_entries[self._playlist_wizard_index]
-        self.media_card.set_playlist_wizard_state(self._playlist_wizard_index + 1, total)
+        self.media_card.set_playlist_wizard_state(
+            self._playlist_wizard_index + 1,
+            total,
+            allow_apply_remaining=self._playlist_wizard_is_channel,
+        )
         with self._playlist_prefetch_lock:
             cached = self._playlist_prefetch_cache.pop(entry.url, None)
         if cached is not None:
@@ -1754,7 +1904,7 @@ class YTSniperApp(ctk.CTk):
                 tier1_checked=t1_checked,
                 prefetch_tier1=True,
             )
-            self.log(t("log.loaded", title=meta.title))
+            self.log(f"[meta] Loaded: {meta.title}")
             self._schedule_next_playlist_prefetch()
             return
         self._start_metadata_fetch(entry.url, allow_playlist_flow=False)
@@ -1770,7 +1920,8 @@ class YTSniperApp(ctk.CTk):
             self.url_bar.set_busy(False)
         if self._playlist_wizard_index < len(self._playlist_wizard_entries):
             skipped = self._playlist_wizard_entries.pop(self._playlist_wizard_index)
-            self.log(t("log.playlist_skipped", title=skipped.title))
+            tag = "channel" if self._playlist_wizard_is_channel else "playlist"
+            self.log(f"[{tag}] Skipped: {skipped.title}")
         if self._playlist_wizard_index < len(self._playlist_wizard_entries):
             self._load_playlist_wizard_current()
         else:
@@ -1779,7 +1930,9 @@ class YTSniperApp(ctk.CTk):
     def exit_playlist_wizard(self, *, cancelled: bool = True, reset_card: bool = True) -> None:
         """Exit the Individual playlist wizard and clear remaining entries."""
         was_active = self._playlist_wizard_active
+        tag = "channel" if self._playlist_wizard_is_channel else "playlist"
         self._playlist_wizard_active = False
+        self._playlist_wizard_is_channel = False
         self._playlist_wizard_entries = []
         self._playlist_wizard_index = 0
         self._playlist_prefetch_gen += 1
@@ -1794,7 +1947,7 @@ class YTSniperApp(ctk.CTk):
         if reset_card:
             self.media_card.reset_preview(clear_url=not cancelled)
         if was_active:
-            self.log(t("log.playlist_cancelled" if cancelled else "log.playlist_finished"))
+            self.log(f"[{tag}] Cancelled" if cancelled else f"[{tag}] Finished")
 
     def retry_job(self, job_id: str) -> None:
         with self.queue._lock:
@@ -1810,7 +1963,7 @@ class YTSniperApp(ctk.CTk):
         self._reported_failed_jobs.discard(job_id)
         retried = self.queue.retry_job(job_id)
         if retried is not None:
-            self.log(t("log.queued", title=retried.title))
+            self.log(f"[download] Queued: {retried.title}")
             self._sync_queue_mode()
 
     def _ensure_download_deps(self) -> bool:
@@ -1832,7 +1985,7 @@ class YTSniperApp(ctk.CTk):
             return
         self.queue.enqueue(job, has_separate_audio)
         self.url_bar.mark_urls_seen([job.url])
-        self.log(t("log.queued", title=job.title))
+        self.log(f"[download] Queued: {job.title}")
         self._sync_queue_mode()
         if self._playlist_wizard_active:
             self._playlist_wizard_index += 1
@@ -1929,18 +2082,21 @@ class YTSniperApp(ctk.CTk):
         self.url_bar.mark_urls_seen([j.url for j in jobs])
         self.url_bar.clear()
         if len(jobs) >= 2:
-            self.log(t("log.batch_queued", count=len(jobs)))
+            self.log(f"[playlist] Batch queued: {len(jobs)} items")
         else:
-            self.log(t("log.queued", title=jobs[0].title))
+            self.log(f"[download] Queued: {jobs[0].title}")
         self._sync_queue_mode()
 
     def _on_job_updated(self, job: DownloadJob) -> None:
         self.queue_panel.update_job(job)
         self._sync_queue_mode()
-        if job.status == JobStatus.FAILED and job.job_id not in self._reported_failed_jobs:
+        if job.status == JobStatus.COMPLETED and job.job_id not in self._reported_completed_jobs:
+            self._reported_completed_jobs.add(job.job_id)
+            self.log(f"[download] Completed: {job.title}")
+        elif job.status == JobStatus.FAILED and job.job_id not in self._reported_failed_jobs:
             self._reported_failed_jobs.add(job.job_id)
             reason = job.error_message or t("err.download_failed")
-            self.log(f"✖ {reason}", is_error=True)
+            self.log(f"[download] Failed: {reason}", is_error=True)
             translated = TranslatedError(
                 ErrorCategory.UNKNOWN,
                 reason,
@@ -1982,6 +2138,7 @@ class YTSniperApp(ctk.CTk):
                     pass
                 setattr(self, attr, None)
         self._cancel_restore_timers()
+        self._terminate_journal_process()
         with self._prompt_lock:
             for ev in self._pending_prompts:
                 ev.set()

@@ -103,26 +103,95 @@ class BridgeTests(unittest.TestCase):
 
     def test_main_warm_start_forwards_fetch_via_ipc_without_spawning_app(self) -> None:
         url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-        call_order: list[str] = []
         with patch.object(app_main.SingleInstanceGuard, "acquire", return_value=False):
-            with patch.object(
-                app_main,
-                "close_splash_screen",
-                side_effect=lambda: call_order.append("close_splash"),
-            ):
-                with patch.object(
-                    app_main,
-                    "send_ipc_command",
-                    side_effect=lambda *a, **kw: call_order.append("send_ipc") or True,
-                ) as mock_send:
+            with patch.object(app_main, "show_cold_start_splash") as mock_splash:
+                with patch.object(app_main, "send_ipc_command", return_value=True) as mock_send:
                     with patch.object(app_main, "focus_existing_window") as mock_focus:
                         with patch.object(app_main, "YTSniperApp") as mock_app:
                             rc = app_main.main(["--fetch", url])
                             self.assertEqual(rc, 0)
+                            mock_splash.assert_not_called()
                             mock_send.assert_called_once_with("fetch", url=url)
                             mock_focus.assert_called_once_with("YT-Sniper")
                             mock_app.assert_not_called()
-                            self.assertEqual(call_order[:2], ["close_splash", "send_ipc"])
+
+    def test_main_cold_start_shows_and_closes_splash(self) -> None:
+        events: list[str] = []
+
+        class _FakeSplash:
+            def close(self) -> None:
+                events.append("splash_close")
+
+        class _FakeApp:
+            def __init__(self, initial_fetch_url=None) -> None:
+                events.append("app_init")
+
+            def log(self, _msg: str) -> None:
+                pass
+
+            def ui_call(self, fn) -> None:
+                fn()
+
+            def handle_ipc_message(self, _msg) -> None:
+                pass
+
+            def update_idletasks(self) -> None:
+                events.append("app_ready")
+
+            def mainloop(self) -> None:
+                events.append("mainloop")
+
+        class _FakeIPC:
+            def __init__(self, on_message) -> None:
+                pass
+
+            def start(self) -> int:
+                events.append("ipc_start")
+                return 0
+
+            def stop(self) -> None:
+                events.append("ipc_stop")
+
+        with patch.object(app_main.SingleInstanceGuard, "acquire", return_value=True), \
+             patch.object(app_main.SingleInstanceGuard, "release"), \
+             patch.object(app_main, "show_cold_start_splash", side_effect=lambda: (events.append("splash_show"), _FakeSplash())[1]), \
+             patch.object(app_main, "ensure_bridge_manifest", return_value=(Path("bridge.json"), "kept", "[bridge] ok")), \
+             patch.object(app_main, "BridgeIPCServer", _FakeIPC), \
+             patch.object(app_main, "YTSniperApp", _FakeApp):
+            rc = app_main.main([])
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            events,
+            ["splash_show", "app_init", "ipc_start", "app_ready", "splash_close", "mainloop", "ipc_stop"],
+        )
+
+        # Capabilities mode never flashes splash
+        with patch.object(app_main, "show_cold_start_splash") as mock_splash, \
+             patch.object(app_main, "write_capabilities_stdout") as mock_caps:
+            rc_caps = app_main.main(["--capabilities"])
+        self.assertEqual(rc_caps, 0)
+        mock_caps.assert_called_once()
+        mock_splash.assert_not_called()
+
+        # Splash is still closed in finally if app construction fails
+        closed_on_err: list[bool] = []
+
+        class _ErrSplash:
+            def close(self) -> None:
+                closed_on_err.append(True)
+
+        class _BoomApp:
+            def __init__(self, initial_fetch_url=None) -> None:
+                raise RuntimeError("boom")
+
+        with patch.object(app_main.SingleInstanceGuard, "acquire", return_value=True), \
+             patch.object(app_main.SingleInstanceGuard, "release"), \
+             patch.object(app_main, "show_cold_start_splash", return_value=_ErrSplash()), \
+             patch.object(app_main, "ensure_bridge_manifest", return_value=(Path("bridge.json"), "kept", "[bridge] ok")), \
+             patch.object(app_main, "YTSniperApp", _BoomApp):
+            with self.assertRaises(RuntimeError):
+                app_main.main([])
+        self.assertEqual(closed_on_err, [True])
 
     def test_detect_streamgrab_and_bridge_status_variants(self) -> None:
         self.assertEqual(compare_semver("2.2.0", "2.2.0"), 0)
@@ -301,6 +370,78 @@ class BridgeTests(unittest.TestCase):
             _p4, action4, msg4 = ensure_bridge_manifest(bridge_path, exe_path=str(current_exe), launch_args=[])
             self.assertEqual(action4, "repaired_invalid")
             self.assertIn("invalid", msg4)
+
+            # 6) Version-only mismatch (same exe, args, bridge_version, min_streamgrab_version) -> silent auto-refresh
+            write_bridge_manifest(bridge_path, exe_path=str(current_exe), launch_args=[])
+            stale_ver_data = read_bridge_manifest(bridge_path)
+            assert stale_ver_data is not None
+            stale_ver_data["version"] = "2.9.0"
+            bridge_path.write_text(json.dumps(stale_ver_data, indent=2), encoding="utf-8")
+            _p6, action6, msg6 = ensure_bridge_manifest(bridge_path, exe_path=str(current_exe), launch_args=[])
+            self.assertEqual(action6, "refreshed_version")
+            self.assertIn("Auto-refreshed", msg6)
+            refreshed = read_bridge_manifest(bridge_path)
+            assert refreshed is not None
+            self.assertEqual(refreshed["version"], __version__)
+            sg_ok = StreamGrabInfo(installed=True, version="2.2.0", bridge_version=BRIDGE_VERSION)
+            st_ok = detect_bridge_status(
+                bridge_path,
+                streamgrab_info=sg_ok,
+                expected_exe_path=str(current_exe),
+                expected_launch_args=[],
+            )
+            self.assertFalse(st_ok.needs_update)
+            self.assertEqual(st_ok.reason, "ok")
+
+            # 7) Incompatible bridge_version with same exe -> NOT auto-refreshed, keeps warning status
+            bad_bv_data = read_bridge_manifest(bridge_path)
+            assert bad_bv_data is not None
+            bad_bv_data["version"] = "2.9.0"
+            bad_bv_data["bridge_version"] = "0.9.0"
+            raw_bad_bv = json.dumps(bad_bv_data, indent=2)
+            bridge_path.write_text(raw_bad_bv, encoding="utf-8")
+            _p7, action7, _msg7 = ensure_bridge_manifest(bridge_path, exe_path=str(current_exe), launch_args=[])
+            self.assertEqual(action7, "kept")
+            self.assertEqual(bridge_path.read_text(encoding="utf-8"), raw_bad_bv)
+            st_bv = detect_bridge_status(
+                bridge_path,
+                streamgrab_info=sg_ok,
+                expected_exe_path=str(current_exe),
+                expected_launch_args=[],
+            )
+            self.assertTrue(st_bv.needs_update)
+            self.assertEqual(st_bv.reason, "bridge_out_of_sync")
+
+            # 8) Different exe_path -> NOT auto-refreshed, detect_bridge_status reports out of sync
+            write_bridge_manifest(bridge_path, exe_path=str(other_exe), launch_args=[])
+            st_path = detect_bridge_status(
+                bridge_path,
+                streamgrab_info=sg_ok,
+                expected_exe_path=str(current_exe),
+                expected_launch_args=[],
+            )
+            self.assertTrue(st_path.needs_update)
+            self.assertEqual(st_path.reason, "bridge_out_of_sync")
+
+            # 9) Corrupted JSON / missing manifest -> detect_bridge_status reports bridge_missing
+            bridge_path.write_text("{corrupt", encoding="utf-8")
+            st_corrupt = detect_bridge_status(
+                bridge_path,
+                streamgrab_info=sg_ok,
+                expected_exe_path=str(current_exe),
+                expected_launch_args=[],
+            )
+            self.assertTrue(st_corrupt.needs_update)
+            self.assertEqual(st_corrupt.reason, "bridge_missing")
+            bridge_path.unlink()
+            st_missing = detect_bridge_status(
+                bridge_path,
+                streamgrab_info=sg_ok,
+                expected_exe_path=str(current_exe),
+                expected_launch_args=[],
+            )
+            self.assertTrue(st_missing.needs_update)
+            self.assertEqual(st_missing.reason, "bridge_missing")
 
             # 5) Explicit update_bridge() always overwrites and logs old -> new
             other_exe.write_bytes(b"other")

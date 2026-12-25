@@ -6,44 +6,39 @@ from yt_sniper.bridge import (
     write_capabilities_stdout,
 )
 from yt_sniper.single_instance import SingleInstanceGuard, focus_existing_window
+from yt_sniper.splash import show_cold_start_splash
 
 # Lazily populated on cold start so warm starts and --capabilities avoid importing Tk/CTk.
 YTSniperApp = None
 
 
-def close_splash_screen() -> None:
-    """Close PyInstaller's native splash screen safely when running frozen."""
-    try:
-        import pyi_splash  # type: ignore[import-not-found]
-    except ImportError:
-        return
-    try:
-        is_alive = getattr(pyi_splash, "is_alive", None)
-        if callable(is_alive) and not is_alive():
-            return
-        pyi_splash.close()
-    except Exception:
-        pass
-
-
 def main(argv: list[str] | None = None) -> int:
     args = parse_cli_args(argv)
     if args.capabilities:
-        close_splash_screen()
         write_capabilities_stdout()
         return 0
+    if args.journal_viewer:
+        from yt_sniper.ui.journal_viewer import run_journal_viewer
+
+        return run_journal_viewer(
+            args.journal_viewer,
+            parent_pid=args.parent_pid,
+            lang=args.lang,
+        )
 
     guard = SingleInstanceGuard()
     if not guard.acquire():
-        # Dismiss any bootloader splash immediately on warm start before IPC forwarding.
-        close_splash_screen()
+        # Warm start: forward command via IPC and focus the existing window without any splash.
         if args.fetch:
             send_ipc_command("fetch", url=args.fetch)
         focus_existing_window("YT-Sniper")
         return 0
 
     ipc_server: BridgeIPCServer | None = None
+    splash = None
     try:
+        # Show cold-start splash immediately after acquiring the single-instance guard.
+        splash = show_cold_start_splash()
         bridge_startup_log: str | None = None
         try:
             _bp, _action, bridge_startup_log = ensure_bridge_manifest()
@@ -62,13 +57,31 @@ def main(argv: list[str] | None = None) -> int:
             ipc_server.start()
         except OSError:
             ipc_server = None
-        close_splash_screen()
+        # Finish layout and raise the main window before closing the Win32 splash
+        # so Windows does not hand foreground focus back to Explorer.
+        try:
+            app.update_idletasks()
+            app.deiconify()
+            app.lift()
+            app.attributes("-topmost", True)
+            app.focus_force()
+            app.update()
+        except Exception:
+            pass
+        if splash is not None:
+            splash.close()
+            splash = None
+        try:
+            app.after(150, lambda: app.attributes("-topmost", False))
+        except Exception:
+            pass
         app.mainloop()
         return 0
     finally:
         if ipc_server is not None:
             ipc_server.stop()
-        close_splash_screen()
+        if splash is not None:
+            splash.close()
         guard.release()
 
 

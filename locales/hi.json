@@ -340,5 +340,9 @@
   "log.bridge_version_mismatch": "[bridge] StreamGrab ब्रिज v{current} YT-Sniper v{required} से मेल नहीं खाता।",
   "dialog.bridge.title": "StreamGrab ब्रिज",
   "dialog.bridge.streamgrab_outdated": "bridge.json अपडेट हो गया है, लेकिन आपका StreamGrab एक्सटेंशन (v{current}) आवश्यक संस्करण (v{required}) से पुराना है। कृपया StreamGrab अपडेट करें और रीलोड करें।",
-  "dialog.bridge.version_mismatch": "bridge.json अपडेट हो गया है, लेकिन आपका StreamGrab ब्रिज प्रोटोकॉल (v{current}) YT-Sniper (v{required}) से मेल नहीं खाता। कृपया StreamGrab अपडेट करें।"
+  "dialog.bridge.version_mismatch": "bridge.json अपडेट हो गया है, लेकिन आपका StreamGrab ब्रिज प्रोटोकॉल (v{current}) YT-Sniper (v{required}) से मेल नहीं खाता। कृपया StreamGrab अपडेट करें।",
+  "media.btn.apply_remaining": "बाकी चयनित पर लागू करें",
+  "queue.log.confirm_clear": "पुष्टि करें?",
+  "queue.log.cleared": "साफ़ हो गया!",
+  "queue.log.clear_confirm": "पुष्टि करें"
 }

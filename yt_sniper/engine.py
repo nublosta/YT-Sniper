@@ -1664,14 +1664,14 @@ class YTDLPEngine:
             if not force_cookies and is_auth_or_block:
                 if self.config.check_environment().cookies_ok:
                     if on_log:
-                        on_log(t("log.auth_retry"))
+                        on_log("[auth] Access restricted anonymously — retrying with cookies.txt (8 threads)...")
                     meta = self._run_metadata_attempt(url, use_cookies=True, **attempt_kw)
                 elif e.translated.category == ErrorCategory.AUTH_REQUIRED and on_auth_required is not None:
                     if not on_auth_required() or not self.config.check_environment().cookies_ok:
                         raise UserCancelledError(t("err.cancelled_by_user"))
                     _check_cancelled()
                     if on_log:
-                        on_log(t("log.auth_loaded_retry"))
+                        on_log("[auth] cookies.txt configured — retrying with cookies.txt (8 threads)...")
                     meta = self._run_metadata_attempt(url, use_cookies=True, **attempt_kw)
                 else:
                     raise
@@ -2427,7 +2427,7 @@ class YTDLPEngine:
                 # Phase 2: cookies.txt fallback with strict quality/audio constraints
                 if not use_cookies and is_auth_or_block:
                     if self.config.check_environment().cookies_ok:
-                        on_log(t("log.auth_retry"))
+                        on_log("[auth] Access restricted anonymously — retrying with cookies.txt (8 threads)...")
                         cleanup_staging_dir(staging_dir)
                         used_cookies = True
                         used_strict_cookies = True
@@ -2449,7 +2449,7 @@ class YTDLPEngine:
                             preserve_staging = True
                             job.is_resuming = True
                             return JobStatus.PAUSED, ""
-                        on_log(t("log.auth_loaded_retry"))
+                        on_log("[auth] cookies.txt configured — retrying with cookies.txt (8 threads)...")
                         cleanup_staging_dir(staging_dir)
                         used_cookies = True
                         used_strict_cookies = True

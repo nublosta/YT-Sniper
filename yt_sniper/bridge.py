@@ -190,6 +190,9 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--capabilities", action="store_true")
     parser.add_argument("--fetch", default=None, metavar="URL")
+    parser.add_argument("--journal-viewer", default=None, metavar="LOG_FILE")
+    parser.add_argument("--parent-pid", type=int, default=0)
+    parser.add_argument("--lang", default=None)
     args, _unknown = parser.parse_known_args(argv)
     return args
 
@@ -383,6 +386,46 @@ def is_bridge_manifest_synced(
     )
 
 
+def _is_bridge_version_only_mismatch(
+    manifest: dict[str, object] | None,
+    *,
+    expected_exe_path: str | None = None,
+    expected_launch_args: list[str] | None = None,
+) -> bool:
+    """Return True when only manifest['version'] differs from __version__."""
+    if not isinstance(manifest, dict):
+        return False
+    default_exe, default_args = resolve_launch_command()
+    exp_exe = expected_exe_path if expected_exe_path is not None else default_exe
+    exp_args = list(expected_launch_args) if expected_launch_args is not None else list(default_args)
+
+    raw_exe = manifest.get("exe_path")
+    raw_args = manifest.get("launch_args")
+    raw_caps = manifest.get("capabilities")
+    caps = raw_caps if isinstance(raw_caps, dict) else {}
+
+    if not isinstance(raw_exe, str) or not raw_exe.strip():
+        return False
+    if not Path(raw_exe).is_file():
+        return False
+
+    exe_matches = _norm_path_cmp(raw_exe) == _norm_path_cmp(exp_exe)
+    args_matches = (
+        isinstance(raw_args, list)
+        and len(raw_args) == len(exp_args)
+        and all(isinstance(a, str) and _norm_path_cmp(a) == _norm_path_cmp(b) for a, b in zip(raw_args, exp_args))
+    )
+    return (
+        exe_matches
+        and args_matches
+        and manifest.get("bridge_version") == BRIDGE_VERSION
+        and manifest.get("min_streamgrab_version") == MIN_STREAMGRAB_VERSION
+        and caps.get("supports_fetch") is True
+        and caps.get("supports_ipc") is True
+        and manifest.get("version") != __version__
+    )
+
+
 def ensure_bridge_manifest(
     path: Path | None = None,
     *,
@@ -390,10 +433,10 @@ def ensure_bridge_manifest(
     launch_args: list[str] | None = None,
     ipc_info_path: Path | None = None,
 ) -> tuple[Path, str, str]:
-    """Create or repair bridge.json only when missing, invalid, or pointing to a missing exe_path.
+    """Create or repair bridge.json when missing, invalid, stale, or version-only outdated.
 
     Returns (manifest_path, action, log_message) where action is one of:
-    'created', 'repaired_invalid', 'repaired_stale', or 'kept'.
+    'created', 'repaired_invalid', 'repaired_stale', 'refreshed_version', or 'kept'.
     """
     target = Path(path) if path is not None else get_bridge_manifest_path()
     default_exe, default_args = resolve_launch_command()
@@ -442,6 +485,23 @@ def ensure_bridge_manifest(
         expected_launch_args=resolved_args,
     ):
         return target, "kept", f"[bridge] Active bridge already registered: v{reg_ver} · {raw_exe}"
+
+    if _is_bridge_version_only_mismatch(
+        manifest,
+        expected_exe_path=resolved_exe,
+        expected_launch_args=resolved_args,
+    ):
+        write_bridge_manifest(
+            target,
+            exe_path=resolved_exe,
+            launch_args=resolved_args,
+            ipc_info_path=ipc_info_path,
+        )
+        return (
+            target,
+            "refreshed_version",
+            f"[bridge] Auto-refreshed bridge.json version: v{reg_ver} -> v{__version__} · {resolved_exe}",
+        )
 
     return (
         target,

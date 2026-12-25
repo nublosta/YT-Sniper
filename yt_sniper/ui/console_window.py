@@ -38,6 +38,8 @@ class ConsoleLogWindow(ctk.CTkToplevel):
         self._failsafe_reveal_after_id: str | None = None
         self._icon_after_id: str | None = None
         self._flush_after_id: str | None = None
+        self._topmost_after_id: str | None = None
+        self._copy_flash_after_id: str | None = None
         self._pending_lines: list[str] = []
         self._win_w = 760
         self._win_h = 460
@@ -233,6 +235,62 @@ class ConsoleLogWindow(ctk.CTkToplevel):
         except Exception:
             pass
 
+    def _detach_win32_owner(self) -> None:
+        """Clear Win32 GWLP_HWNDPARENT so disabling the main window never disables Journal."""
+        try:
+            import sys
+            if sys.platform != "win32" or not self.winfo_exists():
+                return
+            wid = int(self.winfo_id())
+            user32 = ctypes.windll.user32
+            hwnd = int(user32.GetParent(wid)) or wid
+            if not hwnd:
+                return
+            gwl_hwndparent = -8
+            set_ptr = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+            set_ptr.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+            set_ptr.restype = ctypes.c_void_p
+            set_ptr(hwnd, gwl_hwndparent, 0)
+            user32.EnableWindow.argtypes = [ctypes.c_void_p, ctypes.c_bool]
+            user32.EnableWindow.restype = ctypes.c_bool
+            user32.EnableWindow(hwnd, True)
+        except Exception:
+            pass
+
+    def _clear_topmost(self) -> None:
+        self._topmost_after_id = None
+        if self._destroyed:
+            return
+        try:
+            if self.winfo_exists():
+                self.attributes("-topmost", False)
+        except Exception:
+            pass
+
+    def _raise_above_modals(self) -> None:
+        if self._destroyed:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+            if self.state() in ("iconic", "withdrawn"):
+                tk.Toplevel.deiconify(self)
+            self._detach_win32_owner()
+            if not getattr(self.master, "_start_hidden", False):
+                self.attributes("-alpha", 1.0)
+            self.lift()
+            if not getattr(self.master, "_start_hidden", False):
+                self.attributes("-topmost", True)
+                if self._topmost_after_id is not None:
+                    try:
+                        self.after_cancel(self._topmost_after_id)
+                    except Exception:
+                        pass
+                self._topmost_after_id = self.after(150, self._clear_topmost)
+            self.focus_force()
+        except Exception:
+            pass
+
     def _reveal_opaque(self, gen: int) -> None:
         self._reveal_after_id = None
         if self._destroyed or gen != self._reveal_gen:
@@ -247,9 +305,7 @@ class ConsoleLogWindow(ctk.CTkToplevel):
             if not self.winfo_exists() or getattr(self.master, "_start_hidden", False):
                 return
             self.update_idletasks()
-            self.attributes("-alpha", 1.0)
-            self.lift()
-            self.focus_force()
+            self._raise_above_modals()
         except Exception:
             pass
 
@@ -295,6 +351,7 @@ class ConsoleLogWindow(ctk.CTkToplevel):
 
         try:
             tk.Toplevel.deiconify(self)
+            self._detach_win32_owner()
         except Exception:
             pass
         try:
@@ -310,19 +367,7 @@ class ConsoleLogWindow(ctk.CTkToplevel):
             self._failsafe_reveal_after_id = self.after(220, lambda g=gen: self._ensure_visible(g))
 
     def focus_existing(self) -> None:
-        if self._destroyed:
-            return
-        try:
-            if not self.winfo_exists():
-                return
-            if self.state() in ("iconic", "withdrawn"):
-                tk.Toplevel.deiconify(self)
-            if not getattr(self.master, "_start_hidden", False):
-                self.attributes("-alpha", 1.0)
-            self.lift()
-            self.focus_force()
-        except Exception:
-            pass
+        self._raise_above_modals()
 
     def close(self) -> None:
         if self._destroyed:
@@ -342,6 +387,18 @@ class ConsoleLogWindow(ctk.CTkToplevel):
             except Exception:
                 pass
             self._flush_after_id = None
+        if self._topmost_after_id is not None:
+            try:
+                self.after_cancel(self._topmost_after_id)
+            except Exception:
+                pass
+            self._topmost_after_id = None
+        if self._copy_flash_after_id is not None:
+            try:
+                self.after_cancel(self._copy_flash_after_id)
+            except Exception:
+                pass
+            self._copy_flash_after_id = None
         self._pending_lines.clear()
         menu = getattr(self, "_context_menu", None)
         if menu is not None:
@@ -397,6 +454,18 @@ class ConsoleLogWindow(ctk.CTkToplevel):
             except Exception:
                 pass
             self._flush_after_id = None
+        if self._topmost_after_id is not None:
+            try:
+                self.after_cancel(self._topmost_after_id)
+            except Exception:
+                pass
+            self._topmost_after_id = None
+        if self._copy_flash_after_id is not None:
+            try:
+                self.after_cancel(self._copy_flash_after_id)
+            except Exception:
+                pass
+            self._copy_flash_after_id = None
         self._pending_lines.clear()
         if self._destroyed:
             return
@@ -503,18 +572,122 @@ class ConsoleLogWindow(ctk.CTkToplevel):
         self.textbox._textbox.tag_add("sel", "1.0", "end-1c")
         return "break"
 
+    def _win32_set_clipboard_text(self, text: str) -> bool:
+        """Write UTF-16LE text directly to the Windows clipboard using CF_UNICODETEXT."""
+        import sys
+        if sys.platform != "win32":
+            return False
+        try:
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            cf_unicodetext = 13
+            gmem_moveable = 0x0002
+
+            wid = int(self.winfo_id()) if self.winfo_exists() else 0
+            hwnd = int(user32.GetParent(wid)) or wid if wid else 0
+
+            user32.OpenClipboard.argtypes = [wintypes.HWND]
+            user32.OpenClipboard.restype = wintypes.BOOL
+            user32.EmptyClipboard.argtypes = []
+            user32.EmptyClipboard.restype = wintypes.BOOL
+            user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+            user32.SetClipboardData.restype = wintypes.HANDLE
+            user32.CloseClipboard.argtypes = []
+            user32.CloseClipboard.restype = wintypes.BOOL
+
+            kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+            kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+            kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+            kernel32.GlobalLock.restype = wintypes.LPVOID
+            kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+            kernel32.GlobalUnlock.restype = wintypes.BOOL
+            kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+            kernel32.GlobalFree.restype = wintypes.HGLOBAL
+
+            raw = (text + "\0").encode("utf-16-le")
+            if not user32.OpenClipboard(hwnd or None):
+                return False
+            try:
+                user32.EmptyClipboard()
+                hmem = kernel32.GlobalAlloc(gmem_moveable, len(raw))
+                if not hmem:
+                    return False
+                ptr = kernel32.GlobalLock(hmem)
+                if not ptr:
+                    kernel32.GlobalFree(hmem)
+                    return False
+                ctypes.memmove(ptr, raw, len(raw))
+                kernel32.GlobalUnlock(hmem)
+                if not user32.SetClipboardData(cf_unicodetext, hmem):
+                    kernel32.GlobalFree(hmem)
+                    return False
+                return True
+            finally:
+                user32.CloseClipboard()
+        except Exception:
+            return False
+
+    def _write_clipboard_text(self, text: str) -> bool:
+        """Copy text using this window's clipboard, with Win32 CF_UNICODETEXT fallback."""
+        sanitized = sanitize_log_text(text)
+        if not sanitized:
+            return False
+        # Prefer direct Win32 clipboard on Windows so it works even while main_hwnd is disabled.
+        if self._win32_set_clipboard_text(sanitized):
+            return True
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(sanitized)
+            self.update_idletasks()
+            return True
+        except Exception:
+            return False
+
+    def _flash_copy_all_confirmed(self) -> None:
+        if self._copy_flash_after_id is not None:
+            try:
+                self.after_cancel(self._copy_flash_after_id)
+            except Exception:
+                pass
+            self._copy_flash_after_id = None
+        try:
+            if not self.winfo_exists():
+                return
+            self.copy_all_btn.configure(
+                text=t("dialog.btn.copied"),
+                fg_color=THEME["success"],
+                hover_color=THEME["success"],
+            )
+            self._copy_flash_after_id = self.after(1200, self._restore_copy_all_btn)
+        except Exception:
+            pass
+
+    def _restore_copy_all_btn(self) -> None:
+        self._copy_flash_after_id = None
+        if self._destroyed:
+            return
+        try:
+            if self.winfo_exists():
+                self.copy_all_btn.configure(
+                    text=t("queue.log.copy_all"),
+                    fg_color=THEME["secondary"],
+                    hover_color=THEME["secondary_hover"],
+                )
+        except Exception:
+            pass
+
     def _copy_selection(self) -> str:
         try:
             text = self.textbox._textbox.get("sel.first", "sel.last")
         except tk.TclError:
             text = ""
         if text:
-            self.clipboard_clear()
-            self.clipboard_append(sanitize_log_text(text))
+            self._write_clipboard_text(text)
         return "break"
 
     def _copy_all_logs(self) -> None:
         text = self.textbox.get("1.0", "end-1c")
-        if text:
-            self.clipboard_clear()
-            self.clipboard_append(sanitize_log_text(text))
+        if text and self._write_clipboard_text(text):
+            self._flash_copy_all_confirmed()

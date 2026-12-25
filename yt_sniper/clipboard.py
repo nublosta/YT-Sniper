@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import re
+import sys
+import threading
 import tkinter as tk
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
@@ -343,6 +346,60 @@ def get_clipboard_text(root: tk.Misc) -> str:
         return root.clipboard_get() or ""
     except tk.TclError:
         return ""
+
+
+def get_latest_url_from_clipboard_history(max_items: int = 25, timeout_s: float = 1.5) -> str | None:
+    """Return the newest valid YouTube URL from Windows Clipboard History (Win + V), or None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from winrt.windows.applicationmodel.datatransfer import Clipboard, StandardDataFormats
+    except Exception:
+        return None
+    try:
+        if not Clipboard.is_history_enabled():
+            return None
+    except Exception:
+        return None
+
+    result: list[str | None] = [None]
+
+    async def _scan_history() -> str | None:
+        history = await Clipboard.get_history_items_async()
+        items = getattr(history, "items", None)
+        if not items:
+            return None
+        checked = 0
+        for item in items:
+            if checked >= max_items:
+                break
+            checked += 1
+            content = getattr(item, "content", None)
+            if content is None:
+                continue
+            try:
+                if not content.contains(StandardDataFormats.text):
+                    continue
+                text = await content.get_text_async()
+            except Exception:
+                continue
+            url = extract_url(text or "")
+            if url:
+                return url
+        return None
+
+    def _runner() -> None:
+        try:
+            result[0] = asyncio.run(_scan_history())
+        except Exception:
+            result[0] = None
+
+    worker = threading.Thread(target=_runner, name="clipboard-history-read", daemon=True)
+    worker.start()
+    worker.join(timeout=max(0.1, float(timeout_s)))
+    if worker.is_alive():
+        return None
+    return result[0]
 
 
 class ClipboardWatcher:

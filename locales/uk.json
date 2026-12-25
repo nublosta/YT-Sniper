@@ -340,5 +340,9 @@
   "log.bridge_version_mismatch": "[bridge] Версія містка StreamGrab v{current} не збігається з YT-Sniper v{required}.",
   "dialog.bridge.title": "Місток StreamGrab",
   "dialog.bridge.streamgrab_outdated": "bridge.json оновлено, але розширення StreamGrab (v{current}) старіше за потрібну версію (v{required}). Оновіть StreamGrab і перезавантажте його.",
-  "dialog.bridge.version_mismatch": "bridge.json оновлено, але протокол містка StreamGrab (v{current}) не збігається з YT-Sniper (v{required}). Оновіть StreamGrab."
+  "dialog.bridge.version_mismatch": "bridge.json оновлено, але протокол містка StreamGrab (v{current}) не збігається з YT-Sniper (v{required}). Оновіть StreamGrab.",
+  "media.btn.apply_remaining": "Застосувати до решти обраних",
+  "queue.log.confirm_clear": "Підтвердити?",
+  "queue.log.cleared": "Очищено!",
+  "queue.log.clear_confirm": "Підтвердити"
 }

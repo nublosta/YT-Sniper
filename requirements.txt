@@ -3,3 +3,7 @@ pillow
 requests
 deep-translator
 pyinstaller
+winrt-runtime; sys_platform == "win32"
+winrt-Windows.Foundation; sys_platform == "win32"
+winrt-Windows.Foundation.Collections; sys_platform == "win32"
+winrt-Windows.ApplicationModel.DataTransfer; sys_platform == "win32"

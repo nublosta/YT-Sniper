@@ -6,7 +6,13 @@ from typing import Callable
 
 import customtkinter as ctk
 
-from ..clipboard import ClipboardWatcher, classify_youtube_url, get_clipboard_text, parse_valid_url_input
+from ..clipboard import (
+    ClipboardWatcher,
+    classify_youtube_url,
+    get_clipboard_text,
+    get_latest_url_from_clipboard_history,
+    parse_valid_url_input,
+)
 
 
 def _has_channel_playlists_url(urls: list[str]) -> bool:
@@ -390,23 +396,38 @@ class UrlBar(ctk.CTkFrame):
         raw = get_clipboard_text(self)
         if raw.strip():
             urls = parse_valid_url_input(raw)
-            if not urls:
-                self._show_validation_error()
+            if urls:
+                if _has_channel_playlists_url(urls):
+                    self._set_text(" ".join(urls))
+                    self._show_validation_error("url.select_specific_playlist")
+                    return
+                self._clear_validation_error()
+                if len(urls) >= 2 and self.on_add_batch is not None:
+                    self._set_text(" ".join(urls))
+                    self.on_add_batch(urls)
+                    return
+                self._set_text(urls[0])
+                self._busy_source = "paste"
+                self.on_fetch(urls[0])
+                if not self._is_fetching:
+                    self._busy_source = None
                 return
-            if _has_channel_playlists_url(urls):
-                self._set_text(" ".join(urls))
+        # Active clipboard has no valid URL; fall back to Windows Clipboard History (Win + V).
+        history_url = get_latest_url_from_clipboard_history()
+        if history_url:
+            if classify_youtube_url(history_url) == "channel_playlists":
+                self._set_text(history_url)
                 self._show_validation_error("url.select_specific_playlist")
                 return
             self._clear_validation_error()
-            if len(urls) >= 2 and self.on_add_batch is not None:
-                self._set_text(" ".join(urls))
-                self.on_add_batch(urls)
-                return
-            self._set_text(urls[0])
+            self._set_text(history_url)
             self._busy_source = "paste"
-            self.on_fetch(urls[0])
+            self.on_fetch(history_url)
             if not self._is_fetching:
                 self._busy_source = None
+            return
+        if raw.strip():
+            self._show_validation_error()
             return
         self.fetch(_source="paste")
 

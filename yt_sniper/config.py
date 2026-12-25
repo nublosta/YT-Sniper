@@ -48,6 +48,32 @@ def get_icon_path() -> Path | None:
     return None
 
 
+def get_journal_icon_path() -> Path | None:
+    """Locate assets/journal.ico from PyInstaller bundle or source directory."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "assets" / "journal.ico"
+        if bundled.is_file():
+            return bundled.resolve()
+    local = get_base_dir() / "assets" / "journal.ico"
+    if local.is_file():
+        return local.resolve()
+    return None
+
+
+def get_splash_path() -> Path | None:
+    """Locate assets/splash.png from PyInstaller bundle or source directory."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "assets" / "splash.png"
+        if bundled.is_file():
+            return bundled.resolve()
+    local = get_base_dir() / "assets" / "splash.png"
+    if local.is_file():
+        return local.resolve()
+    return None
+
+
 def get_locales_dir() -> Path:
     """Locate the locales directory from PyInstaller bundle or source directory."""
     meipass = getattr(sys, "_MEIPASS", None)

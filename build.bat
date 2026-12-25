@@ -10,7 +10,7 @@ if not exist ".venv\Scripts\pyinstaller.exe" (
     exit /b 1
 )
 
-".venv\Scripts\pyinstaller.exe" --noconfirm --clean --noconsole --onefile --name "YT-Sniper" --icon="%~dp0assets\yt_sniper.ico" --splash "%~dp0assets\splash.png" --add-data "%~dp0assets\yt_sniper.ico;assets" --add-data "%~dp0locales;locales" --collect-all customtkinter --distpath "." --workpath "build" --specpath "build" "main.py"
+".venv\Scripts\pyinstaller.exe" --noconfirm --clean --noconsole --onefile --name "YT-Sniper" --icon="%~dp0assets\yt_sniper.ico" --add-data "%~dp0assets\yt_sniper.ico;assets" --add-data "%~dp0assets\journal.ico;assets" --add-data "%~dp0assets\splash.png;assets" --add-data "%~dp0locales;locales" --hidden-import winrt.windows.applicationmodel.datatransfer --hidden-import winrt.windows.foundation --hidden-import winrt.windows.foundation.collections --hidden-import winrt.windows.storage.streams --collect-all customtkinter --distpath "." --workpath "build" --specpath "build" "main.py"
 if errorlevel 1 (
     echo [ERROR] PyInstaller build failed.
     exit /b 1

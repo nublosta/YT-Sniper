@@ -5,6 +5,7 @@ import json
 import os
 import re
 import threading
+import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait as wait_futures
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -307,6 +308,36 @@ _LATIN_EN_CONTRACTIONS_RE = re.compile(
     r"\b(?:[a-z]+(?:'|\u2019)(?:s|re|ve|ll|m|d)|(?:don|doesn|didn|won|wouldn|couldn|shouldn|can|isn|aren|wasn|weren|haven|hasn|hadn)(?:'|\u2019)t)\b",
     re.IGNORECASE,
 )
+
+
+_GT_SHORT_COOLDOWN_SECONDS = 60.0
+_gt_cooldown_lock = threading.Lock()
+_gt_cooldown_until: float = 0.0
+
+
+def _is_gt_short_cooldown_active(now: float | None = None) -> bool:
+    """Return True when GoogleTranslator is temporarily bypassed due to rate limiting."""
+    cur = time.monotonic() if now is None else float(now)
+    with _gt_cooldown_lock:
+        return cur < _gt_cooldown_until
+
+
+def _record_gt_short_cooldown(
+    duration_s: float = _GT_SHORT_COOLDOWN_SECONDS,
+    now: float | None = None,
+) -> None:
+    """Temporarily bypass GoogleTranslator so fallback providers run without spam."""
+    cur = time.monotonic() if now is None else float(now)
+    with _gt_cooldown_lock:
+        global _gt_cooldown_until
+        _gt_cooldown_until = max(_gt_cooldown_until, cur + max(0.0, float(duration_s)))
+
+
+def reset_gt_short_cooldown() -> None:
+    """Clear the temporary GoogleTranslator short cooldown (useful for tests)."""
+    with _gt_cooldown_lock:
+        global _gt_cooldown_until
+        _gt_cooldown_until = 0.0
 
 
 def _normalize_dt_pair(recorded: datetime, now: datetime | None) -> tuple[datetime, datetime]:
@@ -1255,55 +1286,111 @@ def _translate_via_google_gtx(text: str, target: str, timeout: float = 6.0) -> s
     return joined or None
 
 
+def _format_vid_tag(video_id: str, entry_index: int | None = None) -> str:
+    vid = (video_id or "").strip() or "video"
+    if entry_index is not None and entry_index > 0:
+        return f"[#{entry_index}] {vid}"
+    return vid
+
+
+def format_translation_summary(
+    *,
+    tier1_indices: Sequence[int] = (),
+    clean_indices: Sequence[int] = (),
+    fallback_indices: Sequence[int] = (),
+    failed_indices: Sequence[int] = (),
+    skipped_indices: Sequence[int] = (),
+) -> str:
+    """Format a concise per-batch [translate] summary report."""
+    def _fmt(nums: Sequence[int]) -> str:
+        if not nums:
+            return "0"
+        return f"{len(nums)} ({', '.join(f'#{n}' for n in nums)})"
+
+    parts = [
+        f"Tier 1: {_fmt(tier1_indices)}",
+        f"Tier 2/3 clean: {_fmt(clean_indices)}",
+        f"Fallback: {_fmt(fallback_indices)}",
+        f"Failed: {_fmt(failed_indices)}",
+    ]
+    if skipped_indices:
+        parts.append(f"Skipped/cancelled: {len(skipped_indices)}")
+    return "[translate] Summary: " + " | ".join(parts)
+
+
 def translate_title_tier2(
     title: str,
     target_lang: str,
     on_log: Callable[[str], None] | None = None,
     timeout: float = 6.0,
+    *,
+    video_id: str | None = None,
+    entry_index: int | None = None,
+    cancel_event: threading.Event | None = None,
+    tier_out: list[str] | None = None,
 ) -> str | None:
-    """Tier 2: translate video title using deep_translator with gtx and MyMemory fallbacks."""
+    """Translate video title using Tier 2 (deep-translator / gtx) and Tier 3 (MyMemory) fallbacks."""
     clean = (title or "").strip()
     if not clean:
         return None
+    if cancel_event is not None and cancel_event.is_set():
+        return None
+    vid = _format_vid_tag(video_id or "video", entry_index)
 
     cooldown_active, cooldown_time = get_tier2_cooldown_state()
     if cooldown_active:
         if on_log is not None:
             on_log(
-                f"[localize] Tier 2 ({target_lang}): skipped — "
+                f"[translate] Failed (deep-translator): {vid} -> "
                 f"cooldown active until tomorrow at {cooldown_time}"
             )
         return None
 
-    try:
-        from deep_translator import GoogleTranslator
-    except Exception as e:
-        if on_log is not None:
-            on_log(t("log.title_localize_failed", reason=str(e)))
-        return None
-
     target = to_translator_target(target_lang)
     query = _normalize_caps_for_translation(clean)
-    try:
-        translated = GoogleTranslator(
-            source="auto",
-            target=target,
-        ).translate(query)
-        result = (translated or "").strip()
-        if result:
-            result = _restore_segment_caps(clean, result)
-            if on_log is not None:
-                on_log(f'[localize] Tier 2 ({target_lang}): "{result}"')
-            return result
-        gt_err: Exception | None = RuntimeError("empty translation")
-    except Exception as e:
-        gt_err = e
+    gt_err: Exception | None = None
 
-    if on_log is not None:
-        on_log(
-            f"[localize] Tier 2 ({target_lang}): GoogleTranslator error ({gt_err}) "
-            "— trying Google gtx fallback"
-        )
+    if _is_gt_short_cooldown_active():
+        gt_err = RuntimeError("deep-translator short cooldown active")
+    else:
+        try:
+            from deep_translator import GoogleTranslator
+        except Exception as e:
+            if on_log is not None:
+                on_log(f"[translate] Failed (deep-translator): {vid} -> {e}")
+            return None
+
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        try:
+            translated = GoogleTranslator(
+                source="auto",
+                target=target,
+            ).translate(query)
+            result = (translated or "").strip()
+            if result:
+                result = _restore_segment_caps(clean, result)
+                if tier_out is not None:
+                    tier_out.append("tier2")
+                if on_log is not None:
+                    on_log(f"[translate] Tier 2 (deep-translator): {vid} -> {result}")
+                return result
+            gt_err = RuntimeError("empty translation")
+        except Exception as e:
+            gt_err = e
+
+        if _is_rate_limit_error(gt_err):
+            _record_gt_short_cooldown()
+            if on_log is not None:
+                on_log(
+                    f"[translate] Failed (deep-translator): {vid} -> {gt_err} "
+                    f"(skipping for {int(_GT_SHORT_COOLDOWN_SECONDS)}s)"
+                )
+        elif on_log is not None:
+            on_log(f"[translate] Failed (deep-translator): {vid} -> {gt_err}")
+
+    if cancel_event is not None and cancel_event.is_set():
+        return None
 
     gtx_err: Exception | None = None
     try:
@@ -1314,11 +1401,16 @@ def translate_title_tier2(
 
     if gtx_result and not _titles_equivalent(gtx_result, clean):
         gtx_result = _restore_segment_caps(clean, gtx_result)
+        if tier_out is not None:
+            tier_out.append("tier2_fallback")
         if on_log is not None:
-            on_log(f'[localize] Tier 2 ({target_lang}, gtx): "{gtx_result}"')
+            on_log(f"[translate] Tier 2 (deep-translator/gtx): {vid} -> {gtx_result}")
         return gtx_result
     if gtx_result and gtx_err is None:
         gtx_err = RuntimeError("unchanged translation")
+
+    if cancel_event is not None and cancel_event.is_set():
+        return None
 
     mm_err: Exception | None = None
     try:
@@ -1334,8 +1426,10 @@ def translate_title_tier2(
             and not _titles_equivalent(mm_result, clean)
         ):
             mm_result = _restore_segment_caps(clean, mm_result)
+            if tier_out is not None:
+                tier_out.append("tier3_fallback")
             if on_log is not None:
-                on_log(f'[localize] Tier 2 ({target_lang}, MyMemory): "{mm_result}"')
+                on_log(f"[translate] Tier 3 (MyMemory): {vid} -> {mm_result}")
             return mm_result
         if not mm_result:
             mm_err = RuntimeError("empty translation")
@@ -1346,24 +1440,20 @@ def translate_title_tier2(
     except Exception as e:
         mm_err = e
 
-    if any(_is_rate_limit_error(err) for err in (gt_err, gtx_err, mm_err)):
+    # Only record the 24h persisted cooldown when MyMemory itself reports HTTP 429 / quota exhaustion.
+    # Unchanged or empty translations from MyMemory are normal misses, not rate limits.
+    if _is_rate_limit_error(mm_err):
         hhmm = record_tier2_rate_limit()
         if on_log is not None:
-            on_log(f"[localize] Tier 2 ({target_lang}, MyMemory): error ({mm_err})")
+            on_log(f"[translate] Failed (MyMemory): {vid} -> {mm_err}")
             on_log(
-                f"[localize] Tier 2 rate limit recorded; "
+                f"[translate] Rate limit recorded; "
                 f"cooldown active until tomorrow at {hhmm}"
             )
         return None
 
     if on_log is not None:
-        on_log(f"[localize] Tier 2 ({target_lang}, MyMemory): error ({mm_err})")
-        parts = [str(gt_err)]
-        if gtx_err is not None:
-            parts.append(f"gtx: {gtx_err}")
-        if mm_err is not None:
-            parts.append(f"MyMemory: {mm_err}")
-        on_log(t("log.title_localize_failed", reason="; ".join(parts)))
+        on_log(f"[translate] Failed (MyMemory): {vid} -> {mm_err}")
     return None
 
 
@@ -1378,8 +1468,18 @@ def localize_video_metadata(
     *,
     tier1_cache: Tier1PrefetchCache | None = None,
     skip_tier1: bool = False,
+    cancel_event: threading.Event | None = None,
+    entry_index: int | None = None,
 ) -> LocalizedMetadataResult:
-    """Resolve localized title (and optional Tier 1 thumbnail) using Tier 1 then Tier 2."""
+    """Resolve localized title (and optional Tier 1 thumbnail) using Tier 1 then Tier 2/3."""
+    if cancel_event is not None and cancel_event.is_set():
+        return LocalizedMetadataResult(
+            title=original_title,
+            thumbnail_url=original_thumbnail_url,
+            tier_used="original",
+        )
+    raw_vid = extract_youtube_video_id(url) or "video"
+    vid_tag = _format_vid_tag(raw_vid, entry_index)
     if not skip_tier1 and url:
         active_cookies = cookies_path if (cookies_path is not None and cookies_path.is_file()) else None
         if tier1_cache is not None:
@@ -1396,13 +1496,15 @@ def localize_video_metadata(
                 and t1_entry.title
                 and not _titles_equivalent(t1_entry.title, original_title)
             ):
+                if on_log is not None:
+                    on_log(f"[translate] Tier 1 (yt-dlp): {vid_tag} -> {t1_entry.title}")
                 return LocalizedMetadataResult(
                     title=t1_entry.title,
                     thumbnail_url=t1_entry.thumbnail_url or original_thumbnail_url,
                     tier_used="tier1",
                 )
         else:
-            t1_title, t1_thumb, t1_source, used_cookies = _fetch_localized_meta_tier1_with_source(
+            t1_title, t1_thumb, _t1_source, _used_cookies = _fetch_localized_meta_tier1_with_source(
                 url,
                 target_lang,
                 cookies_path=active_cookies,
@@ -1412,25 +1514,36 @@ def localize_video_metadata(
             )
             if t1_title and not _titles_equivalent(t1_title, original_title):
                 if on_log is not None:
-                    src_label = f", {t1_source}" if t1_source else ""
-                    cookies_tag = "cookies=yes" if used_cookies else "cookies=no"
-                    on_log(
-                        f'[localize] Tier 1 ({target_lang}{src_label}): "{t1_title}" ({cookies_tag})'
-                    )
+                    on_log(f"[translate] Tier 1 (yt-dlp): {vid_tag} -> {t1_title}")
                 return LocalizedMetadataResult(
                     title=t1_title,
                     thumbnail_url=t1_thumb or original_thumbnail_url,
                     tier_used="tier1",
                 )
 
+    if cancel_event is not None and cancel_event.is_set():
+        return LocalizedMetadataResult(
+            title=original_title,
+            thumbnail_url=original_thumbnail_url,
+            tier_used="original",
+        )
+
+    tier_out: list[str] = []
     t2_title = translate_title_tier2(
-        original_title, target_lang, on_log=on_log, timeout=timeout
+        original_title,
+        target_lang,
+        on_log=on_log,
+        timeout=timeout,
+        video_id=raw_vid,
+        entry_index=entry_index,
+        cancel_event=cancel_event,
+        tier_out=tier_out,
     )
     if t2_title:
         return LocalizedMetadataResult(
             title=t2_title,
             thumbnail_url=original_thumbnail_url,
-            tier_used="tier2",
+            tier_used=tier_out[0] if tier_out else "tier2",
         )
 
     cooldown_active, cooldown_time = get_tier2_cooldown_state()

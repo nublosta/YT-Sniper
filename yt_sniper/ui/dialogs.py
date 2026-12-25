@@ -36,6 +36,7 @@ from ..title_localizer import (
     Tier1PrefetchCache,
     _titles_equivalent,
     format_tier2_cooldown_hint,
+    format_translation_summary,
     get_tier2_cooldown_details,
     is_title_in_locale,
 )
@@ -189,6 +190,68 @@ def clamp_window_position(
     return cx, cy
 
 
+_MODAL_LOCK_ATTR = "_modal_block_depth"
+_MODAL_OVERLAY_ATTR = "_modal_block_overlay"
+
+
+def _show_modal_overlay(parent: tk.Misc) -> None:
+    """Place a lightweight event-eating overlay across the main window without OS disabling."""
+    if parent is None:
+        return
+    try:
+        if not parent.winfo_exists():
+            return
+        existing = getattr(parent, _MODAL_OVERLAY_ATTR, None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.place(relx=0, rely=0, relwidth=1, relheight=1)
+                    existing.lift()
+                    return
+            except Exception:
+                pass
+        overlay = tk.Frame(parent, bg=THEME["bg"], bd=0, highlightthickness=0)
+
+        def _block_click(_e=None) -> str:
+            try:
+                parent.bell()
+            except Exception:
+                pass
+            return "break"
+
+        def _block_event(_e=None) -> str:
+            return "break"
+
+        for seq in ("<Button-1>", "<Button-2>", "<Button-3>"):
+            overlay.bind(seq, _block_click)
+        for seq in ("<MouseWheel>", "<Key>"):
+            overlay.bind(seq, _block_event)
+        overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
+        overlay.lift()
+        setattr(parent, _MODAL_OVERLAY_ATTR, overlay)
+    except Exception:
+        pass
+
+
+def _hide_modal_overlay(parent: tk.Misc) -> None:
+    """Remove and destroy the main window modal-blocking overlay."""
+    if parent is None:
+        return
+    overlay = getattr(parent, _MODAL_OVERLAY_ATTR, None)
+    try:
+        setattr(parent, _MODAL_OVERLAY_ATTR, None)
+    except Exception:
+        pass
+    if overlay is None:
+        return
+    try:
+        if overlay.winfo_exists():
+            overlay.place_forget()
+            overlay.destroy()
+    except Exception:
+        pass
+
+
 class DarkModal(ctk.CTkToplevel):
     """Base dark-themed modal dialog centered over its parent window."""
 
@@ -285,21 +348,64 @@ class DarkModal(ctk.CTkToplevel):
             except Exception:
                 pass
             self._icon_after_id = None
+        self._release_modal_block()
+        super().destroy()
+
+    def _acquire_modal_block(self) -> None:
+        if getattr(self, "_modal_block_active", False):
+            return
+        self._modal_block_active = True
+        self._overlay_parent_blocked = False
+        self._used_tk_grab = False
+        parent = self.master
+        # On Windows, keep the main window enabled at the OS level and block its content
+        # with an in-window overlay so Journal / Tools & Cookies stay smooth and interactive.
+        if sys.platform == "win32" and parent is not None:
+            depth = int(getattr(parent, _MODAL_LOCK_ATTR, 0))
+            setattr(parent, _MODAL_LOCK_ATTR, depth + 1)
+            if depth == 0:
+                _show_modal_overlay(parent)
+            self._overlay_parent_blocked = True
+            return
         try:
-            self.grab_release()
+            self.grab_set()
+            self._used_tk_grab = True
         except Exception:
             pass
-        super().destroy()
+
+    def _release_modal_block(self) -> None:
+        if not getattr(self, "_modal_block_active", False):
+            return
+        self._modal_block_active = False
+        if getattr(self, "_overlay_parent_blocked", False):
+            self._overlay_parent_blocked = False
+            parent = self.master
+            if parent is not None:
+                depth = max(0, int(getattr(parent, _MODAL_LOCK_ATTR, 1)) - 1)
+                try:
+                    setattr(parent, _MODAL_LOCK_ATTR, depth)
+                except Exception:
+                    pass
+                if depth == 0:
+                    _hide_modal_overlay(parent)
+        if getattr(self, "_used_tk_grab", False):
+            self._used_tk_grab = False
+            try:
+                self.grab_release()
+            except Exception:
+                pass
 
     def _finish(self, result: str) -> None:
         if self._finished:
             return
         self._finished = True
         self.result = result
-        try:
-            self.grab_release()
-        except Exception:
-            pass
+        if getattr(self.master, "_active_modal", None) is self:
+            try:
+                self.master._active_modal = None
+            except Exception:
+                pass
+        self._release_modal_block()
         try:
             if self.winfo_exists():
                 self.destroy()
@@ -311,7 +417,11 @@ class DarkModal(ctk.CTkToplevel):
         install_focus_rings_recursive(self)
         self._center_over_master()
         try:
-            self.grab_set()
+            self.master._active_modal = self
+        except Exception:
+            pass
+        try:
+            self._acquire_modal_block()
             if not getattr(self.master, "_start_hidden", False):
                 try:
                     self.focus_force()
@@ -324,10 +434,12 @@ class DarkModal(ctk.CTkToplevel):
         try:
             self.wait_window(self)
         finally:
-            try:
-                self.grab_release()
-            except Exception:
-                pass
+            if getattr(self.master, "_active_modal", None) is self:
+                try:
+                    self.master._active_modal = None
+                except Exception:
+                    pass
+            self._release_modal_block()
             restore_focus(self._return_focus_widget, self.master)
         return self.result
 
@@ -2338,6 +2450,8 @@ class PlaylistSelectDialog(_RevealDarkModal):
         tier1_cache: Tier1PrefetchCache | None = None,
         on_translate_tier2_entry: Callable[[PlaylistEntry, str], LocalizedMetadataResult] | None = None,
         on_prefetch_tab_tier1: Callable[[list[PlaylistEntry], str, threading.Event], None] | None = None,
+        on_log: Callable[[str], None] | None = None,
+        on_open_console: Callable[[], object] | None = None,
     ) -> None:
         self._channel_base_url = (channel_base_url or "").strip() or None
         self._is_channel_root = bool(self._channel_base_url) or playlist_meta.playlist_kind == "channel_root"
@@ -2356,6 +2470,8 @@ class PlaylistSelectDialog(_RevealDarkModal):
         self._tier1_cache = tier1_cache
         self._on_translate_tier2_entry = on_translate_tier2_entry
         self._on_prefetch_tab_tier1 = on_prefetch_tab_tier1
+        self._on_log = on_log
+        self._on_open_console = on_open_console
         self._tab_prefetch_cancel = threading.Event()
         self._active_tab = initial_tab if initial_tab in CHANNEL_TABS else "videos"
         self._load_gen = 0
@@ -2376,6 +2492,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
         self._last_ctrl_a_serial: int = 0
         self._tab_used_tier2: dict[str, bool] = {}
         self._tab_localize_disabled_show_all: dict[str, bool] = {}
+        self._localize_cancel = threading.Event()
         self.localize_titles_enabled: bool = bool(initial_localize_titles)
 
         super().__init__(
@@ -2426,14 +2543,14 @@ class PlaylistSelectDialog(_RevealDarkModal):
             justify="left",
             wraplength=580,
         )
-        self.title_lbl.grid(row=row_idx, column=0, sticky="ew", padx=18, pady=(14, 8))
-        row_idx += 1
-
         self.tab_buttons: dict[str, ctk.CTkButton] = {}
         self._tab_bar: ctk.CTkFrame | None = None
         if self._channel_base_url:
+            self.title_lbl.grid(row=row_idx, column=0, sticky="ew", padx=18, pady=(14, 8))
+            row_idx += 1
             tab_bar = ctk.CTkFrame(self.card, fg_color="transparent")
             tab_bar.grid(row=row_idx, column=0, sticky="ew", padx=18, pady=(0, 8))
+            tab_bar.columnconfigure(len(CHANNEL_TABS), weight=1)
             self._tab_bar = tab_bar
             tab_label_keys = {
                 "videos": "dialog.playlist_select.tab_videos",
@@ -2453,6 +2570,46 @@ class PlaylistSelectDialog(_RevealDarkModal):
                 )
                 btn.grid(row=0, column=col_i, padx=(0, 6))
                 self.tab_buttons[tab_name] = btn
+            self.journal_btn = ctk.CTkButton(
+                tab_bar,
+                text=t("top.btn.console"),
+                height=32,
+                width=92,
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color="#FFFFFF",
+                font=ctk.CTkFont(size=12),
+                command=self._open_journal,
+            )
+            self.journal_btn.grid(row=0, column=len(CHANNEL_TABS), sticky="e")
+            row_idx += 1
+        else:
+            title_row = ctk.CTkFrame(self.card, fg_color="transparent")
+            title_row.grid(row=row_idx, column=0, sticky="ew", padx=18, pady=(14, 8))
+            title_row.columnconfigure(0, weight=1)
+            self.title_lbl.grid_forget()
+            self.title_lbl = ctk.CTkLabel(
+                title_row,
+                text=playlist_meta.title,
+                font=ctk.CTkFont(size=15, weight="bold"),
+                text_color=THEME["text"],
+                anchor="w",
+                justify="left",
+                wraplength=470,
+            )
+            self.title_lbl.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+            self.journal_btn = ctk.CTkButton(
+                title_row,
+                text=t("top.btn.console"),
+                height=30,
+                width=92,
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color="#FFFFFF",
+                font=ctk.CTkFont(size=12),
+                command=self._open_journal,
+            )
+            self.journal_btn.grid(row=0, column=1, sticky="ne")
             row_idx += 1
 
         toolbar = ctk.CTkFrame(self.card, fg_color="transparent")
@@ -3000,7 +3157,11 @@ class PlaylistSelectDialog(_RevealDarkModal):
                         or self._tier1_cache is not None
                     )
                 ):
-                    self._start_list_localization(tier1_only=False)
+                    tier1_only = (
+                        self._on_localize_entry is None
+                        and self._on_translate_tier2_entry is None
+                    )
+                    self._start_list_localization(tier1_only=tier1_only)
                 elif self._on_prefetch_tab_tier1 is not None and meta.entries:
                     self._start_tab_tier1_prefetch(list(meta.entries[:50]))
             elif kind == "localize_item":
@@ -3012,11 +3173,17 @@ class PlaylistSelectDialog(_RevealDarkModal):
                 self._localized_titles[key] = (new_title, tier_used)
                 if tab_name == self._active_tab and self.localize_var.get():
                     self._apply_row_title(key, new_title)
+            elif kind == "localize_progress":
+                _kind, lgen, done_cnt, total_cnt = item
+                if lgen != self._localize_gen or not self._localize_active:
+                    continue
+                self._set_localize_progress_label(done_cnt, total_cnt)
             elif kind == "localize_done":
                 _kind, lgen, tab_name, any_localized, used_tier2, rate_limit_hhmm = item
                 if lgen != self._localize_gen:
                     continue
                 self._localize_active = False
+                self._set_localize_progress_label(None, None)
                 if used_tier2:
                     self._tab_used_tier2[tab_name] = True
                 if rate_limit_hhmm and not any_localized:
@@ -3107,9 +3274,36 @@ class PlaylistSelectDialog(_RevealDarkModal):
             else:
                 self._selected_by_key.pop(key, None)
 
+    def _open_journal(self) -> None:
+        if getattr(self, "_used_tk_grab", False):
+            try:
+                self.grab_release()
+            except Exception:
+                pass
+        if self._on_open_console is not None:
+            self._on_open_console()
+
+    @staticmethod
+    def format_localize_progress_label(done: int | None = None, total: int | None = None) -> str:
+        """Return localized switch label, optionally with a percentage ticker."""
+        base = t("media.localize_titles_plural")
+        if done is None or total is None or total <= 0:
+            return base
+        pct = max(0, min(100, int(round((done / total) * 100))))
+        return f"{base} ({pct}%)"
+
+    def _set_localize_progress_label(self, done: int | None = None, total: int | None = None) -> None:
+        try:
+            if self.winfo_exists():
+                self.localize_switch.configure(text=self.format_localize_progress_label(done, total))
+        except Exception:
+            pass
+
     def _set_localize_switch_ui(self, *, enabled: bool, hint: str = "") -> None:
         try:
             self.localize_switch.configure(state="normal" if enabled else "disabled")
+            if not enabled:
+                self.localize_switch.configure(text=self.format_localize_progress_label(None, None))
             if hint:
                 self.localize_hint_lbl.configure(text=hint)
                 self.localize_hint_lbl.grid()
@@ -3257,16 +3451,26 @@ class PlaylistSelectDialog(_RevealDarkModal):
         # Instant batch pass on the Tk main thread: apply all cached results and Tier 1 HITs immediately.
         any_localized_sync = False
         used_tier2_sync = bool(self._tab_used_tier2.get(tab_name, False))
-        remaining: list[tuple[PlaylistEntry, bool]] = []
-        for entry in entries_snapshot:
+        tier1_sync_indices: list[int] = []
+        clean_sync_indices: list[int] = []
+        fallback_sync_indices: list[int] = []
+        remaining: list[tuple[int, PlaylistEntry, bool]] = []
+        for offset, entry in enumerate(entries_snapshot):
+            entry_idx = start + offset + 1
             key = self._entry_key(entry)
             orig = self._original_titles.get(key, entry.title)
             if key in self._localized_titles:
                 cached_title, cached_tier = self._localized_titles[key]
                 if cached_title and not _titles_equivalent(cached_title, orig):
                     any_localized_sync = True
-                    if cached_tier not in ("tier1", "original"):
+                    if cached_tier == "tier1":
+                        tier1_sync_indices.append(entry_idx)
+                    elif cached_tier in ("tier2_fallback", "tier3_fallback"):
                         used_tier2_sync = True
+                        fallback_sync_indices.append(entry_idx)
+                    elif cached_tier != "original":
+                        used_tier2_sync = True
+                        clean_sync_indices.append(entry_idx)
                     if self.localize_var.get():
                         self._apply_row_title(key, cached_title)
                 continue
@@ -3280,6 +3484,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
                     and not _titles_equivalent(t1_cached.title, orig)
                 ):
                     self._localized_titles[key] = (t1_cached.title, "tier1")
+                    tier1_sync_indices.append(entry_idx)
                     any_localized_sync = True
                     if self.localize_var.get():
                         self._apply_row_title(key, t1_cached.title)
@@ -3289,74 +3494,170 @@ class PlaylistSelectDialog(_RevealDarkModal):
                         self._on_translate_tier2_entry is not None
                         or self._on_localize_entry is not None
                     ):
-                        remaining.append((entry, True))
+                        remaining.append((entry_idx, entry, True))
                     continue
             if tier1_only:
                 if self._on_check_tier1_entry is not None:
-                    remaining.append((entry, False))
+                    remaining.append((entry_idx, entry, False))
             elif self._on_localize_entry is not None:
-                remaining.append((entry, False))
+                remaining.append((entry_idx, entry, False))
 
         if used_tier2_sync:
             self._tab_used_tier2[tab_name] = True
 
         self._localize_gen += 1
+        self._localize_cancel.set()
+        self._localize_cancel = threading.Event()
+        cancel_ev = self._localize_cancel
         lgen = self._localize_gen
         if not remaining:
             self._localize_active = False
+            if self._on_log is not None and (tier1_sync_indices or clean_sync_indices or fallback_sync_indices):
+                self._on_log(
+                    format_translation_summary(
+                        tier1_indices=tier1_sync_indices,
+                        clean_indices=clean_sync_indices,
+                        fallback_indices=fallback_sync_indices,
+                    )
+                )
             return
 
         self._localize_active = True
+        page_total = len(entries_snapshot)
+        initial_done = page_total - len(remaining)
+        self._set_localize_progress_label(initial_done, page_total)
+        if self._on_log is not None:
+            page_num = self._current_page + 1
+            total_pages = max(1, self.total_pages)
+            self._on_log("-" * 60)
+            self._on_log(
+                f"[translate] Page {page_num}/{total_pages} (#{start + 1}–#{end}) started"
+            )
         self._ensure_poll_timer()
+
+        def _invoke_loc(fn, entry_obj: PlaylistEntry, target_lang: str, idx: int):
+            try:
+                return fn(entry_obj, target_lang, cancel_ev, idx)
+            except TypeError:
+                try:
+                    return fn(entry_obj, target_lang, cancel_ev)
+                except TypeError:
+                    return fn(entry_obj, target_lang)
 
         def work() -> None:
             any_localized = any_localized_sync
             used_tier2 = used_tier2_sync
             rate_limit_hhmm: str | None = None
-            for entry, skip_tier1 in remaining:
-                if self._destroyed or lgen != self._localize_gen:
+            tier1_ids = list(tier1_sync_indices)
+            clean_ids = list(clean_sync_indices)
+            fallback_ids = list(fallback_sync_indices)
+            failed_ids: list[int] = []
+            skipped_ids: list[int] = []
+
+            def _emit_summary() -> None:
+                if self._on_log is None:
+                    return
+                if not (tier1_ids or clean_ids or fallback_ids or failed_ids or skipped_ids):
+                    return
+                self._on_log(
+                    format_translation_summary(
+                        tier1_indices=tier1_ids,
+                        clean_indices=clean_ids,
+                        fallback_indices=fallback_ids,
+                        failed_indices=failed_ids,
+                        skipped_indices=skipped_ids,
+                    )
+                )
+
+            def _record_result(idx: int, tier_used: str, changed: bool) -> None:
+                if not changed or tier_used == "original":
+                    failed_ids.append(idx)
+                elif tier_used == "tier1":
+                    tier1_ids.append(idx)
+                elif tier_used in ("tier2_fallback", "tier3_fallback"):
+                    fallback_ids.append(idx)
+                else:
+                    clean_ids.append(idx)
+
+            for pos, (entry_idx, entry, skip_tier1) in enumerate(remaining):
+                if self._destroyed or lgen != self._localize_gen or cancel_ev.is_set():
+                    skipped_ids.extend(r_idx for r_idx, _e, _s in remaining[pos:])
+                    _emit_summary()
                     return
                 key = self._entry_key(entry)
                 orig = self._original_titles.get(key, entry.title)
                 try:
                     if skip_tier1:
                         if self._on_translate_tier2_entry is not None:
-                            res = self._on_translate_tier2_entry(entry, lang)
+                            res = _invoke_loc(self._on_translate_tier2_entry, entry, lang, entry_idx)
                         else:
-                            res = self._on_localize_entry(entry, lang) if self._on_localize_entry is not None else None
+                            res = _invoke_loc(self._on_localize_entry, entry, lang, entry_idx) if self._on_localize_entry is not None else None
+                        if cancel_ev.is_set() or self._destroyed or lgen != self._localize_gen:
+                            skipped_ids.extend(r_idx for r_idx, _e, _s in remaining[pos:])
+                            _emit_summary()
+                            return
                         if res is not None:
                             tier_used = str(res.tier_used or "original")
                             if tier_used not in ("tier1", "original"):
                                 used_tier2 = True
-                            if res.title and res.title.strip().casefold() != orig.strip().casefold():
+                            changed = bool(res.title and res.title.strip().casefold() != orig.strip().casefold())
+                            _record_result(entry_idx, tier_used, changed)
+                            if changed:
                                 any_localized = True
                                 self._result_queue.put(("localize_item", lgen, tab_name, key, res.title, tier_used))
                             if res.rate_limited_until:
                                 rate_limit_hhmm = res.rate_limited_until
+                                skipped_ids.extend(r_idx for r_idx, _e, _s in remaining[pos + 1 :])
                                 break
+                        else:
+                            failed_ids.append(entry_idx)
                     elif tier1_only:
                         if self._on_check_tier1_entry is None:
                             continue
                         t1_title, _t1_thumb = self._on_check_tier1_entry(entry, lang)
-                        if t1_title and t1_title.strip().casefold() != orig.strip().casefold():
+                        if cancel_ev.is_set() or self._destroyed or lgen != self._localize_gen:
+                            skipped_ids.extend(r_idx for r_idx, _e, _s in remaining[pos:])
+                            _emit_summary()
+                            return
+                        changed = bool(t1_title and t1_title.strip().casefold() != orig.strip().casefold())
+                        if changed:
+                            tier1_ids.append(entry_idx)
                             any_localized = True
                             self._result_queue.put(("localize_item", lgen, tab_name, key, t1_title, "tier1"))
+                        else:
+                            failed_ids.append(entry_idx)
                     else:
                         if self._on_localize_entry is None:
                             continue
-                        res = self._on_localize_entry(entry, lang)
+                        res = _invoke_loc(self._on_localize_entry, entry, lang, entry_idx)
+                        if cancel_ev.is_set() or self._destroyed or lgen != self._localize_gen:
+                            skipped_ids.extend(r_idx for r_idx, _e, _s in remaining[pos:])
+                            _emit_summary()
+                            return
                         if res is not None:
                             tier_used = str(res.tier_used or "original")
                             if tier_used not in ("tier1", "original"):
                                 used_tier2 = True
-                            if res.title and res.title.strip().casefold() != orig.strip().casefold():
+                            changed = bool(res.title and res.title.strip().casefold() != orig.strip().casefold())
+                            _record_result(entry_idx, tier_used, changed)
+                            if changed:
                                 any_localized = True
                                 self._result_queue.put(("localize_item", lgen, tab_name, key, res.title, tier_used))
                             if res.rate_limited_until:
                                 rate_limit_hhmm = res.rate_limited_until
+                                skipped_ids.extend(r_idx for r_idx, _e, _s in remaining[pos + 1 :])
                                 break
+                        else:
+                            failed_ids.append(entry_idx)
                 except Exception:
+                    failed_ids.append(entry_idx)
                     continue
+                finally:
+                    if not (cancel_ev.is_set() or self._destroyed or lgen != self._localize_gen):
+                        self._result_queue.put(("localize_progress", lgen, initial_done + pos + 1, page_total))
+            _emit_summary()
+            if cancel_ev.is_set() or self._destroyed or lgen != self._localize_gen:
+                return
             self._result_queue.put(("localize_done", lgen, tab_name, any_localized, used_tier2, rate_limit_hhmm))
 
         threading.Thread(target=work, daemon=True).start()
@@ -3371,16 +3672,18 @@ class PlaylistSelectDialog(_RevealDarkModal):
         self.localize_titles_enabled = enabled
         if not enabled:
             self._localize_gen += 1
+            self._localize_cancel.set()
             self._localize_active = False
+            self._set_localize_progress_label(None, None)
             self._revert_visible_titles()
             return
-        if (
+        has_tier2 = (
             self._on_localize_entry is not None
             or self._on_translate_tier2_entry is not None
-            or self._tier1_cache is not None
-        ):
+        )
+        if has_tier2:
             self._start_list_localization(tier1_only=False)
-        elif self._on_check_tier1_entry is not None:
+        elif self._on_check_tier1_entry is not None or self._tier1_cache is not None:
             self._start_list_localization(tier1_only=True)
 
     def _clear_scroll_widgets(self) -> None:
@@ -3717,8 +4020,10 @@ class PlaylistSelectDialog(_RevealDarkModal):
             and not self._localize_blocked_by_cooldown
             and not self._tab_localize_disabled_show_all.get(self._active_tab, False)
         ):
-            t_state = self._tab_state.get(self._active_tab) or {}
-            tier1_only = bool(t_state.get("loaded_all")) or (self._on_localize_entry is None)
+            tier1_only = (
+                self._on_localize_entry is None
+                and self._on_translate_tier2_entry is None
+            )
             self._start_list_localization(tier1_only=tier1_only)
 
     def prev_page(self) -> None:
@@ -3787,14 +4092,8 @@ class PlaylistSelectDialog(_RevealDarkModal):
 
         target_url = str(state.get("url") or self._playlist_meta.url)
         tab_name = self._active_tab
-        if self._tab_used_tier2.get(tab_name, False):
-            self._localize_gen += 1
-            self._localize_active = False
-            self._tab_localize_disabled_show_all[tab_name] = True
-            self.localize_var.set(False)
-            self.localize_titles_enabled = False
-            self._set_localize_switch_ui(enabled=False, hint="")
-            self._revert_visible_titles()
+        # Do not lock/disable localization after Show all: list is paginated to 50 items per page,
+        # so active localization safely translates only the visible page on demand.
         self._load_gen += 1
         gen = self._load_gen
         self._sync_selection_memory()
@@ -3912,6 +4211,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
     def _finish(self, result: str) -> None:
         self._load_gen += 1
         self._localize_gen += 1
+        self._localize_cancel.set()
         self._localize_active = False
         self._cancel_tab_prefetch()
         self._cancel_poll_timer()
@@ -3926,6 +4226,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
     def destroy(self) -> None:
         self._load_gen += 1
         self._localize_gen += 1
+        self._localize_cancel.set()
         self._localize_active = False
         self._cancel_tab_prefetch()
         self._cancel_poll_timer()

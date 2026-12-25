@@ -681,6 +681,7 @@ class MediaCard(ctk.CTkFrame):
         on_add_playlist_batch: Callable[[list[PlaylistEntry], dict], None] | None = None,
         on_skip_playlist_item: Callable[[], None] | None = None,
         on_exit_playlist: Callable[[], None] | None = None,
+        on_apply_channel_remaining: Callable[[], None] | None = None,
         tier1_cache: Tier1PrefetchCache | None = None,
     ) -> None:
         super().__init__(master, fg_color=THEME["surface"], corner_radius=12,
@@ -693,8 +694,10 @@ class MediaCard(ctk.CTkFrame):
         self.on_add_playlist_batch = on_add_playlist_batch
         self.on_skip_playlist_item = on_skip_playlist_item
         self.on_exit_playlist = on_exit_playlist
+        self.on_apply_channel_remaining = on_apply_channel_remaining
         self._playlist_wizard_step: tuple[int, int] | None = None
         self._playlist_wizard_has_next: bool = False
+        self._playlist_wizard_allow_apply_remaining: bool = False
         self.meta: VideoMetadata | None = None
         self._token = 0
         self._state = "idle"
@@ -895,8 +898,12 @@ class MediaCard(ctk.CTkFrame):
         if lbl is not None:
             lbl.configure(wraplength=530)
         opts.bind("<Configure>", self._sync_switch_wraplength, add="+")
+        action_col = ctk.CTkFrame(opts, fg_color="transparent")
+        action_col.grid(row=1, column=3, rowspan=2, sticky="nsew", padx=(14, 0), pady=(2, 0))
+        action_col.columnconfigure(0, weight=1)
+        action_col.rowconfigure(0, weight=1)
         self.add_btn = ctk.CTkButton(
-            opts,
+            action_col,
             text=t("media.btn.download"),
             height=94,
             width=196,
@@ -909,7 +916,7 @@ class MediaCard(ctk.CTkFrame):
             font=ctk.CTkFont(size=15, weight="bold"),
             command=self._add,
         )
-        self.add_btn.grid(row=1, column=3, rowspan=2, sticky="nsew", padx=(14, 0), pady=(2, 0))
+        self.add_btn.grid(row=0, column=0, sticky="nsew")
         add_lbl = getattr(self.add_btn, "_text_label", None)
         if add_lbl is not None:
             try:
@@ -919,6 +926,28 @@ class MediaCard(ctk.CTkFrame):
         self.download_btn = self.add_btn
         self._download_tooltip = _HoverTooltip(self.download_btn)
         self._download_tooltip.set_text("Ctrl+Enter")
+        self.apply_remaining_btn = ctk.CTkButton(
+            action_col,
+            text=t("media.btn.apply_remaining"),
+            height=38,
+            width=196,
+            corner_radius=8,
+            state="disabled",
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            text_color="#FFFFFF",
+            text_color_disabled=THEME["text_muted"],
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._on_apply_remaining_clicked,
+        )
+        self.apply_remaining_btn.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        apply_lbl = getattr(self.apply_remaining_btn, "_text_label", None)
+        if apply_lbl is not None:
+            try:
+                apply_lbl.configure(wraplength=176, justify="center")
+            except Exception:
+                pass
+        self.apply_remaining_btn.grid_remove()
         self._refresh_localize_availability()
 
     # ------------------------------------------------------------------ state
@@ -1460,6 +1489,7 @@ class MediaCard(ctk.CTkFrame):
         self.mkv_switch.configure(text=t("media.compat_mode"))
         self.localize_title_switch.configure(text=self._localize_switch_label())
         self.sponsorblock_switch.configure(text=t("media.remove_ads"))
+        self.apply_remaining_btn.configure(text=t("media.btn.apply_remaining"))
         self._update_add_state()
         self._skip_tooltip.set_text(t("media.tooltip.skip_video"))
         if self._playlist_wizard_step is not None:
@@ -1583,13 +1613,14 @@ class MediaCard(ctk.CTkFrame):
         )
 
     def _update_add_state(self) -> None:
-        ok = (
+        base_ok = (
             self.meta is not None
             and bool(self.meta.video_options)
             and self._engine_ready
             and not self.is_fetching
             and not self._is_localizing
         )
+        ok = base_ok
         if ok and not self.meta.is_playlist and self._is_duplicate_job is not None:
             candidate = self.build_current_job()
             if candidate is not None and self._is_duplicate_job(candidate):
@@ -1619,12 +1650,45 @@ class MediaCard(ctk.CTkFrame):
                 text_color="#FFFFFF",
                 text_color_disabled=THEME["text_muted"],
             )
+        show_apply = (
+            self._playlist_wizard_step is not None
+            and self._playlist_wizard_allow_apply_remaining
+            and self._playlist_wizard_has_next
+        )
+        if show_apply:
+            self.add_btn.configure(height=56)
+            self.apply_remaining_btn.grid()
+            if base_ok:
+                self.apply_remaining_btn.configure(
+                    state="normal",
+                    fg_color=THEME["secondary"],
+                    hover_color=THEME["secondary_hover"],
+                    text_color="#FFFFFF",
+                )
+            else:
+                self.apply_remaining_btn.configure(
+                    state="disabled",
+                    fg_color=THEME["secondary"],
+                    hover_color=THEME["secondary"],
+                    text_color="#FFFFFF",
+                    text_color_disabled=THEME["text_muted"],
+                )
+        else:
+            self.apply_remaining_btn.grid_remove()
+            self.add_btn.configure(height=94)
 
-    def set_playlist_wizard_state(self, current: int | None, total: int | None) -> None:
+    def set_playlist_wizard_state(
+        self,
+        current: int | None,
+        total: int | None,
+        *,
+        allow_apply_remaining: bool = False,
+    ) -> None:
         """Toggle Individual-mode playlist wizard controls (skip button, 1 / N badge, Next label)."""
         if current is not None and total is not None and total > 0:
             self._playlist_wizard_step = (current, total)
             self._playlist_wizard_has_next = current < total
+            self._playlist_wizard_allow_apply_remaining = bool(allow_apply_remaining)
             self.playlist_progress_lbl.configure(text=f"{current} / {total}")
             self.playlist_progress_lbl.grid()
             self.skip_btn.configure(state="normal")
@@ -1635,6 +1699,7 @@ class MediaCard(ctk.CTkFrame):
         else:
             self._playlist_wizard_step = None
             self._playlist_wizard_has_next = False
+            self._playlist_wizard_allow_apply_remaining = False
             self.playlist_progress_lbl.grid_remove()
             self.skip_btn.grid_remove()
             self._skip_tooltip.hide()
@@ -1642,6 +1707,12 @@ class MediaCard(ctk.CTkFrame):
                 t("queue.btn.cancel") if self.is_fetching else t("media.tooltip.reset")
             )
         self._update_add_state()
+
+    def _on_apply_remaining_clicked(self) -> None:
+        if self.is_fetching or self._is_localizing or self.meta is None:
+            return
+        if self.on_apply_channel_remaining is not None:
+            self.on_apply_channel_remaining()
 
     def _on_skip_clicked(self) -> None:
         if self.on_skip_playlist_item is not None:
@@ -1717,6 +1788,8 @@ class MediaCard(ctk.CTkFrame):
         self._reset_tooltip.set_text(t("media.tooltip.reset"))
         self._playlist_wizard_step = None
         self._playlist_wizard_has_next = False
+        self._playlist_wizard_allow_apply_remaining = False
+        self.apply_remaining_btn.grid_remove()
         self.skip_btn.grid_remove()
         self._skip_tooltip.hide()
         self.playlist_progress_lbl.grid_remove()

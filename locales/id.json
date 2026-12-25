@@ -340,5 +340,9 @@
   "log.bridge_version_mismatch": "[bridge] Bridge StreamGrab v{current} tidak cocok dengan YT-Sniper v{required}.",
   "dialog.bridge.title": "Bridge StreamGrab",
   "dialog.bridge.streamgrab_outdated": "bridge.json telah diperbarui, tetapi ekstensi StreamGrab Anda (v{current}) lebih lama dari yang diperlukan (v{required}). Harap perbarui dan muat ulang StreamGrab.",
-  "dialog.bridge.version_mismatch": "bridge.json telah diperbarui, tetapi protokol bridge StreamGrab Anda (v{current}) tidak cocok dengan YT-Sniper (v{required}). Harap perbarui StreamGrab."
+  "dialog.bridge.version_mismatch": "bridge.json telah diperbarui, tetapi protokol bridge StreamGrab Anda (v{current}) tidak cocok dengan YT-Sniper (v{required}). Harap perbarui StreamGrab.",
+  "media.btn.apply_remaining": "Terapkan ke sisa yang dipilih",
+  "queue.log.confirm_clear": "Konfirmasi?",
+  "queue.log.cleared": "Dibersihkan!",
+  "queue.log.clear_confirm": "Konfirmasi"
 }

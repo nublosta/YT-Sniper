@@ -194,8 +194,51 @@ _MODAL_LOCK_ATTR = "_modal_block_depth"
 _MODAL_OVERLAY_ATTR = "_modal_block_overlay"
 
 
+_MODAL_BLOCK_CLICK_SEQS = (
+    "<Button-1>",
+    "<Button-2>",
+    "<Button-3>",
+    "<Double-Button-1>",
+    "<Double-Button-2>",
+    "<Double-Button-3>",
+)
+_MODAL_BLOCK_SILENT_SEQS = (
+    "<ButtonRelease-1>",
+    "<ButtonRelease-2>",
+    "<ButtonRelease-3>",
+    "<B1-Motion>",
+    "<B2-Motion>",
+    "<B3-Motion>",
+    "<Motion>",
+    "<Enter>",
+    "<Leave>",
+    "<MouseWheel>",
+    "<KeyPress>",
+    "<KeyRelease>",
+)
+
+
+def _iter_window_widgets(root: tk.Misc) -> list[tk.Misc]:
+    """Return root and all descendant widgets within the same toplevel window."""
+    widgets: list[tk.Misc] = []
+    stack: list[tk.Misc] = [root]
+    while stack:
+        node = stack.pop()
+        widgets.append(node)
+        try:
+            children = node.winfo_children()
+        except Exception:
+            continue
+        for child in children:
+            # Skip child Toplevel windows so separate dialogs remain interactive.
+            if isinstance(child, tk.Toplevel):
+                continue
+            stack.append(child)
+    return widgets
+
+
 def _show_modal_overlay(parent: tk.Misc) -> None:
-    """Place a lightweight event-eating overlay across the main window without OS disabling."""
+    """Block mouse and keyboard events on parent without obscuring its UI."""
     if parent is None:
         return
     try:
@@ -203,16 +246,17 @@ def _show_modal_overlay(parent: tk.Misc) -> None:
             return
         existing = getattr(parent, _MODAL_OVERLAY_ATTR, None)
         if existing is not None:
-            try:
-                if existing.winfo_exists():
-                    existing.place(relx=0, rely=0, relwidth=1, relheight=1)
-                    existing.lift()
-                    return
-            except Exception:
-                pass
-        overlay = tk.Frame(parent, bg=THEME["bg"], bd=0, highlightthickness=0)
+            return
+        tag = f"_yt_modal_block_{id(parent)}"
 
         def _block_click(_e=None) -> str:
+            try:
+                active = getattr(parent, "_active_modal", None)
+                if active is not None and active.winfo_exists():
+                    active.lift()
+                    active.focus_force()
+            except Exception:
+                pass
             try:
                 parent.bell()
             except Exception:
@@ -222,34 +266,49 @@ def _show_modal_overlay(parent: tk.Misc) -> None:
         def _block_event(_e=None) -> str:
             return "break"
 
-        for seq in ("<Button-1>", "<Button-2>", "<Button-3>"):
-            overlay.bind(seq, _block_click)
-        for seq in ("<MouseWheel>", "<Key>"):
-            overlay.bind(seq, _block_event)
-        overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
-        overlay.lift()
-        setattr(parent, _MODAL_OVERLAY_ATTR, overlay)
+        for seq in _MODAL_BLOCK_CLICK_SEQS:
+            parent.bind_class(tag, seq, _block_click)
+        for seq in _MODAL_BLOCK_SILENT_SEQS:
+            parent.bind_class(tag, seq, _block_event)
+
+        saved: list[tuple[tk.Misc, tuple[str, ...]]] = []
+        for widget in _iter_window_widgets(parent):
+            try:
+                tags = widget.bindtags()
+                if tag not in tags:
+                    saved.append((widget, tags))
+                    widget.bindtags((tag,) + tags)
+            except Exception:
+                pass
+
+        setattr(parent, _MODAL_OVERLAY_ATTR, (tag, saved))
     except Exception:
         pass
 
 
 def _hide_modal_overlay(parent: tk.Misc) -> None:
-    """Remove and destroy the main window modal-blocking overlay."""
+    """Restore parent widget bindtags and remove modal-blocking bindings."""
     if parent is None:
         return
-    overlay = getattr(parent, _MODAL_OVERLAY_ATTR, None)
+    state = getattr(parent, _MODAL_OVERLAY_ATTR, None)
     try:
         setattr(parent, _MODAL_OVERLAY_ATTR, None)
     except Exception:
         pass
-    if overlay is None:
+    if state is None:
         return
-    try:
-        if overlay.winfo_exists():
-            overlay.place_forget()
-            overlay.destroy()
-    except Exception:
-        pass
+    tag, saved = state
+    for widget, tags in saved:
+        try:
+            if widget.winfo_exists():
+                widget.bindtags(tags)
+        except Exception:
+            pass
+    for seq in _MODAL_BLOCK_CLICK_SEQS + _MODAL_BLOCK_SILENT_SEQS:
+        try:
+            parent.bind_class(tag, seq, "")
+        except Exception:
+            pass
 
 
 class DarkModal(ctk.CTkToplevel):
@@ -358,6 +417,11 @@ class DarkModal(ctk.CTkToplevel):
         self._overlay_parent_blocked = False
         self._used_tk_grab = False
         parent = self.master
+        # Hide any active tooltips on parent before blocking its events.
+        try:
+            _HoverTooltip.hide_for_parent(parent)
+        except Exception:
+            pass
         # On Windows, keep the main window enabled at the OS level and block its content
         # with an in-window overlay so Journal / Tools & Cookies stay smooth and interactive.
         if sys.platform == "win32" and parent is not None:

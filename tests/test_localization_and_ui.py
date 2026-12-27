@@ -11191,6 +11191,76 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertIn(key, data, f"{key} missing in {code}.json")
                 self.assertTrue(str(data[key]).strip())
 
+    def test_media_dropdown_prefers_downward_and_clamps_height(self) -> None:
+        from types import SimpleNamespace
+        from yt_sniper.ui.media_card import _MediaDropdownBase
+
+        idle_calls: list[str] = []
+        placed: list[tuple[float, float]] = []
+        configured: list[tuple[int, int]] = []
+        lifted: list[bool] = []
+
+        def make_fake_dd(btn_y: int, btn_h: int, root_h: int, scale: float = 1.0):
+            root = SimpleNamespace(
+                winfo_rootx=lambda: 100,
+                winfo_rooty=lambda: 100,
+                winfo_width=lambda: 900,
+                winfo_height=lambda: root_h,
+                winfo_x=lambda: 100,
+                winfo_y=lambda: 100,
+                update_idletasks=lambda: idle_calls.append("root"),
+            )
+            popup = SimpleNamespace(
+                configure=lambda width, height: configured.append((width, height)),
+                place=lambda x, y: placed.append((x, y)),
+                lift=lambda: lifted.append(True),
+                place_forget=lambda: None,
+                winfo_exists=lambda: True,
+            )
+            dd = SimpleNamespace(
+                _ensure_root_bindings=lambda _r: None,
+                _get_scale=lambda: scale,
+                close_popup=lambda: None,
+                _cached_size=(0, 0),
+                _is_open=False,
+                _open_root_geom=None,
+                _popup=popup,
+                winfo_toplevel=lambda: root,
+                winfo_rootx=lambda: 150,
+                winfo_rooty=lambda: 100 + btn_y,
+                winfo_height=lambda: btn_h,
+                update_idletasks=lambda: idle_calls.append("btn"),
+            )
+            return dd, popup
+
+        prev_active = _MediaDropdownBase._active_instance
+        _MediaDropdownBase._active_instance = None
+        try:
+            # 1) Tight below (200 px available >= 120 px): stays BELOW and clamps height instead of flipping up
+            dd1, p1 = make_fake_dd(btn_y=360, btn_h=32, root_h=608, scale=1.0)
+            _MediaDropdownBase._place_popup(dd1, p1, 260, 296)
+            self.assertEqual(idle_calls, ["btn", "root"])
+            self.assertEqual(placed[-1], (50.0, 396.0))
+            self.assertEqual(configured[-1], (260, 200))
+            self.assertTrue(lifted[-1])
+
+            # 2) Genuinely cramped below (80 px available < 120 px) with ample room above: flips UPWARD
+            idle_calls.clear()
+            dd2, p2 = make_fake_dd(btn_y=512, btn_h=32, root_h=636, scale=1.0)
+            _MediaDropdownBase._place_popup(dd2, p2, 260, 240)
+            self.assertEqual(idle_calls, ["btn", "root"])
+            self.assertEqual(placed[-1], (50.0, 268.0))
+            self.assertEqual(configured[-1], (260, 240))
+
+            # 3) Plenty of room below: stays below with full logical height
+            idle_calls.clear()
+            dd3, p3 = make_fake_dd(btn_y=200, btn_h=32, root_h=700, scale=1.0)
+            _MediaDropdownBase._place_popup(dd3, p3, 260, 296)
+            self.assertEqual(placed[-1], (50.0, 236.0))
+            self.assertEqual(configured[-1], (260, 296))
+        finally:
+            _MediaDropdownBase._active_instance = prev_active
+
 
 if __name__ == "__main__":
     unittest.main()

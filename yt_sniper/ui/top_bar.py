@@ -17,6 +17,9 @@ from ..i18n import SUPPORTED_LANGUAGES, code_from_label, get_language_label, t
 class _HoverTooltip:
     """Lightweight borderless tooltip shown below a widget on mouse hover."""
 
+    _active_tips: set[_HoverTooltip] = set()
+    _bound_roots: set[int] = set()
+
     def __init__(
         self,
         widget: tk.Misc,
@@ -25,25 +28,118 @@ class _HoverTooltip:
         extra_widgets: tuple[tk.Misc, ...] = (),
     ) -> None:
         self._widget = widget
+        self._extra_widgets = tuple(extra_widgets)
         self._text = ""
         self._wraplength = wraplength
         self._bounds_widget = bounds_widget
         self._win: tk.Toplevel | None = None
+        self._poll_after_id: str | None = None
         self._last_geometry: tuple[int, int, int, int] | None = None
-        for target in (widget, *extra_widgets):
+        self._hover_targets: tuple[tk.Misc, ...] = (widget, *self._extra_widgets)
+        for target in self._hover_targets:
             target.bind("<Enter>", self._show, add="+")
             target.bind("<Leave>", self.hide, add="+")
             target.bind("<ButtonPress>", self.hide, add="+")
+            target.bind("<Button-1>", self.hide, add="+")
             target.bind("<Destroy>", self.hide, add="+")
+            # CustomTkinter buttons/labels dispatch clicks to internal canvas/label children.
+            for attr in ("_canvas", "_text_label", "_image_label"):
+                child = getattr(target, attr, None)
+                if child is not None:
+                    try:
+                        child.bind("<ButtonPress>", self.hide, add="+")
+                        child.bind("<Button-1>", self.hide, add="+")
+                    except Exception:
+                        pass
+
+    @classmethod
+    def _ensure_root_bindings(cls, widget: tk.Misc) -> None:
+        try:
+            root = widget.winfo_toplevel()
+        except Exception:
+            return
+        rid = id(root)
+        if rid in cls._bound_roots:
+            return
+        cls._bound_roots.add(rid)
+        try:
+            root.bind("<FocusOut>", lambda _e, r=root: cls.hide_for_parent(r), add="+")
+            root.bind("<Unmap>", lambda _e, r=root: cls.hide_for_parent(r), add="+")
+        except Exception:
+            cls._bound_roots.discard(rid)
+
+    @classmethod
+    def hide_for_parent(cls, parent: tk.Misc | None = None) -> None:
+        """Hide all active tooltips belonging to parent (or all if parent is None)."""
+        for tip in list(cls._active_tips):
+            if parent is not None:
+                try:
+                    if tip._widget.winfo_toplevel() is not parent:
+                        continue
+                except Exception:
+                    pass
+            tip.hide()
 
     def set_text(self, text: str) -> None:
         self._text = text
+
+    def _pointer_over_target(self) -> bool:
+        try:
+            px, py = self._widget.winfo_pointerxy()
+        except Exception:
+            return False
+        for target in self._hover_targets:
+            try:
+                if not target.winfo_exists() or not target.winfo_ismapped():
+                    continue
+                x1 = target.winfo_rootx()
+                y1 = target.winfo_rooty()
+                x2 = x1 + target.winfo_width()
+                y2 = y1 + target.winfo_height()
+                if x1 <= px <= x2 and y1 <= py <= y2:
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _check_still_valid(self) -> None:
+        self._poll_after_id = None
+        if self._win is None:
+            return
+        try:
+            if not self._widget.winfo_exists() or not self._widget.winfo_ismapped():
+                self.hide()
+                return
+            root = self._widget.winfo_toplevel()
+            if not root.winfo_exists() or not root.winfo_viewable():
+                self.hide()
+                return
+            if int(getattr(root, "_modal_block_depth", 0)) > 0:
+                self.hide()
+                return
+            if root.focus_displayof() is None:
+                self.hide()
+                return
+        except Exception:
+            self.hide()
+            return
+        if not self._pointer_over_target():
+            self.hide()
+            return
+        try:
+            self._poll_after_id = self._widget.after(120, self._check_still_valid)
+        except Exception:
+            self.hide()
 
     def _show(self, _event=None) -> None:
         if not self._text:
             return
         self.hide()
         try:
+            root = self._widget.winfo_toplevel()
+            if int(getattr(root, "_modal_block_depth", 0)) > 0:
+                return
+            self._ensure_root_bindings(self._widget)
             win = tk.Toplevel(self._widget)
             win.wm_overrideredirect(True)
             win.attributes("-topmost", True)
@@ -84,10 +180,20 @@ class _HoverTooltip:
             win.wm_geometry(f"+{x}+{y}")
             self._last_geometry = (x, y, tip_w, tip_h)
             self._win = win
+            _HoverTooltip._active_tips.add(self)
+            self._poll_after_id = self._widget.after(120, self._check_still_valid)
         except Exception:
             self._win = None
+            _HoverTooltip._active_tips.discard(self)
 
     def hide(self, _event=None) -> None:
+        if self._poll_after_id is not None:
+            try:
+                self._widget.after_cancel(self._poll_after_id)
+            except Exception:
+                pass
+            self._poll_after_id = None
+        _HoverTooltip._active_tips.discard(self)
         if self._win is not None:
             try:
                 if self._win.winfo_exists():

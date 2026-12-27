@@ -257,24 +257,52 @@ class _MediaDropdownBase(ctk.CTkButton):
         active = _MediaDropdownBase._active_instance
         if active is not None and active is not self:
             active.close_popup()
+
+        try:
+            self.update_idletasks()
             root.update_idletasks()
+        except Exception:
+            pass
 
         scale = self._get_scale()
-        if (logical_w, logical_h) != self._cached_size:
-            popup.configure(width=logical_w, height=logical_h)
-            self._cached_size = (logical_w, logical_h)
+        gap = int(round(4 * scale))
+        margin = int(round(8 * scale))
+        bottom_pad = int(round(12 * scale))
+        min_down_px = int(round(120 * scale))
+
+        btn_y = self.winfo_rooty() - root.winfo_rooty()
+        px_x = self.winfo_rootx() - root.winfo_rootx()
+        px_y = btn_y + self.winfo_height() + gap
+        root_w = root.winfo_width()
+        root_h = root.winfo_height()
 
         px_w = int(round(logical_w * scale))
         px_h = int(round(logical_h * scale))
-        px_x = self.winfo_rootx() - root.winfo_rootx()
-        px_y = self.winfo_rooty() - root.winfo_rooty() + self.winfo_height() + int(round(4 * scale))
-        root_w = root.winfo_width()
-        root_h = root.winfo_height()
-        margin = int(round(8 * scale))
+        eff_logical_h = logical_h
+
+        # Prefer opening downward and clamping height to the remaining window space
+        # so the dropdown does not cover the URL bar or thumbnail above.
+        if root_h > 0 and px_y + px_h > root_h - bottom_pad:
+            avail_below = root_h - bottom_pad - px_y
+            if avail_below >= min_down_px:
+                px_h = avail_below
+                eff_logical_h = max(1, int(avail_below / scale))
+            else:
+                avail_above = max(0, btn_y - gap - margin)
+                if avail_above > avail_below:
+                    px_h = min(px_h, avail_above)
+                    eff_logical_h = max(1, int(px_h / scale))
+                    px_y = max(margin, btn_y - px_h - gap)
+                elif avail_below > 0:
+                    px_h = avail_below
+                    eff_logical_h = max(1, int(avail_below / scale))
+
+        if (logical_w, eff_logical_h) != self._cached_size:
+            popup.configure(width=logical_w, height=eff_logical_h)
+            self._cached_size = (logical_w, eff_logical_h)
+
         if root_w > 0 and px_x + px_w > root_w - margin:
             px_x = max(margin, root_w - px_w - margin)
-        if root_h > 0 and px_y + px_h > root_h - margin:
-            px_y = max(margin, self.winfo_rooty() - root.winfo_rooty() - px_h - int(round(4 * scale)))
 
         self._open_root_geom = (root.winfo_x(), root.winfo_y(), root.winfo_width(), root.winfo_height())
         self._is_open = True

@@ -344,5 +344,11 @@
   "media.btn.apply_remaining": "Apply to Remaining Selected",
   "queue.log.confirm_clear": "Confirm?",
   "queue.log.cleared": "Cleared!",
-  "queue.log.clear_confirm": "Confirm"
+  "queue.log.clear_confirm": "Confirm",
+  "queue.log.export": "Export",
+  "queue.log.export_log": "As .log",
+  "queue.log.export_txt": "As .txt",
+  "queue.log.exported": "Exported!",
+  "queue.log.export_failed": "Export failed",
+  "queue.log.export_dialog_title": "Export Journal"
 }

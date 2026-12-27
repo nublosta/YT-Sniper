@@ -344,5 +344,11 @@
   "media.btn.apply_remaining": "बाकी चयनित पर लागू करें",
   "queue.log.confirm_clear": "पुष्टि करें?",
   "queue.log.cleared": "साफ़ हो गया!",
-  "queue.log.clear_confirm": "पुष्टि करें"
+  "queue.log.clear_confirm": "पुष्टि करें",
+  "queue.log.export": "निर्यात करें",
+  "queue.log.export_log": ".log के रूप में",
+  "queue.log.export_txt": ".txt के रूप में",
+  "queue.log.exported": "निर्यात हो गया!",
+  "queue.log.export_failed": "निर्यात विफल",
+  "queue.log.export_dialog_title": "लॉग निर्यात करें"
 }

@@ -344,5 +344,11 @@
   "media.btn.apply_remaining": "Zastosuj do pozostałych wybranych",
   "queue.log.confirm_clear": "Potwierdzić?",
   "queue.log.cleared": "Wyczyszczono!",
-  "queue.log.clear_confirm": "Potwierdź"
+  "queue.log.clear_confirm": "Potwierdź",
+  "queue.log.export": "Eksportuj",
+  "queue.log.export_log": "Jako .log",
+  "queue.log.export_txt": "Jako .txt",
+  "queue.log.exported": "Wyeksportowano!",
+  "queue.log.export_failed": "Błąd eksportu",
+  "queue.log.export_dialog_title": "Eksportuj dziennik"
 }

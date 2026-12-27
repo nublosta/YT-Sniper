@@ -11057,6 +11057,27 @@ class LocalizationAndUITests(unittest.TestCase):
         self.assertEqual(_line_tag("Traceback (most recent call last):"), "error")
         self.assertEqual(_line_tag("-" * 60), "sep")
 
+        # 6) Export filename formatting, UTF-8 export helper, and locale keys
+        from datetime import datetime
+        from yt_sniper.config import get_locales_dir
+        from yt_sniper.i18n import SUPPORTED_CODES
+        from yt_sniper.ui.journal_viewer import build_export_filename, export_journal_text
+
+        fixed_dt = datetime(2026, 12, 27, 16, 20, 5)
+        self.assertEqual(build_export_filename(".log", fixed_dt), "yt-sniper-journal-20261227-162005.log")
+        self.assertEqual(build_export_filename("txt", fixed_dt), "yt-sniper-journal-20261227-162005.txt")
+        with tempfile.TemporaryDirectory() as td:
+            out_log = Path(td) / "sub" / "journal.log"
+            sample = "[12:00:00] [ INFO] Привіт світ\n"
+            export_journal_text(out_log, sample)
+            self.assertEqual(out_log.read_text(encoding="utf-8"), sample)
+        locales_dir = get_locales_dir()
+        for code in SUPPORTED_CODES:
+            data = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+            for key in ("queue.log.export", "queue.log.export_log", "queue.log.export_txt", "queue.log.exported"):
+                self.assertIn(key, data, f"{key} missing in {code}.json")
+                self.assertTrue(str(data[key]).strip())
+
 
 if __name__ == "__main__":
     unittest.main()

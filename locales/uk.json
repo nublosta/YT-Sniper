@@ -344,5 +344,11 @@
   "media.btn.apply_remaining": "Застосувати до решти обраних",
   "queue.log.confirm_clear": "Підтвердити?",
   "queue.log.cleared": "Очищено!",
-  "queue.log.clear_confirm": "Підтвердити"
+  "queue.log.clear_confirm": "Підтвердити",
+  "queue.log.export": "Експортувати",
+  "queue.log.export_log": "як .log",
+  "queue.log.export_txt": "як .txt",
+  "queue.log.exported": "Експортовано!",
+  "queue.log.export_failed": "Помилка експорту",
+  "queue.log.export_dialog_title": "Експорт журналу"
 }

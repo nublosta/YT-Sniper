@@ -344,5 +344,11 @@
   "media.btn.apply_remaining": "Auf restliche ausgewählte anwenden",
   "queue.log.confirm_clear": "Bestätigen?",
   "queue.log.cleared": "Geleert!",
-  "queue.log.clear_confirm": "Bestätigen"
+  "queue.log.clear_confirm": "Bestätigen",
+  "queue.log.export": "Exportieren",
+  "queue.log.export_log": "Als .log",
+  "queue.log.export_txt": "Als .txt",
+  "queue.log.exported": "Exportiert!",
+  "queue.log.export_failed": "Export fehlgeschlagen",
+  "queue.log.export_dialog_title": "Protokoll exportieren"
 }

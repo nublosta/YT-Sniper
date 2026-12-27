@@ -344,5 +344,11 @@
   "media.btn.apply_remaining": "Kalan seçilenlere uygula",
   "queue.log.confirm_clear": "Onayla?",
   "queue.log.cleared": "Temizlendi!",
-  "queue.log.clear_confirm": "Onayla"
+  "queue.log.clear_confirm": "Onayla",
+  "queue.log.export": "Dışa aktar",
+  "queue.log.export_log": ".log olarak",
+  "queue.log.export_txt": ".txt olarak",
+  "queue.log.exported": "Dışa aktarıldı!",
+  "queue.log.export_failed": "Dışa aktarma hatası",
+  "queue.log.export_dialog_title": "Günlüğü dışa aktar"
 }

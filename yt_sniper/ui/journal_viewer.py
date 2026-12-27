@@ -7,7 +7,9 @@ import sys
 import tempfile
 import threading
 import tkinter as tk
+from datetime import datetime
 from pathlib import Path
+from tkinter import filedialog
 
 from ..config import THEME, get_journal_icon_path
 from ..i18n import set_language, t
@@ -57,6 +59,21 @@ def truncate_log_file(log_path: Path) -> None:
             log_path.write_text("", encoding="utf-8")
         except OSError:
             pass
+
+
+def build_export_filename(ext: str, now: datetime | None = None) -> str:
+    """Return a timestamped default filename for exporting Journal logs."""
+    norm_ext = ".txt" if str(ext or "").strip().lower().lstrip(".") == "txt" else ".log"
+    ts = now if now is not None else datetime.now()
+    return f"yt-sniper-journal-{ts.strftime('%Y%m%d-%H%M%S')}{norm_ext}"
+
+
+def export_journal_text(dest_path: str | Path, text: str) -> Path:
+    """Write Journal text to dest_path using UTF-8 encoding."""
+    target = Path(dest_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8", newline="\n")
+    return target
 
 
 def is_parent_process_alive(parent_pid: int) -> bool:
@@ -243,10 +260,13 @@ def run_journal_viewer(
     tailer = JournalLogTailer(path)
     closing = [False]
     copy_flash_id: list[str | None] = [None]
+    export_flash_id: list[str | None] = [None]
     clear_state: list[str] = ["idle"]
     clear_timer_id: list[str | None] = [None]
     poll_log_id: list[str | None] = [None]
     poll_parent_id: list[str | None] = [None]
+    export_menu_open: list[bool] = [False]
+    export_menu_idx: list[int] = [0]
 
     root = ctk.CTk(fg_color=THEME["bg"])
     root.title(t("console.window.title"))
@@ -397,6 +417,196 @@ def run_journal_viewer(
         )
         clear_timer_id[0] = root.after(1200, _restore_clear_btn)
 
+    def _export_btn_text(*, opened: bool = False) -> str:
+        arrow = "▾" if opened else "▸"
+        return f"{arrow} {t('queue.log.export')}"
+
+    def _cancel_export_flash() -> None:
+        if export_flash_id[0] is not None:
+            try:
+                root.after_cancel(export_flash_id[0])
+            except Exception:
+                pass
+            export_flash_id[0] = None
+
+    def _restore_export_btn() -> None:
+        _cancel_export_flash()
+        if closing[0]:
+            return
+        try:
+            export_btn.configure(
+                text=_export_btn_text(opened=export_menu_open[0]),
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color="#FFFFFF",
+            )
+        except Exception:
+            pass
+
+    export_menu = ctk.CTkFrame(
+        root,
+        fg_color=THEME["surface_alt"],
+        corner_radius=8,
+        border_width=1,
+        border_color=THEME["border"],
+        height=68,
+    )
+    # Lock explicit size so the dropdown renders at its final height on the very first frame.
+    export_menu.pack_propagate(False)
+    export_menu_btns: list[ctk.CTkButton] = []
+
+    def _highlight_export_option(idx: int) -> None:
+        if not export_menu_btns:
+            return
+        target = idx % len(export_menu_btns)
+        export_menu_idx[0] = target
+        for i, ob in enumerate(export_menu_btns):
+            active = i == target
+            ob.configure(
+                fg_color=THEME["secondary_hover"] if active else "transparent",
+                border_color="#FFFFFF" if active else THEME["surface_alt"],
+                border_width=2,
+            )
+
+    def _close_export_menu(*, restore_focus: bool = False) -> None:
+        if not export_menu_open[0]:
+            return
+        export_menu_open[0] = False
+        try:
+            export_menu.place_forget()
+        except Exception:
+            pass
+        if not closing[0] and export_flash_id[0] is None:
+            try:
+                export_btn.configure(text=_export_btn_text(opened=False))
+            except Exception:
+                pass
+        if restore_focus and not closing[0]:
+            try:
+                export_btn.focus_set()
+            except Exception:
+                pass
+
+    def _do_export(ext: str) -> None:
+        _close_export_menu(restore_focus=True)
+        filetypes = (
+            [(f"Text files (*.txt)", "*.txt"), ("All files (*.*)", "*.*")]
+            if ext == ".txt"
+            else [("Log files (*.log)", "*.log"), ("All files (*.*)", "*.*")]
+        )
+        chosen = filedialog.asksaveasfilename(
+            parent=root,
+            title=t("queue.log.export_dialog_title"),
+            initialfile=build_export_filename(ext),
+            defaultextension=ext,
+            filetypes=filetypes,
+        )
+        if not chosen:
+            return
+        text = textbox.get("1.0", "end-1c")
+        try:
+            export_journal_text(chosen, text)
+        except OSError:
+            _cancel_export_flash()
+            export_btn.configure(
+                text=t("queue.log.export_failed"),
+                fg_color=THEME["error"],
+                hover_color=THEME["error"],
+                text_color="#FFFFFF",
+            )
+            export_flash_id[0] = root.after(1800, _restore_export_btn)
+            return
+        _cancel_export_flash()
+        export_btn.configure(
+            text=t("queue.log.exported"),
+            fg_color=THEME["success"],
+            hover_color=THEME["success"],
+            text_color="#FFFFFF",
+        )
+        export_flash_id[0] = root.after(1200, _restore_export_btn)
+
+    def _toggle_export_menu() -> None:
+        if export_menu_open[0]:
+            _close_export_menu(restore_focus=True)
+            return
+        if clear_state[0] == "confirm":
+            _restore_clear_btn()
+        try:
+            root.update_idletasks()
+            rx = root.winfo_rootx()
+            ry = root.winfo_rooty()
+            bx = export_btn.winfo_rootx() - rx
+            by = export_btn.winfo_rooty() - ry + export_btn.winfo_height() + 4
+            bw = max(export_btn.winfo_width(), 1)
+            scale = float(root._get_window_scaling()) or 1.0
+            x_log = int(round(bx / scale))
+            y_log = int(round(by / scale))
+            w_log = int(round(bw / scale))
+            export_menu.configure(width=w_log, height=68)
+            export_menu.update_idletasks()
+            export_menu.place(x=x_log, y=y_log)
+            export_menu.lift()
+            export_menu_open[0] = True
+            export_btn.configure(text=_export_btn_text(opened=True))
+            _highlight_export_option(0)
+            export_menu_btns[0].focus_set()
+        except Exception:
+            _close_export_menu(restore_focus=False)
+
+    opt_log_btn = ctk.CTkButton(
+        export_menu,
+        text=t("queue.log.export_log"),
+        height=28,
+        corner_radius=6,
+        anchor="w",
+        border_width=2,
+        border_color=THEME["surface_alt"],
+        fg_color="transparent",
+        hover_color=THEME["secondary_hover"],
+        text_color=THEME["text"],
+        font=ctk.CTkFont(size=12),
+        command=lambda: _do_export(".log"),
+    )
+    opt_log_btn.pack(fill="x", padx=4, pady=(4, 2))
+    opt_txt_btn = ctk.CTkButton(
+        export_menu,
+        text=t("queue.log.export_txt"),
+        height=28,
+        corner_radius=6,
+        anchor="w",
+        border_width=2,
+        border_color=THEME["surface_alt"],
+        fg_color="transparent",
+        hover_color=THEME["secondary_hover"],
+        text_color=THEME["text"],
+        font=ctk.CTkFont(size=12),
+        command=lambda: _do_export(".txt"),
+    )
+    opt_txt_btn.pack(fill="x", padx=4, pady=(2, 4))
+    export_menu_btns.extend((opt_log_btn, opt_txt_btn))
+
+    for idx_opt, ob in enumerate(export_menu_btns):
+        ob.bind("<Enter>", lambda _e, i=idx_opt: _highlight_export_option(i))
+        ob.bind("<Up>", lambda _e, i=idx_opt: (_highlight_export_option(i - 1), export_menu_btns[export_menu_idx[0]].focus_set(), "break")[2])
+        ob.bind("<Down>", lambda _e, i=idx_opt: (_highlight_export_option(i + 1), export_menu_btns[export_menu_idx[0]].focus_set(), "break")[2])
+        ob.bind("<Return>", lambda _e, i=idx_opt: (export_menu_btns[i].invoke(), "break")[1])
+        ob.bind("<KP_Enter>", lambda _e, i=idx_opt: (export_menu_btns[i].invoke(), "break")[1])
+        ob.bind("<space>", lambda _e, i=idx_opt: (export_menu_btns[i].invoke(), "break")[1])
+        ob.bind("<Escape>", lambda _e: (_close_export_menu(restore_focus=True), "break")[1])
+
+    # Keep a fixed width computed from the label so toggling ▸ / ▾ never shifts neighbor buttons.
+    export_btn_w = max(112, len(t("queue.log.export")) * 8 + 34)
+    export_btn = ctk.CTkButton(
+        toolbar,
+        text=_export_btn_text(opened=False),
+        width=export_btn_w,
+        height=28,
+        fg_color=THEME["secondary"],
+        hover_color=THEME["secondary_hover"],
+        command=_toggle_export_menu,
+    )
+    export_btn.grid(row=0, column=1, padx=(4, 4), pady=8)
+
     copy_all_btn = ctk.CTkButton(
         toolbar,
         text=t("queue.log.copy_all"),
@@ -406,7 +616,7 @@ def run_journal_viewer(
         hover_color=THEME["secondary_hover"],
         command=_copy_all,
     )
-    copy_all_btn.grid(row=0, column=1, padx=(4, 4), pady=8)
+    copy_all_btn.grid(row=0, column=2, padx=(0, 4), pady=8)
 
     clear_btn = ctk.CTkButton(
         toolbar,
@@ -417,7 +627,7 @@ def run_journal_viewer(
         hover_color=THEME["secondary_hover"],
         command=_clear_all,
     )
-    clear_btn.grid(row=0, column=2, padx=(0, 12), pady=8)
+    clear_btn.grid(row=0, column=3, padx=(0, 12), pady=8)
 
     textbox = ctk.CTkTextbox(
         root,
@@ -482,25 +692,30 @@ def run_journal_viewer(
     install_focus_rings_recursive(root)
     bind_tab_traversal(
         root,
-        lambda: [copy_all_btn, clear_btn, raw_tb],
+        lambda: [export_btn, copy_all_btn, clear_btn, raw_tb],
         enable_arrows=True,
     )
-    for btn in (copy_all_btn, clear_btn):
+    for btn in (export_btn, copy_all_btn, clear_btn):
         btn.bind("<Return>", lambda _e, b=btn: (b.invoke(), "break")[1])
         btn.bind("<KP_Enter>", lambda _e, b=btn: (b.invoke(), "break")[1])
         btn.bind("<space>", lambda _e, b=btn: (b.invoke(), "break")[1])
 
     def _on_any_click(event) -> None:
-        if clear_state[0] != "confirm":
-            return
         clicked = getattr(event, "widget", None)
         if clicked is None:
             return
-        clear_path = str(clear_btn)
         clicked_path = str(clicked)
-        if clicked_path == clear_path or clicked_path.startswith(clear_path + "."):
-            return
-        _restore_clear_btn()
+        if export_menu_open[0]:
+            menu_path = str(export_menu)
+            exp_path = str(export_btn)
+            in_menu = clicked_path == menu_path or clicked_path.startswith(menu_path + ".")
+            in_btn = clicked_path == exp_path or clicked_path.startswith(exp_path + ".")
+            if not in_menu and not in_btn:
+                _close_export_menu(restore_focus=False)
+        if clear_state[0] == "confirm":
+            clear_path = str(clear_btn)
+            if not (clicked_path == clear_path or clicked_path.startswith(clear_path + ".")):
+                _restore_clear_btn()
 
     root.bind("<Button-1>", _on_any_click, add="+")
 
@@ -508,7 +723,7 @@ def run_journal_viewer(
         if closing[0]:
             return
         closing[0] = True
-        for holder in (copy_flash_id, clear_timer_id, poll_log_id, poll_parent_id):
+        for holder in (copy_flash_id, export_flash_id, clear_timer_id, poll_log_id, poll_parent_id):
             if holder[0] is not None:
                 try:
                     root.after_cancel(holder[0])
@@ -550,8 +765,15 @@ def run_journal_viewer(
             return
         poll_parent_id[0] = root.after(500, _poll_parent)
 
+    def _on_escape(_e=None) -> str | None:
+        if export_menu_open[0]:
+            _close_export_menu(restore_focus=True)
+            return "break"
+        _shutdown()
+        return "break"
+
     root.protocol("WM_DELETE_WINDOW", _shutdown)
-    root.bind("<Escape>", lambda _e: _shutdown())
+    root.bind("<Escape>", _on_escape)
     _poll_log()
     if parent_pid > 0:
         poll_parent_id[0] = root.after(500, _poll_parent)

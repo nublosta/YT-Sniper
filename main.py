@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
         app_cls = YTSniperApp
         if app_cls is None:
             from yt_sniper.ui.app import YTSniperApp as app_cls
-        app = app_cls(initial_fetch_url=args.fetch)
+        app = app_cls(initial_fetch_url=args.fetch, defer_reveal=True)
         if bridge_startup_log:
             app.log(bridge_startup_log)
         ipc_server = BridgeIPCServer(
@@ -57,24 +57,15 @@ def main(argv: list[str] | None = None) -> int:
             ipc_server.start()
         except OSError:
             ipc_server = None
-        # Finish layout and raise the main window before closing the Win32 splash
-        # so Windows does not hand foreground focus back to Explorer.
+        # Paint the fully built main window offscreen, then reveal it and close
+        # the Win32 splash together so Windows keeps focus on YT-Sniper.
         try:
-            app.update_idletasks()
-            app.deiconify()
-            app.lift()
-            app.attributes("-topmost", True)
-            app.focus_force()
-            app.update()
+            app.reveal_ready()
         except Exception:
             pass
         if splash is not None:
             splash.close()
             splash = None
-        try:
-            app.after(150, lambda: app.attributes("-topmost", False))
-        except Exception:
-            pass
         app.mainloop()
         return 0
     finally:

@@ -125,6 +125,7 @@ class YTSniperApp(ctk.CTk):
         start_hidden: bool = False,
         initial_fetch_url: str | None = None,
         bridge_status_provider: Callable[[], BridgeStatus] | None = None,
+        defer_reveal: bool = False,
     ) -> None:
         self.config_ = app_config if app_config is not None else AppConfig()
         initial_lang = (
@@ -143,6 +144,7 @@ class YTSniperApp(ctk.CTk):
             pass
         super().__init__(fg_color=THEME["bg"])
         self._start_hidden = bool(start_hidden)
+        self._defer_reveal = bool(defer_reveal)
         self._initial_fetch_url = (initial_fetch_url or "").strip() or None
         self._bridge_status_provider = bridge_status_provider
         self._bridge_status: BridgeStatus | None = None
@@ -161,11 +163,17 @@ class YTSniperApp(ctk.CTk):
         self._log_formatter = LogFormatter(verbose=False)
         self._critical_error_count: int = 0
         self._reveal_after_id: str | None = None
+        # Keep the window withdrawn and transparent while widgets are built
+        # so no half-rendered skeleton flashes behind the startup splash.
         try:
             self.attributes("-alpha", 0.0)
         except Exception:
             pass
-        if not self._start_hidden:
+        try:
+            self.withdraw()
+        except Exception:
+            pass
+        if not self._start_hidden and not self._defer_reveal:
             self._reveal_after_id = self.after(300, self._reveal_window)
         self.title("YT-Sniper")
         icon_path = get_icon_path()
@@ -285,11 +293,8 @@ class YTSniperApp(ctk.CTk):
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self._apply_dark_titlebar()
-        if not self._start_hidden:
-            try:
-                self.attributes("-alpha", 1.0)
-            except Exception:
-                pass
+        if not self._start_hidden and not self._defer_reveal:
+            self.reveal_ready()
         self._was_hidden_or_minimized = False
         self._restore_gen = 0
         self._restore_after_id: str | None = None
@@ -536,26 +541,40 @@ class YTSniperApp(ctk.CTk):
         except Exception:
             pass
 
-    def _reveal_window(self) -> None:
-        self._reveal_after_id = None
+    def reveal_ready(self) -> None:
+        """Finish layout offscreen and reveal the fully painted main window atomically."""
+        if self._reveal_after_id is not None:
+            try:
+                self.after_cancel(self._reveal_after_id)
+            except Exception:
+                pass
+            self._reveal_after_id = None
         if self._closing or self._start_hidden:
             return
         try:
-            if self.winfo_exists():
-                if self.state() in ("iconic", "withdrawn"):
-                    self.deiconify()
-                self.attributes("-alpha", 1.0)
-                self.lift()
-                self.attributes("-topmost", True)
-                if self._topmost_after_id is not None:
-                    try:
-                        self.after_cancel(self._topmost_after_id)
-                    except Exception:
-                        pass
-                self._topmost_after_id = self.after(150, self._clear_topmost)
-                self.focus_force()
+            if not self.winfo_exists():
+                return
+            self.update_idletasks()
+            if self.state() in ("iconic", "withdrawn"):
+                self.deiconify()
+            self.update_idletasks()
+            self.update()
+            self.attributes("-alpha", 1.0)
+            self.lift()
+            self.attributes("-topmost", True)
+            if self._topmost_after_id is not None:
+                try:
+                    self.after_cancel(self._topmost_after_id)
+                except Exception:
+                    pass
+            self._topmost_after_id = self.after(150, self._clear_topmost)
+            self.focus_force()
         except Exception:
             pass
+
+    def _reveal_window(self) -> None:
+        self._reveal_after_id = None
+        self.reveal_ready()
 
     def _is_restore_tracking_active(self) -> bool:
         return bool(

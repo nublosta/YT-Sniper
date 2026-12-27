@@ -123,7 +123,7 @@ class BridgeTests(unittest.TestCase):
                 events.append("splash_close")
 
         class _FakeApp:
-            def __init__(self, initial_fetch_url=None) -> None:
+            def __init__(self, initial_fetch_url=None, defer_reveal: bool = False) -> None:
                 events.append("app_init")
 
             def log(self, _msg: str) -> None:
@@ -135,7 +135,7 @@ class BridgeTests(unittest.TestCase):
             def handle_ipc_message(self, _msg) -> None:
                 pass
 
-            def update_idletasks(self) -> None:
+            def reveal_ready(self) -> None:
                 events.append("app_ready")
 
             def mainloop(self) -> None:
@@ -181,7 +181,7 @@ class BridgeTests(unittest.TestCase):
                 closed_on_err.append(True)
 
         class _BoomApp:
-            def __init__(self, initial_fetch_url=None) -> None:
+            def __init__(self, initial_fetch_url=None, defer_reveal: bool = False) -> None:
                 raise RuntimeError("boom")
 
         with patch.object(app_main.SingleInstanceGuard, "acquire", return_value=True), \

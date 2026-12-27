@@ -1,11 +1,29 @@
-# YT-Sniper
+<div align="center">
+  <img src="assets/icon.png" alt="YT-Sniper" width="96">
+  <h1>YT-Sniper</h1>
+  <p>A modern, dark-themed Windows desktop GUI for <a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a> and <a href="https://ffmpeg.org/">ffmpeg</a> (with optional <a href="https://aria2.github.io/">aria2c</a> acceleration).</p>
 
-![Version](https://img.shields.io/badge/version-v2.10.0-blue)
-![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
-![Python](https://img.shields.io/badge/python-3.10%2B-3776AB)
-![Tests](https://img.shields.io/badge/tests-41%2B%20passing-brightgreen)
+  <p>
+    English |
+    <a href="translate/ReadMe_uk.md">Українська</a> |
+    <a href="translate/ReadMe_es.md">Español</a> |
+    <a href="translate/ReadMe_pt-BR.md">Português (BR)</a> |
+    <a href="translate/ReadMe_hi.md">हिन्दी</a> |
+    <a href="translate/ReadMe_id.md">Bahasa Indonesia</a> |
+    <a href="translate/ReadMe_tr.md">Türkçe</a> |
+    <a href="translate/ReadMe_pl.md">Polski</a> |
+    <a href="translate/ReadMe_de.md">Deutsch</a>
+  </p>
 
-A modern, dark-themed Windows desktop GUI for [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`ffmpeg`](https://ffmpeg.org/) (with optional [`aria2c`](https://aria2.github.io/) acceleration), built with Python and `CustomTkinter`.
+  <p>
+    <img src="https://img.shields.io/badge/version-v2.10.0-blue" alt="Version">
+    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6" alt="Platform">
+    <img src="https://img.shields.io/badge/python-3.10%2B-3776AB" alt="Python">
+    <img src="https://img.shields.io/badge/tests-41%2B%20passing-brightgreen" alt="Tests">
+  </p>
+</div>
+
+Built with Python and `CustomTkinter`.
 
 <img src="docs/screenshots/main-window.png" alt="YT-Sniper main window" width="760">
 

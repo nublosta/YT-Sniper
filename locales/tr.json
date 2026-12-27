@@ -350,5 +350,8 @@
   "queue.log.export_txt": ".txt olarak",
   "queue.log.exported": "Dışa aktarıldı!",
   "queue.log.export_failed": "Dışa aktarma hatası",
-  "queue.log.export_dialog_title": "Günlüğü dışa aktar"
+  "queue.log.export_dialog_title": "Günlüğü dışa aktar",
+  "queue.log.filter_all": "Tümü",
+  "queue.log.filter_errors": "Hatalar",
+  "queue.log.filter_warnings": "Uyarılar"
 }

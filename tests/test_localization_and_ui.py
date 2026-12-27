@@ -11187,9 +11187,59 @@ class LocalizationAndUITests(unittest.TestCase):
         locales_dir = get_locales_dir()
         for code in SUPPORTED_CODES:
             data = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
-            for key in ("queue.log.export", "queue.log.export_log", "queue.log.export_txt", "queue.log.exported"):
+            for key in (
+                "queue.log.export",
+                "queue.log.export_log",
+                "queue.log.export_txt",
+                "queue.log.exported",
+                "queue.log.filter_all",
+                "queue.log.filter_errors",
+                "queue.log.filter_warnings",
+            ):
                 self.assertIn(key, data, f"{key} missing in {code}.json")
                 self.assertTrue(str(data[key]).strip())
+
+        # 7) Display path shortening, filter matching, and real tk.Text configuration (no invalid lmargin options)
+        import customtkinter as ctk
+        from yt_sniper.ui.journal_viewer import (
+            _configure_journal_textbox,
+            _format_display_line,
+            _matches_log_filter,
+        )
+
+        self.assertEqual(
+            _format_display_line(r"[12:00:00] [ INFO] C:\Users\Alice\Videos\clip.mkv"),
+            r"[12:00:00] [ INFO] %USERPROFILE%\Videos\clip.mkv",
+        )
+        self.assertEqual(
+            _format_display_line("[12:00:00] [ INFO] C:/Users/Bob/Downloads/a.mp4"),
+            "[12:00:00] [ INFO] %USERPROFILE%/Downloads/a.mp4",
+        )
+        info_line = "[12:00:00] [ INFO] started"
+        warn_line = "[12:00:00] [ WARN] retry"
+        err_line = "[12:00:00] [ERROR] failed"
+        self.assertTrue(_matches_log_filter(info_line, "all"))
+        self.assertFalse(_matches_log_filter(info_line, "errors"))
+        self.assertFalse(_matches_log_filter(info_line, "warnings"))
+        self.assertTrue(_matches_log_filter(warn_line, "warnings"))
+        self.assertFalse(_matches_log_filter(warn_line, "errors"))
+        self.assertTrue(_matches_log_filter(err_line, "errors"))
+        self.assertFalse(_matches_log_filter(err_line, "warnings"))
+
+        tb_root = ctk.CTk()
+        tb_root.withdraw()
+        try:
+            tb = ctk.CTkTextbox(tb_root, wrap="word")
+            _configure_journal_textbox(tb._textbox)
+            self.assertEqual(str(tb._textbox.tag_cget("body", "lmargin2")), "24")
+            self.assertEqual(str(tb._textbox.tag_cget("error", "lmargin2")), "24")
+            self.assertEqual(str(tb._textbox.tag_cget("warn", "lmargin2")), "24")
+            self.assertEqual(str(tb._textbox.tag_cget("ok", "lmargin2")), "24")
+            self.assertEqual(str(tb._textbox.tag_cget("sep", "lmargin2")), "0")
+            self.assertEqual(str(tb._textbox.cget("padx")), "12")
+            self.assertEqual(str(tb._textbox.cget("pady")), "10")
+        finally:
+            tb_root.destroy()
 
     def test_media_dropdown_prefers_downward_and_clamps_height(self) -> None:
         from types import SimpleNamespace

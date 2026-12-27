@@ -350,5 +350,8 @@
   "queue.log.export_txt": "Sebagai .txt",
   "queue.log.exported": "Diekspor!",
   "queue.log.export_failed": "Ekspor gagal",
-  "queue.log.export_dialog_title": "Ekspor jurnal"
+  "queue.log.export_dialog_title": "Ekspor jurnal",
+  "queue.log.filter_all": "Semua",
+  "queue.log.filter_errors": "Error",
+  "queue.log.filter_warnings": "Peringatan"
 }

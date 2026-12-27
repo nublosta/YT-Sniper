@@ -215,6 +215,12 @@ def _win32_set_clipboard_text(hwnd: int, text: str) -> bool:
 
 
 _LEVEL_TAG_RE = re.compile(r"\[\s*(ERROR|ERR|WARN|OK|INFO|DEBUG)\s*\]")
+_USER_PROFILE_RE = re.compile(r"[A-Za-z]:[\\/]Users[\\/][^\\/\s]+", re.IGNORECASE)
+
+
+def _format_display_line(line: str) -> str:
+    """Shorten Windows user profile paths for display without mutating raw log lines."""
+    return _USER_PROFILE_RE.sub("%USERPROFILE%", line)
 
 
 def _line_tag(line: str) -> str | None:
@@ -233,6 +239,28 @@ def _line_tag(line: str) -> str | None:
     if stripped.startswith(("ERROR:", "FATAL:", "Traceback (most recent call last):", "✖")):
         return "error"
     return None
+
+
+def _matches_log_filter(line: str, filter_mode: str) -> bool:
+    """Return True if a raw log line matches the active filter ('all', 'errors', 'warnings')."""
+    if filter_mode == "all":
+        return True
+    tag = _line_tag(line)
+    if filter_mode == "errors":
+        return tag == "error"
+    if filter_mode == "warnings":
+        return tag == "warn"
+    return True
+
+
+def _configure_journal_textbox(raw_tb: tk.Text) -> None:
+    """Apply valid tk.Text layout options and hanging-indent tags for readability."""
+    raw_tb.configure(padx=12, pady=10, spacing1=2, spacing2=2, spacing3=4)
+    raw_tb.tag_configure("body", lmargin1=0, lmargin2=24)
+    raw_tb.tag_configure("sep", foreground=THEME["text_muted"], lmargin1=0, lmargin2=0)
+    raw_tb.tag_configure("error", foreground=THEME["error"], lmargin1=0, lmargin2=24)
+    raw_tb.tag_configure("warn", foreground=THEME["warning"], lmargin1=0, lmargin2=24)
+    raw_tb.tag_configure("ok", foreground=THEME["success"], lmargin1=0, lmargin2=24)
 
 
 def run_journal_viewer(
@@ -267,6 +295,8 @@ def run_journal_viewer(
     poll_parent_id: list[str | None] = [None]
     export_menu_open: list[bool] = [False]
     export_menu_idx: list[int] = [0]
+    raw_lines: list[str] = []
+    active_filter: list[str] = ["all"]
 
     root = ctk.CTk(fg_color=THEME["bg"])
     root.title(t("console.window.title"))
@@ -295,7 +325,7 @@ def run_journal_viewer(
             pass
 
     root.columnconfigure(0, weight=1)
-    root.rowconfigure(1, weight=1)
+    root.rowconfigure(2, weight=1)
 
     toolbar = ctk.CTkFrame(
         root,
@@ -350,7 +380,7 @@ def run_journal_viewer(
             return False
 
     def _copy_all() -> None:
-        text = textbox.get("1.0", "end-1c")
+        text = "\n".join(raw_lines)
         if text and _write_clip(text):
             if copy_flash_id[0] is not None:
                 try:
@@ -405,6 +435,7 @@ def run_journal_viewer(
         _cancel_clear_timer()
         truncate_log_file(path)
         tailer.reset()
+        raw_lines.clear()
         textbox.configure(state="normal")
         textbox.delete("1.0", "end")
         textbox.configure(state="disabled")
@@ -503,7 +534,7 @@ def run_journal_viewer(
         )
         if not chosen:
             return
-        text = textbox.get("1.0", "end-1c")
+        text = "\n".join(raw_lines)
         try:
             export_journal_text(chosen, text)
         except OSError:
@@ -629,6 +660,74 @@ def run_journal_viewer(
     )
     clear_btn.grid(row=0, column=3, padx=(0, 12), pady=8)
 
+    # Slim pill-button filter bar directly under the header toolbar.
+    filter_bar = ctk.CTkFrame(root, fg_color="transparent")
+    filter_bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
+
+    filter_btns: dict[str, ctk.CTkButton] = {}
+    filter_colors = {
+        "all": (THEME["accent"], THEME["accent_hover"]),
+        "errors": (THEME["error"], "#DC2626"),
+        "warnings": (THEME["warning"], "#D97706"),
+    }
+
+    def _insert_display_line(line: str) -> None:
+        tag = _line_tag(line) or "body"
+        display = _format_display_line(line)
+        raw_tb.insert("end", display + "\n", (tag,))
+
+    def _render_filtered_logs() -> None:
+        textbox.configure(state="normal")
+        textbox.delete("1.0", "end")
+        mode = active_filter[0]
+        for line in raw_lines:
+            if _matches_log_filter(line, mode):
+                _insert_display_line(line)
+        raw_tb.see("end")
+        textbox.configure(state="disabled")
+
+    def _set_filter(mode: str) -> None:
+        if mode not in filter_btns:
+            return
+        active_filter[0] = mode
+        for key, btn in filter_btns.items():
+            if key == mode:
+                fg, hov = filter_colors[key]
+                txt_col = "#111827" if key == "warnings" else "#FFFFFF"
+            else:
+                fg, hov = THEME["secondary"], THEME["secondary_hover"]
+                txt_col = THEME["text"]
+            btn.configure(fg_color=fg, hover_color=hov, text_color=txt_col)
+        _render_filtered_logs()
+
+    for col_idx, (mode_key, label_key) in enumerate(
+        (
+            ("all", "queue.log.filter_all"),
+            ("errors", "queue.log.filter_errors"),
+            ("warnings", "queue.log.filter_warnings"),
+        )
+    ):
+        fbtn = ctk.CTkButton(
+            filter_bar,
+            text=t(label_key),
+            width=0,
+            height=24,
+            corner_radius=12,
+            border_width=2,
+            border_color=THEME["bg"],
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            text_color=THEME["text"],
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=lambda m=mode_key: _set_filter(m),
+        )
+        fbtn.grid(row=0, column=col_idx, padx=(0, 6))
+        filter_btns[mode_key] = fbtn
+
+    filter_all_btn = filter_btns["all"]
+    filter_err_btn = filter_btns["errors"]
+    filter_warn_btn = filter_btns["warnings"]
+
     textbox = ctk.CTkTextbox(
         root,
         fg_color=THEME["surface"],
@@ -639,13 +738,11 @@ def run_journal_viewer(
         wrap="word",
         state="disabled",
     )
-    textbox.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 12))
+    textbox.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
 
     raw_tb = textbox._textbox
-    raw_tb.tag_configure("sep", foreground=THEME["text_muted"])
-    raw_tb.tag_configure("error", foreground=THEME["error"])
-    raw_tb.tag_configure("warn", foreground=THEME["warning"])
-    raw_tb.tag_configure("ok", foreground=THEME["success"])
+    _configure_journal_textbox(raw_tb)
+    _set_filter("all")
 
     def _select_all(_e=None) -> str:
         raw_tb.focus_set()
@@ -690,12 +787,17 @@ def run_journal_viewer(
     )
 
     install_focus_rings_recursive(root)
-    bind_tab_traversal(
-        root,
-        lambda: [export_btn, copy_all_btn, clear_btn, raw_tb],
-        enable_arrows=True,
-    )
-    for btn in (export_btn, copy_all_btn, clear_btn):
+    nav_widgets = [
+        export_btn,
+        copy_all_btn,
+        clear_btn,
+        filter_all_btn,
+        filter_err_btn,
+        filter_warn_btn,
+        raw_tb,
+    ]
+    bind_tab_traversal(root, lambda: nav_widgets, enable_arrows=True)
+    for btn in (export_btn, copy_all_btn, clear_btn, filter_all_btn, filter_err_btn, filter_warn_btn):
         btn.bind("<Return>", lambda _e, b=btn: (b.invoke(), "break")[1])
         btn.bind("<KP_Enter>", lambda _e, b=btn: (b.invoke(), "break")[1])
         btn.bind("<space>", lambda _e, b=btn: (b.invoke(), "break")[1])
@@ -744,14 +846,16 @@ def run_journal_viewer(
             at_bottom = raw_tb.yview()[1] >= 0.98
             textbox.configure(state="normal")
             if cleared:
+                raw_lines.clear()
                 textbox.delete("1.0", "end")
+            mode = active_filter[0]
+            appended_any = False
             for line in new_lines:
-                tag = _line_tag(line)
-                if tag:
-                    raw_tb.insert("end", line + "\n", (tag,))
-                else:
-                    raw_tb.insert("end", line + "\n")
-            if at_bottom:
+                raw_lines.append(line)
+                if _matches_log_filter(line, mode):
+                    _insert_display_line(line)
+                    appended_any = True
+            if at_bottom and appended_any:
                 raw_tb.see("end")
             textbox.configure(state="disabled")
         poll_log_id[0] = root.after(150, _poll_log)

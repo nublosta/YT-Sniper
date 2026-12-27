@@ -350,5 +350,8 @@
   "queue.log.export_txt": "Como .txt",
   "queue.log.exported": "Exportado!",
   "queue.log.export_failed": "Falha ao exportar",
-  "queue.log.export_dialog_title": "Exportar registro"
+  "queue.log.export_dialog_title": "Exportar registro",
+  "queue.log.filter_all": "Todos",
+  "queue.log.filter_errors": "Erros",
+  "queue.log.filter_warnings": "Avisos"
 }

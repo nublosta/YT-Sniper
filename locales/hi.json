@@ -350,5 +350,8 @@
   "queue.log.export_txt": ".txt के रूप में",
   "queue.log.exported": "निर्यात हो गया!",
   "queue.log.export_failed": "निर्यात विफल",
-  "queue.log.export_dialog_title": "लॉग निर्यात करें"
+  "queue.log.export_dialog_title": "लॉग निर्यात करें",
+  "queue.log.filter_all": "सभी",
+  "queue.log.filter_errors": "त्रुटियाँ",
+  "queue.log.filter_warnings": "चेतावनियाँ"
 }

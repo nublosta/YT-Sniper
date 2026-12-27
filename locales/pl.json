@@ -350,5 +350,8 @@
   "queue.log.export_txt": "Jako .txt",
   "queue.log.exported": "Wyeksportowano!",
   "queue.log.export_failed": "Błąd eksportu",
-  "queue.log.export_dialog_title": "Eksportuj dziennik"
+  "queue.log.export_dialog_title": "Eksportuj dziennik",
+  "queue.log.filter_all": "Wszystkie",
+  "queue.log.filter_errors": "Błędy",
+  "queue.log.filter_warnings": "Ostrzeżenia"
 }

@@ -350,5 +350,8 @@
   "queue.log.export_txt": "як .txt",
   "queue.log.exported": "Експортовано!",
   "queue.log.export_failed": "Помилка експорту",
-  "queue.log.export_dialog_title": "Експорт журналу"
+  "queue.log.export_dialog_title": "Експорт журналу",
+  "queue.log.filter_all": "Усі",
+  "queue.log.filter_errors": "Помилки",
+  "queue.log.filter_warnings": "Попередження"
 }

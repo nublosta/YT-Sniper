@@ -116,6 +116,47 @@ def _colors_equal(a: object, b: object) -> bool:
     return str(a).strip().lower() == str(b).strip().lower()
 
 
+def is_kbd_focus_visible(widget: tk.Misc) -> bool:
+    """Return True when keyboard focus rings should be visible for widget's toplevel."""
+    try:
+        top = widget.winfo_toplevel()
+        return bool(getattr(top, "_kbd_focus_visible", False))
+    except Exception:
+        return False
+
+
+def set_kbd_focus_visible(window: tk.Misc, visible: bool) -> None:
+    """Toggle focus-visible state for window and hide/show the active widget's ring."""
+    try:
+        top = window.winfo_toplevel()
+    except Exception:
+        top = window
+    val = bool(visible)
+    try:
+        top._kbd_focus_visible = val  # type: ignore[attr-defined]
+    except Exception:
+        pass
+    try:
+        cur = top.focus_get()
+    except Exception:
+        cur = None
+    if cur is None:
+        return
+    # Walk up from internal child (_canvas/_entry) to its CTk wrapper if needed.
+    node: tk.Misc | None = cur
+    for _ in range(4):
+        if node is None:
+            break
+        hook = getattr(node, "_kb_show_ring" if val else "_kb_hide_ring", None)
+        if callable(hook):
+            try:
+                hook()
+            except Exception:
+                pass
+            return
+        node = getattr(node, "master", None)
+
+
 def install_focus_ring(widget: tk.Misc, *, accent_color: str | None = None) -> None:
     """Attach a zero-layout-shift solid white focus ring and keyboard activation bindings."""
     if getattr(widget, "_kb_focus_ring_installed", False):
@@ -190,7 +231,7 @@ def install_focus_ring(widget: tk.Misc, *, accent_color: str | None = None) -> N
     if not isinstance(widget, (ctk.CTkButton, ctk.CTkEntry, ctk.CTkCheckBox, ctk.CTkSwitch)):
         return
 
-    def _on_focus_in(_event=None) -> None:
+    def _apply_ring() -> None:
         try:
             if not widget.winfo_exists():
                 return
@@ -218,10 +259,21 @@ def install_focus_ring(widget: tk.Misc, *, accent_color: str | None = None) -> N
             if isinstance(widget, (ctk.CTkButton, ctk.CTkEntry)):
                 orig_bw_val = int(getattr(widget, "_kb_orig_bw", 0) or 0)
                 widget.configure(border_width=max(2, orig_bw_val), border_color=cur_ring)
+            elif isinstance(widget, ctk.CTkCheckBox):
+                widget.configure(border_color=cur_ring)
+                # CTkCheckBox._draw paints border_parts with fg_color when checked, hiding border_color.
+                canvas = getattr(widget, "_canvas", None)
+                if canvas is not None:
+                    canvas.itemconfig("border_parts", outline=cur_ring, fill=cur_ring)
             else:
                 widget.configure(border_color=cur_ring)
         except Exception:
             pass
+
+    def _on_focus_in(_event=None) -> None:
+        if not is_kbd_focus_visible(widget):
+            return
+        _apply_ring()
 
     def _on_focus_out(_event=None) -> None:
         if not getattr(widget, "_kb_ring_active", False):
@@ -240,11 +292,17 @@ def install_focus_ring(widget: tk.Misc, *, accent_color: str | None = None) -> N
             try:
                 if isinstance(widget, (ctk.CTkButton, ctk.CTkEntry)):
                     widget.configure(border_width=orig_bw, border_color=orig_bc)
+                elif isinstance(widget, ctk.CTkCheckBox):
+                    widget.configure(border_color=orig_bc)
+                    if hasattr(widget, "_draw"):
+                        widget._draw()
                 else:
                     widget.configure(border_color=orig_bc)
             except Exception:
                 pass
 
+    widget._kb_show_ring = _apply_ring  # type: ignore[attr-defined]
+    widget._kb_hide_ring = _on_focus_out  # type: ignore[attr-defined]
     try:
         target.bind("<FocusIn>", _on_focus_in, add="+")
         target.bind("<FocusOut>", _on_focus_out, add="+")
@@ -270,6 +328,11 @@ def install_focus_ring(widget: tk.Misc, *, accent_color: str | None = None) -> N
             try:
                 if str(widget.cget("state")) != "disabled":
                     widget.toggle()
+                    if isinstance(widget, ctk.CTkCheckBox) and getattr(widget, "_kb_ring_active", False):
+                        ring = getattr(widget, "_kb_ring_color", get_focus_ring_color())
+                        canvas = getattr(widget, "_canvas", None)
+                        if canvas is not None:
+                            canvas.itemconfig("border_parts", outline=ring, fill=ring)
             except Exception:
                 pass
             return "break"
@@ -286,7 +349,16 @@ def install_focus_rings_recursive(container: tk.Misc) -> None:
     while stack:
         node = stack.pop()
         if isinstance(node, _FOCUSABLE_CTK_TYPES):
-            install_focus_ring(node)
+            skip = bool(getattr(node, "_kb_skip_focus", False))
+            if not skip:
+                try:
+                    tf = node.cget("takefocus")
+                    if str(tf) == "0":
+                        skip = True
+                except Exception:
+                    pass
+            if not skip:
+                install_focus_ring(node)
         try:
             children = node.winfo_children()
         except Exception:
@@ -304,8 +376,20 @@ def bind_tab_traversal(
 ) -> Callable[[int], tk.Misc | None]:
     """Bind Tab / Shift+Tab (blocking Tk 9 NextWindow/PrevWindow) and optional Arrow nav."""
     last_serial: list[int] = [0]
+    try:
+        window._kbd_focus_visible = False  # type: ignore[attr-defined]
+    except Exception:
+        pass
 
-    def step_focus(direction: int) -> tk.Misc | None:
+    def _on_mouse_down(_event=None) -> None:
+        set_kbd_focus_visible(window, False)
+
+    try:
+        window.bind("<Button-1>", _on_mouse_down, add="+")
+    except Exception:
+        pass
+
+    def _collect_pairs() -> list[tuple[tk.Misc, tk.Misc]]:
         raw_widgets = get_widgets() or []
         pairs: list[tuple[tk.Misc, tk.Misc]] = []
         seen: set[int] = set()
@@ -318,31 +402,44 @@ def bind_tab_traversal(
                 continue
             seen.add(tid)
             pairs.append((w, t))
-        if not pairs:
-            return None
+        return pairs
 
+    def _find_current_index(pairs: list[tuple[tk.Misc, tk.Misc]]) -> int:
         try:
             cur = window.focus_get()
         except Exception:
             cur = None
+        if cur is None:
+            return -1
+        cur_str = str(cur)
+        for idx, (w, t) in enumerate(pairs):
+            if cur is t or cur is w or cur_str.startswith(str(w) + "."):
+                return idx
+        return -1
 
-        cur_idx = -1
-        if cur is not None:
-            cur_str = str(cur)
-            for idx, (w, t) in enumerate(pairs):
-                if cur is t or cur is w or cur_str.startswith(str(w) + "."):
-                    cur_idx = idx
-                    break
+    def step_focus(direction: int) -> tk.Misc | None:
+        pairs = _collect_pairs()
+        if not pairs:
+            return None
+
+        cur_idx = _find_current_index(pairs)
 
         if cur_idx >= 0:
-            _nxt_w, nxt_target = pairs[(cur_idx + direction) % len(pairs)]
+            nxt_w, nxt_target = pairs[(cur_idx + direction) % len(pairs)]
         else:
-            _nxt_w, nxt_target = pairs[0] if direction > 0 else pairs[-1]
+            nxt_w, nxt_target = pairs[0] if direction > 0 else pairs[-1]
 
         try:
             nxt_target.focus_set()
         except Exception:
             pass
+        if is_kbd_focus_visible(window):
+            show_hook = getattr(nxt_w, "_kb_show_ring", None)
+            if callable(show_hook):
+                try:
+                    show_hook()
+                except Exception:
+                    pass
 
         if isinstance(nxt_target, ttk.Treeview):
             try:
@@ -362,6 +459,19 @@ def bind_tab_traversal(
             return "break"
         if serial:
             last_serial[0] = serial
+        if not is_kbd_focus_visible(window):
+            set_kbd_focus_visible(window, True)
+            pairs = _collect_pairs()
+            cur_idx = _find_current_index(pairs)
+            if cur_idx >= 0:
+                cur_w, _cur_t = pairs[cur_idx]
+                show_hook = getattr(cur_w, "_kb_show_ring", None)
+                if callable(show_hook):
+                    try:
+                        show_hook()
+                    except Exception:
+                        pass
+                return "break"
         step_focus(direction)
         return "break"
 

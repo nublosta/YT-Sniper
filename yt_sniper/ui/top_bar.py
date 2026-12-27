@@ -26,12 +26,14 @@ class _HoverTooltip:
         wraplength: int = 0,
         bounds_widget: tk.Misc | None = None,
         extra_widgets: tuple[tk.Misc, ...] = (),
+        place_right: bool = False,
     ) -> None:
         self._widget = widget
         self._extra_widgets = tuple(extra_widgets)
         self._text = ""
         self._wraplength = wraplength
         self._bounds_widget = bounds_widget
+        self._place_right = bool(place_right)
         self._win: tk.Toplevel | None = None
         self._poll_after_id: str | None = None
         self._hide_after_id: str | None = None
@@ -172,6 +174,13 @@ class _HoverTooltip:
     def _show(self, _event=None) -> None:
         if not self._text:
             return
+        self._cancel_hide_timer()
+        if self._win is not None:
+            try:
+                if self._win.winfo_exists():
+                    return
+            except Exception:
+                pass
         self.hide()
         try:
             root = self._widget.winfo_toplevel()
@@ -181,8 +190,8 @@ class _HoverTooltip:
             win = tk.Toplevel(self._widget)
             win.wm_overrideredirect(True)
             win.attributes("-topmost", True)
-            win.configure(bg=THEME["border"])
-            inner = tk.Frame(win, bg=THEME["surface"], padx=6, pady=3)
+            win.configure(bg=THEME["border"], cursor="arrow")
+            inner = tk.Frame(win, bg=THEME["surface"], padx=6, pady=3, cursor="arrow")
             inner.pack(padx=1, pady=1)
             tk.Label(
                 inner,
@@ -192,12 +201,18 @@ class _HoverTooltip:
                 bg=THEME["surface"],
                 fg=THEME["text"],
                 font=("Consolas", 8),
+                cursor="arrow",
             ).pack()
             win.update_idletasks()
             tip_w = win.winfo_reqwidth()
             tip_h = win.winfo_reqheight()
-            x = self._widget.winfo_rootx()
-            y = self._widget.winfo_rooty() + self._widget.winfo_height() + 6
+            if self._place_right:
+                anchor = self._extra_widgets[-1] if self._extra_widgets else self._widget
+                x = anchor.winfo_rootx() + anchor.winfo_width() + 10
+                y = anchor.winfo_rooty() + (anchor.winfo_height() - tip_h) // 2
+            else:
+                x = self._widget.winfo_rootx()
+                y = self._widget.winfo_rooty() + self._widget.winfo_height() + 10
             if self._bounds_widget is not None:
                 try:
                     if self._bounds_widget.winfo_exists() and self._bounds_widget.winfo_width() > 1:
@@ -214,7 +229,8 @@ class _HoverTooltip:
             if screen_w > 1:
                 x = max(0, min(x, max(0, screen_w - tip_w - 8)))
             if screen_h > 1 and y + tip_h > screen_h - 8:
-                y = max(0, self._widget.winfo_rooty() - tip_h - 6)
+                y = max(0, self._widget.winfo_rooty() - tip_h - 10)
+            y = max(0, y)
             win.wm_geometry(f"+{x}+{y}")
             self._last_geometry = (x, y, tip_w, tip_h)
             self._win = win
@@ -1045,18 +1061,26 @@ class TopBar(ctk.CTkFrame):
                 text_color=THEME["on_error"],
             )
 
+        cookies_status = getattr(env, "cookies_status", "valid" if env.cookies_ok else "not_set")
+        if cookies_status == "valid":
+            cookies_line = t("dialog.tools.cookies_status_valid")
+        elif cookies_status == "invalid":
+            cookies_line = t("dialog.tools.cookies_status_invalid")
+        else:
+            cookies_line = t("dialog.tools.cookies_status_not_set")
         lines = [
             t("top.tooltip.title"),
             f"• yt-dlp:  {t('dialog.tools.status_ready', source=self.app_config.yt_dlp_source) if env.yt_dlp_ok else t('dialog.tools.status_missing')}",
             f"• ffmpeg:  {t('dialog.tools.status_ready', source=self.app_config.ffmpeg_source) if ff_ready else t('dialog.tools.status_missing')}",
             f"• aria2c:  {t('dialog.tools.status_ready', source=self.app_config.aria2c_source) if env.aria2c_ok else t('dialog.tools.status_optional')}",
             f"• deno:    {t('dialog.tools.status_ready', source=self.app_config.deno_source) if env.deno_ok else t('dialog.tools.status_optional')}",
-            f"• {t('top.badge.cookies_fallback') if env.cookies_ok else t('top.badge.cookies_missing')}",
+            f"• Cookies: {cookies_line}",
         ]
         self._tooltip.set_text("\n".join(lines))
         self.on_status_changed()
 
-    def select_cookies(self) -> bool:
+    def select_cookies_interactive(self) -> str:
+        """Open file picker, attach selected cookies.txt, and return 'cancelled', 'valid', or 'invalid'."""
         path = filedialog.askopenfilename(
             title=t("top.dialog.cookies_title"),
             filetypes=[
@@ -1065,7 +1089,7 @@ class TopBar(ctk.CTkFrame):
             ],
         )
         if not path:
-            return False
+            return "cancelled"
         src = Path(path)
         dest = self.app_config.default_cookies_path
         if messagebox.askyesno(
@@ -1083,7 +1107,11 @@ class TopBar(ctk.CTkFrame):
             self.app_config.set_cookies_path(src)
         self.refresh()
         self.on_log(t("top.log.using_cookies", path=self.app_config.cookies_path))
-        return self.app_config.check_environment().cookies_ok
+        env = self.app_config.check_environment()
+        return env.cookies_status if env.cookies_status in ("valid", "invalid") else ("valid" if env.cookies_ok else "invalid")
+
+    def select_cookies(self) -> bool:
+        return self.select_cookies_interactive() == "valid"
 
     def shutdown(self) -> None:
         self._tooltip.hide()

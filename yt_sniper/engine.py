@@ -15,7 +15,16 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from .clipboard import classify_youtube_url, is_flat_list_url, is_playlist_url, is_show_url, to_ytdlp_playlist_url
-from .config import AppConfig
+from .config import (
+    AppConfig,
+    DEFAULT_DOWNLOAD_ACCELERATION,
+    DEFAULT_FILENAME_TEMPLATE,
+    DEFAULT_SPONSORBLOCK_CATEGORIES,
+    ensure_ytdlp_ext,
+    normalize_download_acceleration,
+    normalize_speed_limit,
+    normalize_sponsorblock_categories,
+)
 from .i18n import get_language, get_localized_language_name, t
 from .models import (
     AudioTrackOption,
@@ -1085,6 +1094,7 @@ def _pick_best_thumb(data: dict) -> str | None:
 
 
 DEFAULT_PLAYLIST_LIMIT = 50
+_PLAYLIST_LIMIT_UNSET = object()
 _GENERIC_AUTHOR_NAMES = frozenset({"youtube", "unknown channel"})
 
 
@@ -1429,20 +1439,26 @@ class YTDLPEngine:
         self._terminate_proc(proc)
         return True
 
+    def _resolve_playlist_limit(self, playlist_limit: object) -> int | None:
+        if playlist_limit is _PLAYLIST_LIMIT_UNSET:
+            return int(getattr(self.config, "playlist_preview_limit", DEFAULT_PLAYLIST_LIMIT))
+        return playlist_limit  # type: ignore[return-value]
+
     def build_metadata_command(
         self,
         url: str,
         use_cookies: bool = False,
         *,
-        playlist_limit: int | None = DEFAULT_PLAYLIST_LIMIT,
+        playlist_limit: object = _PLAYLIST_LIMIT_UNSET,
     ) -> list[str]:
+        effective_limit = self._resolve_playlist_limit(playlist_limit)
         if is_flat_list_url(url):
             fetch_url = to_ytdlp_playlist_url(url)
             cmd = self._base_cmd(use_cookies=use_cookies) + [
                 "--flat-playlist", "-J", "--no-warnings",
             ]
-            if playlist_limit is not None and playlist_limit > 0:
-                cmd += ["--playlist-end", str(int(playlist_limit))]
+            if effective_limit is not None and effective_limit > 0:
+                cmd += ["--playlist-end", str(int(effective_limit))]
             cmd.append(fetch_url)
             return cmd
         return self._base_cmd(use_cookies=use_cookies) + [
@@ -1455,8 +1471,9 @@ class YTDLPEngine:
         use_cookies: bool,
         *,
         track_active: bool = True,
-        playlist_limit: int | None = DEFAULT_PLAYLIST_LIMIT,
+        playlist_limit: object = _PLAYLIST_LIMIT_UNSET,
     ) -> VideoMetadata:
+        effective_limit = self._resolve_playlist_limit(playlist_limit)
         if track_active:
             with self._fetch_lock:
                 if self._fetch_cancelled:
@@ -1465,9 +1482,9 @@ class YTDLPEngine:
         cmd = self.build_metadata_command(
             url,
             use_cookies=use_cookies,
-            playlist_limit=playlist_limit,
+            playlist_limit=effective_limit,
         )
-        timeout_s = 300 if (is_flat and playlist_limit is None) else 120
+        timeout_s = 300 if (is_flat and effective_limit is None) else 120
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -1533,7 +1550,7 @@ class YTDLPEngine:
         return parse_metadata(
             url,
             data,
-            playlist_limit=playlist_limit if is_flat else None,
+            playlist_limit=effective_limit if is_flat else None,
         )
 
     def probe_live_status(self, url: str, *, use_cookies: bool = False) -> str | None:
@@ -1634,9 +1651,10 @@ class YTDLPEngine:
         target_lang: str | None = None,
         is_cancelled: Callable[[], bool] | None = None,
         track_active: bool = True,
-        playlist_limit: int | None = DEFAULT_PLAYLIST_LIMIT,
+        playlist_limit: object = _PLAYLIST_LIMIT_UNSET,
         tier1_cache: Tier1PrefetchCache | None = None,
     ) -> VideoMetadata:
+        effective_limit = self._resolve_playlist_limit(playlist_limit)
         if track_active:
             with self._fetch_lock:
                 self._fetch_cancelled = False
@@ -1650,8 +1668,8 @@ class YTDLPEngine:
                 raise UserCancelledError(t("err.cancelled_by_user"))
 
         attempt_kw: dict[str, object] = {"track_active": track_active}
-        if playlist_limit != DEFAULT_PLAYLIST_LIMIT:
-            attempt_kw["playlist_limit"] = playlist_limit
+        if effective_limit != DEFAULT_PLAYLIST_LIMIT:
+            attempt_kw["playlist_limit"] = effective_limit
 
         try:
             meta = self._run_metadata_attempt(url, use_cookies=force_cookies, **attempt_kw)
@@ -1740,15 +1758,34 @@ class YTDLPEngine:
     ) -> list[str]:
         env = self.config.check_environment()
         effective_cookies = bool(job.force_cookies if use_cookies is None else use_cookies) and env.cookies_ok
-        threads = 8 if effective_cookies else 16
+        accel = normalize_download_acceleration(
+            getattr(self.config, "download_acceleration", DEFAULT_DOWNLOAD_ACCELERATION)
+        )
+        if accel == "off":
+            accel_use_aria2c = False
+            threads = 8 if effective_cookies else 16
+        elif accel == "conservative":
+            accel_use_aria2c = True
+            threads = 4
+        elif accel == "max":
+            accel_use_aria2c = True
+            threads = 16
+        else:
+            accel_use_aria2c = True
+            threads = 8
+        speed_limit = normalize_speed_limit(getattr(self.config, "speed_limit", ""))
         stage = staging_dir if staging_dir is not None else get_job_staging_dir(job.job_id)
         stage_temp = stage / "tmp"
         stage_out = stage / "out"
-        out_tmpl = "%(title)s.%(ext)s"
+        out_tmpl = ensure_ytdlp_ext(
+            getattr(self.config, "filename_template", DEFAULT_FILENAME_TEMPLATE)
+        )
         if job.localize_title and (job.title or "").strip():
             safe_title = sanitize_windows_filename(job.title)
             if safe_title:
-                out_tmpl = f"{safe_title.replace('%', '%%')}.%(ext)s"
+                escaped_title = safe_title.replace("%", "%%")
+                if "%(title)s" in out_tmpl:
+                    out_tmpl = out_tmpl.replace("%(title)s", escaped_title)
         resuming = bool(allow_resume) and (
             bool(job.is_resuming)
             or (
@@ -1767,9 +1804,13 @@ class YTDLPEngine:
             "-P", f"home:{stage_out}",
             "-o", out_tmpl,
         ]
-        if use_aria2c and env.aria2c_ok and self.config.aria2c_path is not None:
+        if speed_limit:
+            cmd += ["--limit-rate", speed_limit]
+        if use_aria2c and accel_use_aria2c and env.aria2c_ok and self.config.aria2c_path is not None:
             aria_threads = min(threads, 4) if resuming else threads
             aria_args = f"aria2c:-x {aria_threads} -s {aria_threads} -k 1M --min-split-size=1M --file-allocation=none --summary-interval=0 --console-log-level=warn"
+            if speed_limit:
+                aria_args += f" --max-download-limit={speed_limit}"
             if resuming:
                 aria_args = aria_args.replace("aria2c:", "aria2c:-c ", 1)
             cmd += [
@@ -1975,7 +2016,11 @@ class YTDLPEngine:
                 cmd += ["--sub-format", "srt"]
 
         if job.remove_sponsors:
-            cmd += ["--sponsorblock-remove", "sponsor,selfpromo"]
+            sb_cats = normalize_sponsorblock_categories(
+                getattr(self.config, "sponsorblock_categories", list(DEFAULT_SPONSORBLOCK_CATEGORIES))
+            )
+            if sb_cats:
+                cmd += ["--sponsorblock-remove", ",".join(sb_cats)]
 
         # MKV is the rich-metadata container; keep MP4 and non-MKV audio outputs sterile.
         output_is_mkv = bool(job.keep_mkv) and (not v.is_audio_only or len(audios) >= 2)
@@ -2332,7 +2377,13 @@ class YTDLPEngine:
         env_initial = self.config.check_environment()
         use_cookies = bool(force_cookies or job.force_cookies)
         used_cookies = use_cookies and env_initial.cookies_ok
-        aria2c_enabled = bool(env_initial.aria2c_ok and self.config.aria2c_path is not None)
+        aria2c_enabled = bool(
+            env_initial.aria2c_ok
+            and self.config.aria2c_path is not None
+            and normalize_download_acceleration(
+                getattr(self.config, "download_acceleration", DEFAULT_DOWNLOAD_ACCELERATION)
+            ) != "off"
+        )
         aria2c_failed_403 = False
         used_strict_cookies = False
 

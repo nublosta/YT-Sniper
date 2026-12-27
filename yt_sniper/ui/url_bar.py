@@ -17,7 +17,12 @@ from ..clipboard import (
 
 def _has_channel_playlists_url(urls: list[str]) -> bool:
     return any(classify_youtube_url(u) == "channel_playlists" for u in urls)
-from ..config import THEME
+from ..config import (
+    AppConfig,
+    DEFAULT_CLIPBOARD_HISTORY_DEPTH,
+    THEME,
+    clamp_clipboard_history_depth,
+)
 from ..i18n import t
 from .top_bar import _HoverTooltip
 
@@ -28,11 +33,13 @@ class UrlBar(ctk.CTkFrame):
         master,
         on_fetch: Callable[[str], None],
         on_add_batch: Callable[[list[str]], None] | None = None,
+        app_config: AppConfig | None = None,
     ) -> None:
         super().__init__(master, fg_color=THEME["surface"], corner_radius=12,
                          border_width=1, border_color=THEME["border"])
         self.on_fetch = on_fetch
         self.on_add_batch = on_add_batch
+        self.app_config = app_config
         self._queue_mode: bool = False
         self._is_fetching: bool = False
         self._busy_source: str | None = None
@@ -451,7 +458,14 @@ class UrlBar(ctk.CTkFrame):
                     self._busy_source = None
                 return
         # Active clipboard has no valid URL; fall back to Windows Clipboard History (Win + V).
-        history_url = get_latest_url_from_clipboard_history()
+        depth = (
+            clamp_clipboard_history_depth(
+                getattr(self.app_config, "clipboard_history_depth", DEFAULT_CLIPBOARD_HISTORY_DEPTH)
+            )
+            if self.app_config is not None
+            else DEFAULT_CLIPBOARD_HISTORY_DEPTH
+        )
+        history_url = get_latest_url_from_clipboard_history(max_items=depth)
         if history_url:
             if classify_youtube_url(history_url) == "channel_playlists":
                 self._set_text(history_url)

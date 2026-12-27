@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -22,6 +23,190 @@ from .theme import (
     set_theme,
 )
 from .tool_updater import DEFAULT_AUTO_UPDATE, MANAGED_TOOLS, detect_tool_updatability
+
+DEFAULT_CLIPBOARD_HISTORY_DEPTH: int = 25
+CLIPBOARD_HISTORY_DEPTH_MIN: int = 1
+CLIPBOARD_HISTORY_DEPTH_MAX: int = 100
+
+DEFAULT_PLAYLIST_PREVIEW_LIMIT: int = 50
+PLAYLIST_PREVIEW_LIMIT_MIN: int = 1
+PLAYLIST_PREVIEW_LIMIT_MAX: int = 500
+
+DEFAULT_FILENAME_TEMPLATE: str = "%(title)s"
+
+DOWNLOAD_ACCELERATION_MODES: tuple[str, ...] = ("off", "conservative", "normal", "max")
+DEFAULT_DOWNLOAD_ACCELERATION: str = "normal"
+
+DEFAULT_SPEED_LIMIT: str = ""
+
+ALLOWED_SPONSORBLOCK_CATEGORIES: tuple[str, ...] = ("sponsor", "selfpromo", "interaction")
+DEFAULT_SPONSORBLOCK_CATEGORIES: tuple[str, ...] = ("sponsor", "selfpromo")
+
+YOUTUBE_AUTH_COOKIE_NAMES: frozenset[str] = frozenset({
+    "SAPISID",
+    "__Secure-3PSID",
+    "__Secure-1PSID",
+    "SID",
+    "HSID",
+    "SSID",
+    "LOGIN_INFO",
+})
+
+_SPEED_LIMIT_RE = re.compile(r"^(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>K|M|G|KB|MB|GB|KB/S|MB/S|GB/S)?$")
+_TEMPLATE_PLACEHOLDER_RE = re.compile(r"%\(([^()%]+)\)([#0\- +]?\d*(?:\.\d+)?[sdrf])")
+
+
+def clamp_clipboard_history_depth(value: object) -> int:
+    """Parse and clamp clipboard history scan depth to [1, 100]."""
+    if isinstance(value, bool):
+        return DEFAULT_CLIPBOARD_HISTORY_DEPTH
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_CLIPBOARD_HISTORY_DEPTH
+    return max(CLIPBOARD_HISTORY_DEPTH_MIN, min(CLIPBOARD_HISTORY_DEPTH_MAX, parsed))
+
+
+def clamp_playlist_preview_limit(value: object) -> int:
+    """Parse and clamp playlist/channel preview limit to [1, 500]."""
+    if isinstance(value, bool):
+        return DEFAULT_PLAYLIST_PREVIEW_LIMIT
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_PLAYLIST_PREVIEW_LIMIT
+    return max(PLAYLIST_PREVIEW_LIMIT_MIN, min(PLAYLIST_PREVIEW_LIMIT_MAX, parsed))
+
+
+def normalize_filename_template(value: object) -> str:
+    """Validate a yt-dlp output filename template, falling back to default if unsafe or empty."""
+    if not isinstance(value, str):
+        return DEFAULT_FILENAME_TEMPLATE
+    cleaned = value.strip()
+    if not cleaned:
+        return DEFAULT_FILENAME_TEMPLATE
+    if any(ch in cleaned for ch in ("\r", "\n", "\0")):
+        return DEFAULT_FILENAME_TEMPLATE
+    if cleaned.startswith(("/", "\\")) or cleaned.endswith(("/", "\\")):
+        return DEFAULT_FILENAME_TEMPLATE
+    segments = re.split(r"[\\/]+", cleaned)
+    if any(seg == ".." for seg in segments):
+        return DEFAULT_FILENAME_TEMPLATE
+    # Validate percent-placeholder syntax by stripping escaped %% and valid %(...)s tokens.
+    remainder = cleaned.replace("%%", "")
+    remainder = _TEMPLATE_PLACEHOLDER_RE.sub("", remainder)
+    if "%(" in remainder or ")" in remainder and "%" in remainder:
+        return DEFAULT_FILENAME_TEMPLATE
+    return cleaned
+
+
+def ensure_ytdlp_ext(template: object) -> str:
+    """Return a validated output template ending with .%(ext)s."""
+    tmpl = normalize_filename_template(template)
+    if tmpl.endswith(".%(ext)s"):
+        return tmpl
+    return f"{tmpl}.%(ext)s"
+
+
+def normalize_download_acceleration(value: object) -> str:
+    """Normalize download acceleration mode to one of off/conservative/normal/max."""
+    if isinstance(value, str):
+        norm = value.strip().lower()
+        if norm in DOWNLOAD_ACCELERATION_MODES:
+            return norm
+    return DEFAULT_DOWNLOAD_ACCELERATION
+
+
+def normalize_speed_limit(value: object) -> str:
+    """Normalize speed limit to yt-dlp --limit-rate format (e.g. '500K', '5M') or '' for unlimited."""
+    if not isinstance(value, str):
+        return DEFAULT_SPEED_LIMIT
+    raw = value.strip().upper()
+    if not raw:
+        return DEFAULT_SPEED_LIMIT
+    match = _SPEED_LIMIT_RE.match(raw)
+    if not match:
+        return DEFAULT_SPEED_LIMIT
+    num_str = match.group("num")
+    try:
+        num_val = float(num_str)
+    except ValueError:
+        return DEFAULT_SPEED_LIMIT
+    if num_val <= 0:
+        return DEFAULT_SPEED_LIMIT
+    unit = match.group("unit") or "K"
+    unit_char = unit[0]
+    if num_val.is_integer():
+        num_norm = str(int(num_val))
+    else:
+        num_norm = f"{num_val:g}"
+    return f"{num_norm}{unit_char}"
+
+
+def normalize_sponsorblock_categories(value: object) -> list[str]:
+    """Filter SponsorBlock categories to the allowed set while preserving explicit empty lists."""
+    if not isinstance(value, (list, tuple)):
+        return list(DEFAULT_SPONSORBLOCK_CATEGORIES)
+    selected: set[str] = set()
+    for item in value:
+        if isinstance(item, str):
+            norm = item.strip().lower()
+            if norm in ALLOWED_SPONSORBLOCK_CATEGORIES:
+                selected.add(norm)
+    return [cat for cat in ALLOWED_SPONSORBLOCK_CATEGORIES if cat in selected]
+
+
+def validate_cookies_file(
+    path: Path | None,
+    *,
+    cleared: bool = False,
+    now: float | None = None,
+) -> str:
+    """Validate Netscape cookies.txt and return 'valid', 'invalid', or 'not_set'."""
+    if cleared or path is None:
+        return "not_set"
+    try:
+        if not path.is_file():
+            return "not_set"
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "invalid"
+    if not content.strip():
+        return "invalid"
+
+    cur_time = time.time() if now is None else float(now)
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_"):]
+        elif line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) != 7:
+            continue
+        domain, _flag, _cookie_path, _secure, expiry_str, name, value = parts
+        dom = domain.strip().lstrip(".").lower()
+        is_yt_domain = (
+            dom == "youtube.com"
+            or dom.endswith(".youtube.com")
+            or dom == "google.com"
+            or dom.endswith(".google.com")
+        )
+        if not is_yt_domain:
+            continue
+        if name.strip() not in YOUTUBE_AUTH_COOKIE_NAMES:
+            continue
+        if not value.strip():
+            continue
+        try:
+            expiry = int(expiry_str.strip())
+        except ValueError:
+            continue
+        if expiry == 0 or expiry > cur_time:
+            return "valid"
+    return "invalid"
 
 
 def resolve_binary(base_dir: Path, name: str) -> tuple[Path | None, str]:
@@ -133,6 +318,12 @@ class AppConfig:
         self.auto_update: dict[str, bool] = dict(DEFAULT_AUTO_UPDATE)
         self.last_update_check: dict[str, float] = {}
         self.tool_update_info: dict[str, ToolUpdateInfo] = {}
+        self.clipboard_history_depth: int = DEFAULT_CLIPBOARD_HISTORY_DEPTH
+        self.playlist_preview_limit: int = DEFAULT_PLAYLIST_PREVIEW_LIMIT
+        self.filename_template: str = DEFAULT_FILENAME_TEMPLATE
+        self.download_acceleration: str = DEFAULT_DOWNLOAD_ACCELERATION
+        self.speed_limit: str = DEFAULT_SPEED_LIMIT
+        self.sponsorblock_categories: list[str] = list(DEFAULT_SPONSORBLOCK_CATEGORIES)
         self.load_settings()
         self.refresh_binaries()
 
@@ -186,6 +377,18 @@ class AppConfig:
                         if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
                             parsed_last[key] = float(val)
                     self.last_update_check = parsed_last
+                if "clipboard_history_depth" in data:
+                    self.clipboard_history_depth = clamp_clipboard_history_depth(data.get("clipboard_history_depth"))
+                if "playlist_preview_limit" in data:
+                    self.playlist_preview_limit = clamp_playlist_preview_limit(data.get("playlist_preview_limit"))
+                if "filename_template" in data:
+                    self.filename_template = normalize_filename_template(data.get("filename_template"))
+                if "download_acceleration" in data:
+                    self.download_acceleration = normalize_download_acceleration(data.get("download_acceleration"))
+                if "speed_limit" in data:
+                    self.speed_limit = normalize_speed_limit(data.get("speed_limit"))
+                if "sponsorblock_categories" in data:
+                    self.sponsorblock_categories = normalize_sponsorblock_categories(data.get("sponsorblock_categories"))
         except (OSError, json.JSONDecodeError, TypeError):
             pass
 
@@ -196,6 +399,12 @@ class AppConfig:
             "log_collapsed": bool(self.log_collapsed),
             "auto_update": {key: bool(self.auto_update.get(key, DEFAULT_AUTO_UPDATE.get(key, False))) for key in MANAGED_TOOLS},
             "last_update_check": {key: float(v) for key, v in self.last_update_check.items() if key in MANAGED_TOOLS and v > 0},
+            "clipboard_history_depth": clamp_clipboard_history_depth(self.clipboard_history_depth),
+            "playlist_preview_limit": clamp_playlist_preview_limit(self.playlist_preview_limit),
+            "filename_template": normalize_filename_template(self.filename_template),
+            "download_acceleration": normalize_download_acceleration(self.download_acceleration),
+            "speed_limit": normalize_speed_limit(self.speed_limit),
+            "sponsorblock_categories": normalize_sponsorblock_categories(self.sponsorblock_categories),
         }
         if self._has_persisted_theme or not self.follow_system_theme:
             payload["theme"] = normalize_theme(self.theme)
@@ -230,6 +439,49 @@ class AppConfig:
 
     def set_log_collapsed(self, collapsed: bool) -> None:
         self.log_collapsed = bool(collapsed)
+        self.save_settings()
+
+    def set_clipboard_history_depth(self, depth: object) -> int:
+        self.clipboard_history_depth = clamp_clipboard_history_depth(depth)
+        self.save_settings()
+        return self.clipboard_history_depth
+
+    def set_playlist_preview_limit(self, limit: object) -> int:
+        self.playlist_preview_limit = clamp_playlist_preview_limit(limit)
+        self.save_settings()
+        return self.playlist_preview_limit
+
+    def set_filename_template(self, template: object) -> str:
+        self.filename_template = normalize_filename_template(template)
+        self.save_settings()
+        return self.filename_template
+
+    def set_download_acceleration(self, mode: object) -> str:
+        self.download_acceleration = normalize_download_acceleration(mode)
+        self.save_settings()
+        return self.download_acceleration
+
+    def set_speed_limit(self, rate: object) -> str:
+        self.speed_limit = normalize_speed_limit(rate)
+        self.save_settings()
+        return self.speed_limit
+
+    def set_sponsorblock_categories(self, categories: object) -> list[str]:
+        self.sponsorblock_categories = normalize_sponsorblock_categories(categories)
+        self.save_settings()
+        return list(self.sponsorblock_categories)
+
+    def reset_settings_to_defaults(self) -> None:
+        """Reset all user-configurable Settings values to defaults and persist atomically."""
+        self.follow_system_theme = True
+        self.theme = detect_windows_app_theme()
+        self._has_persisted_theme = False
+        self.clipboard_history_depth = DEFAULT_CLIPBOARD_HISTORY_DEPTH
+        self.playlist_preview_limit = DEFAULT_PLAYLIST_PREVIEW_LIMIT
+        self.filename_template = DEFAULT_FILENAME_TEMPLATE
+        self.download_acceleration = DEFAULT_DOWNLOAD_ACCELERATION
+        self.speed_limit = DEFAULT_SPEED_LIMIT
+        self.sponsorblock_categories = list(DEFAULT_SPONSORBLOCK_CATEGORIES)
         self.save_settings()
 
     def is_tool_auto_update_enabled(self, tool_key: str) -> bool:
@@ -305,25 +557,21 @@ class AppConfig:
 
     @staticmethod
     def _cookies_valid(path: Path) -> bool:
-        try:
-            if not path.is_file() or path.stat().st_size <= 0:
-                return False
-            with path.open("r", encoding="utf-8", errors="replace") as fh:
-                return any(line.strip() and not line.lstrip().startswith("#") for line in fh)
-        except OSError:
-            return False
+        return validate_cookies_file(path) == "valid"
 
     def check_environment(self) -> EnvironmentStatus:
         self.refresh_binaries()
         self.tool_update_info = self._compute_tool_update_info(probe_managers=False)
+        cookies_status = validate_cookies_file(self.cookies_path, cleared=self._cookies_cleared)
         return EnvironmentStatus(
             yt_dlp_ok=self.yt_dlp_path is not None and self.yt_dlp_path.is_file(),
             ffmpeg_ok=self.ffmpeg_path is not None and self.ffmpeg_path.is_file(),
             ffprobe_ok=self.ffprobe_path is not None and self.ffprobe_path.is_file(),
-            cookies_ok=(not self._cookies_cleared) and self._cookies_valid(self.cookies_path),
+            cookies_ok=(cookies_status == "valid"),
             cookies_path=self.cookies_path,
             base_dir=self.base_dir,
             aria2c_ok=self.aria2c_path is not None and self.aria2c_path.is_file(),
             deno_ok=self.deno_path is not None and self.deno_path.is_file(),
             tool_update_info=dict(self.tool_update_info),
+            cookies_status=cookies_status,
         )

@@ -223,7 +223,12 @@ class YTSniperApp(ctk.CTk):
             on_theme_changed=self._on_theme_changed,
         )
         self.top_bar.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
-        self.url_bar = UrlBar(self, self.fetch_metadata, on_add_batch=self.add_batch_urls)
+        self.url_bar = UrlBar(
+            self,
+            self.fetch_metadata,
+            on_add_batch=self.add_batch_urls,
+            app_config=self.config_,
+        )
         self.url_bar.grid(row=1, column=0, sticky="ew", padx=14, pady=6)
         self.media_card = MediaCard(
             self,
@@ -569,6 +574,8 @@ class YTSniperApp(ctk.CTk):
                     pass
             self._topmost_after_id = self.after(150, self._clear_topmost)
             self.focus_force()
+            self._kbd_focus_visible = False
+            self.url_bar.entry.focus_set()
             # Defer --fetch execution until after the first complete opaque frame is shown.
             self._defer_reveal = False
             if self._initial_fetch_url:
@@ -1078,7 +1085,7 @@ class YTSniperApp(ctk.CTk):
             self.ui_call,
             self.log,
             self._reload_environment,
-            self.top_bar.select_cookies,
+            self.top_bar.select_cookies_interactive,
             self.show_dependency_guide,
             on_closed=self._on_tools_closed,
             trigger_widgets=[self.top_bar.tools_btn, self.top_bar.status_pill],
@@ -1385,7 +1392,7 @@ class YTSniperApp(ctk.CTk):
                     localize_title=localize_on,
                     target_lang=target_lang,
                     is_cancelled=lambda: self._closing or gen != self._fetch_gen,
-                    playlist_limit=DEFAULT_PLAYLIST_LIMIT,
+                    playlist_limit=self.config_.playlist_preview_limit,
                     tier1_cache=self.tier1_cache,
                 )
                 if ch_info is not None:
@@ -1611,6 +1618,7 @@ class YTSniperApp(ctk.CTk):
             on_prefetch_tab_tier1=_prefetch_tab_tier1,
             on_log=_log_translate,
             on_open_console=self.open_console_window,
+            preview_limit=self.config_.playlist_preview_limit,
         )
         if dlg.show() != "ok":
             return None

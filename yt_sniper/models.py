@@ -43,6 +43,11 @@ class EnvironmentStatus:
     aria2c_ok: bool = False
     deno_ok: bool = False
     tool_update_info: dict[str, ToolUpdateInfo] = field(default_factory=dict)
+    cookies_status: str = "not_set"
+
+    def __post_init__(self) -> None:
+        if self.cookies_ok and self.cookies_status == "not_set":
+            self.cookies_status = "valid"
 
 
 @dataclass

@@ -6165,10 +6165,11 @@ class LocalizationAndUITests(unittest.TestCase):
                 for key in ("yt-dlp", "ffmpeg", "aria2c", "deno"):
                     self.assertEqual(len(dlg._tool_widgets[key]), 2)
 
-                # Tighter dialog width, wraplengths, and right-aligned close button
-                self.assertEqual(dlg._modal_w, 505)
-                self.assertEqual(dlg.subtitle_lbl.cget("wraplength"), 440)
-                self.assertEqual(dlg.cookies_path_lbl.cget("wraplength"), 416)
+                # Dialog width, wraplengths, Components-tab subtitle placement, and right-aligned close button
+                self.assertEqual(dlg._modal_w, 560)
+                self.assertIs(dlg.subtitle_lbl.master, dlg.tabview.tab(dlg._tab_titles["components"]))
+                self.assertEqual(dlg.subtitle_lbl.cget("wraplength"), 460)
+                self.assertEqual(dlg.cookies_path_lbl.cget("wraplength"), 435)
                 self.assertEqual(dlg.close_btn.pack_info().get("side"), "right")
 
                 # Single section '?' badge removed; per-module '?' badges and tooltips present
@@ -7296,9 +7297,17 @@ class LocalizationAndUITests(unittest.TestCase):
                     keep_mkv=False,
                 )
 
-                # 1) aria2c threads: 16 on fresh anonymous, 4 (+ -c) on resume, omitted when use_aria2c=False
+                # 1) aria2c threads: 8 on default ('normal'), 16 on 'max', 4 (+ -c) on resume, omitted when use_aria2c=False
                 stage_dir = tmp_path / "stage_cmd"
                 with patch.object(cfg, "check_environment", return_value=fake_env):
+                    default_cmd = engine.build_download_command(job, has_separate_audio=True, staging_dir=stage_dir)
+                    self.assertIn("--downloader", default_cmd)
+                    self.assertIn("aria2c", default_cmd)
+                    default_args = default_cmd[default_cmd.index("--downloader-args") + 1]
+                    self.assertIn("-x 8 -s 8", default_args)
+                    self.assertNotIn("-c ", default_args)
+
+                    cfg.set_download_acceleration("max")
                     fresh_cmd = engine.build_download_command(job, has_separate_audio=True, staging_dir=stage_dir)
                     self.assertIn("--downloader", fresh_cmd)
                     self.assertIn("aria2c", fresh_cmd)
@@ -11564,6 +11573,405 @@ class LocalizationAndUITests(unittest.TestCase):
         finally:
             set_theme("dark")
             ctk.set_appearance_mode("dark")
+
+    def test_new_settings_persistence_clamping_and_engine_flags(self) -> None:
+        from yt_sniper.config import (
+            DEFAULT_CLIPBOARD_HISTORY_DEPTH,
+            DEFAULT_DOWNLOAD_ACCELERATION,
+            DEFAULT_FILENAME_TEMPLATE,
+            DEFAULT_PLAYLIST_PREVIEW_LIMIT,
+            DEFAULT_SPONSORBLOCK_CATEGORIES,
+            ensure_ytdlp_ext,
+            normalize_download_acceleration,
+            normalize_filename_template,
+            normalize_speed_limit,
+            normalize_sponsorblock_categories,
+        )
+        from yt_sniper.ui.url_bar import UrlBar
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sp = tmp_path / "settings.json"
+            cfg = AppConfig(settings_path=sp)
+
+            # Defaults
+            self.assertEqual(cfg.clipboard_history_depth, DEFAULT_CLIPBOARD_HISTORY_DEPTH)
+            self.assertEqual(cfg.playlist_preview_limit, DEFAULT_PLAYLIST_PREVIEW_LIMIT)
+            self.assertEqual(cfg.filename_template, DEFAULT_FILENAME_TEMPLATE)
+            self.assertEqual(cfg.download_acceleration, DEFAULT_DOWNLOAD_ACCELERATION)
+            self.assertEqual(cfg.speed_limit, "")
+            self.assertEqual(cfg.sponsorblock_categories, list(DEFAULT_SPONSORBLOCK_CATEGORIES))
+
+            # Clamping & normalization
+            self.assertEqual(cfg.set_clipboard_history_depth(0), 1)
+            self.assertEqual(cfg.set_clipboard_history_depth(999), 100)
+            self.assertEqual(cfg.set_clipboard_history_depth(42), 42)
+            self.assertEqual(cfg.set_playlist_preview_limit(-5), 1)
+            self.assertEqual(cfg.set_playlist_preview_limit(1200), 500)
+            self.assertEqual(cfg.set_playlist_preview_limit(120), 120)
+
+            self.assertEqual(DEFAULT_FILENAME_TEMPLATE, "%(title)s")
+            self.assertEqual(ensure_ytdlp_ext("%(title)s"), "%(title)s.%(ext)s")
+            self.assertEqual(ensure_ytdlp_ext("%(title)s.%(ext)s"), "%(title)s.%(ext)s")
+            self.assertEqual(normalize_filename_template(""), DEFAULT_FILENAME_TEMPLATE)
+            self.assertEqual(normalize_filename_template("../evil/%(title)s.%(ext)s"), DEFAULT_FILENAME_TEMPLATE)
+            self.assertEqual(normalize_filename_template("%(title.%(ext)s"), DEFAULT_FILENAME_TEMPLATE)
+            self.assertEqual(cfg.set_filename_template("%(uploader)s - %(title)s [%(id)s]"), "%(uploader)s - %(title)s [%(id)s]")
+
+            self.assertEqual(normalize_download_acceleration("auto"), "normal")
+            self.assertEqual(normalize_download_acceleration("bogus"), "normal")
+            self.assertEqual(cfg.set_download_acceleration("conservative"), "conservative")
+
+            self.assertEqual(normalize_speed_limit(""), "")
+            self.assertEqual(normalize_speed_limit("0"), "")
+            self.assertEqual(normalize_speed_limit("-5M"), "")
+            self.assertEqual(normalize_speed_limit("500 kb/s"), "500K")
+            self.assertEqual(normalize_speed_limit("2.5MB/s"), "2.5M")
+            self.assertEqual(cfg.set_speed_limit("5M"), "5M")
+
+            self.assertEqual(normalize_sponsorblock_categories(["sponsor", "music_offtopic", "interaction", "sponsor"]), ["sponsor", "interaction"])
+            self.assertEqual(normalize_sponsorblock_categories([]), [])
+            self.assertEqual(cfg.set_sponsorblock_categories(["interaction"]), ["interaction"])
+
+            # Persistence round-trip
+            cfg2 = AppConfig(settings_path=sp)
+            self.assertEqual(cfg2.clipboard_history_depth, 42)
+            self.assertEqual(cfg2.playlist_preview_limit, 120)
+            self.assertEqual(cfg2.filename_template, "%(uploader)s - %(title)s [%(id)s]")
+            self.assertEqual(cfg2.download_acceleration, "conservative")
+            self.assertEqual(cfg2.speed_limit, "5M")
+            self.assertEqual(cfg2.sponsorblock_categories, ["interaction"])
+
+            # Engine command generation
+            fake_ytdlp = tmp_path / "yt-dlp.exe"
+            fake_aria2c = tmp_path / "aria2c.exe"
+            fake_ytdlp.write_bytes(b"")
+            fake_aria2c.write_bytes(b"")
+            cfg2.yt_dlp_path = fake_ytdlp
+            cfg2.yt_dlp_source = "local"
+            cfg2.aria2c_path = fake_aria2c
+            cfg2.aria2c_source = "local"
+            fake_env = EnvironmentStatus(
+                yt_dlp_ok=True, ffmpeg_ok=True, ffprobe_ok=True,
+                cookies_ok=False, cookies_path=tmp_path / "cookies.txt",
+                base_dir=tmp_path, aria2c_ok=True, deno_ok=False,
+            )
+            engine = YTDLPEngine(cfg2)
+            job = DownloadJob(
+                job_id="settings-test",
+                url="https://youtu.be/abc12345678",
+                title="Localized Title",
+                video_option=VideoFormatOption("1080p", 1080, 30, "137", "137"),
+                selected_audios=[AudioTrackOption("English", "en", "Original", "140", "140")],
+                keep_mkv=True,
+                remove_sponsors=True,
+                localize_title=True,
+            )
+            with patch.object(cfg2, "check_environment", return_value=fake_env):
+                # Metadata playlist preview limit from config
+                meta_cmd = engine.build_metadata_command("https://www.youtube.com/playlist?list=PL1234567890")
+                self.assertIn("--playlist-end", meta_cmd)
+                self.assertEqual(meta_cmd[meta_cmd.index("--playlist-end") + 1], "120")
+
+                # conservative -> 4 threads, aria2c enabled, speed limit on both yt-dlp & aria2c, custom template, interaction SB
+                cmd_cons = engine.build_download_command(job, has_separate_audio=True, staging_dir=tmp_path / "st")
+                self.assertEqual(cmd_cons[cmd_cons.index("--concurrent-fragments") + 1], "4")
+                self.assertIn("--downloader", cmd_cons)
+                aria_cons = cmd_cons[cmd_cons.index("--downloader-args") + 1]
+                self.assertIn("-x 4 -s 4", aria_cons)
+                self.assertIn("--max-download-limit=5M", aria_cons)
+                self.assertEqual(cmd_cons[cmd_cons.index("--limit-rate") + 1], "5M")
+                self.assertEqual(cmd_cons[cmd_cons.index("-o") + 1], "%(uploader)s - Localized Title [%(id)s].%(ext)s")
+                self.assertEqual(cmd_cons[cmd_cons.index("--sponsorblock-remove") + 1], "interaction")
+
+                # off -> no aria2c
+                cfg2.set_download_acceleration("off")
+                cmd_off = engine.build_download_command(job, has_separate_audio=True, staging_dir=tmp_path / "st")
+                self.assertNotIn("--downloader", cmd_off)
+                self.assertNotIn("--downloader-args", cmd_off)
+
+                # normal -> 8 threads; max -> 16 threads; resume -> capped at 4
+                cfg2.set_download_acceleration("normal")
+                cmd_norm = engine.build_download_command(job, has_separate_audio=True, staging_dir=tmp_path / "st")
+                self.assertIn("-x 8 -s 8", cmd_norm[cmd_norm.index("--downloader-args") + 1])
+
+                cfg2.set_download_acceleration("max")
+                cmd_max = engine.build_download_command(job, has_separate_audio=True, staging_dir=tmp_path / "st")
+                self.assertIn("-x 16 -s 16", cmd_max[cmd_max.index("--downloader-args") + 1])
+                job.is_resuming = True
+                cmd_res = engine.build_download_command(job, has_separate_audio=True, staging_dir=tmp_path / "st")
+                self.assertIn("-x 4 -s 4", cmd_res[cmd_res.index("--downloader-args") + 1])
+                job.is_resuming = False
+
+                # Empty SponsorBlock categories -> omit flag even when remove_sponsors=True
+                cfg2.set_sponsorblock_categories([])
+                cmd_no_sb = engine.build_download_command(job, has_separate_audio=True, staging_dir=tmp_path / "st")
+                self.assertNotIn("--sponsorblock-remove", cmd_no_sb)
+
+            # UrlBar passes configured clipboard_history_depth
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                bar = UrlBar(root, lambda _u: None, app_config=cfg2)
+                with patch("yt_sniper.ui.url_bar.get_clipboard_text", return_value="plain text"), \
+                     patch("yt_sniper.ui.url_bar.get_latest_url_from_clipboard_history", return_value=None) as mock_hist:
+                    bar.paste_and_fetch()
+                mock_hist.assert_called_once_with(max_items=42)
+            finally:
+                root.destroy()
+
+    def test_cookies_validator_states_and_guide_dialog(self) -> None:
+        import customtkinter as ctk
+        from yt_sniper.config import validate_cookies_file
+        from yt_sniper.theme import set_theme
+        from yt_sniper.ui.dialogs import CookieGuideDialog
+
+        now_ts = 1_800_000_000.0
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            missing_ck = tmp_path / "missing.txt"
+            self.assertEqual(validate_cookies_file(missing_ck, now=now_ts), "not_set")
+            self.assertEqual(validate_cookies_file(missing_ck, cleared=True, now=now_ts), "not_set")
+
+            empty_ck = tmp_path / "empty.txt"
+            empty_ck.write_text("", encoding="utf-8")
+            self.assertEqual(validate_cookies_file(empty_ck, now=now_ts), "invalid")
+
+            malformed_ck = tmp_path / "bad.txt"
+            malformed_ck.write_text("not a netscape cookie file\n", encoding="utf-8")
+            self.assertEqual(validate_cookies_file(malformed_ck, now=now_ts), "invalid")
+
+            expired_ck = tmp_path / "expired.txt"
+            expired_ck.write_text(
+                ".youtube.com\tTRUE\t/\tTRUE\t1000\tSAPISID\tabc\n", encoding="utf-8"
+            )
+            self.assertEqual(validate_cookies_file(expired_ck, now=now_ts), "invalid")
+
+            valid_ck = tmp_path / "valid.txt"
+            valid_ck.write_text(
+                "# Netscape HTTP Cookie File\n"
+                "#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1999999999\t__Secure-3PSID\txyz\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(validate_cookies_file(valid_ck, now=now_ts), "valid")
+
+            session_ck = tmp_path / "session.txt"
+            session_ck.write_text(
+                ".youtube.com\tTRUE\t/\tTRUE\t0\tSID\tsessval\n", encoding="utf-8"
+            )
+            self.assertEqual(validate_cookies_file(session_ck, now=now_ts), "valid")
+
+            # Verify all 9 locales contain every new Settings + CookieGuide key
+            new_keys = (
+                "dialog.tools.tab_general",
+                "dialog.tools.tab_downloads",
+                "dialog.tools.tab_components",
+                "dialog.tools.tab_bridge",
+                "dialog.tools.section_clipboard_history",
+                "dialog.tools.clipboard_history_desc",
+                "dialog.tools.section_playlist_limit",
+                "dialog.tools.playlist_limit_note",
+                "dialog.tools.section_filename_template",
+                "dialog.tools.filename_preview",
+                "dialog.tools.chip_title",
+                "dialog.tools.chip_uploader",
+                "dialog.tools.chip_date",
+                "dialog.tools.chip_id",
+                "dialog.tools.chip_resolution",
+                "dialog.tools.section_acceleration",
+                "dialog.tools.accel_off",
+                "dialog.tools.accel_conservative",
+                "dialog.tools.accel_normal",
+                "dialog.tools.accel_max",
+                "dialog.tools.section_speed_limit",
+                "dialog.tools.speed_unlimited",
+                "dialog.tools.speed_unit_kb",
+                "dialog.tools.speed_unit_mb",
+                "dialog.tools.section_sponsorblock",
+                "dialog.tools.sb_sponsor",
+                "dialog.tools.sb_selfpromo",
+                "dialog.tools.sb_interaction",
+                "dialog.tools.cookies_status_valid",
+                "dialog.tools.cookies_status_invalid",
+                "dialog.tools.cookies_status_not_set",
+                "dialog.cookies_guide.title",
+                "dialog.cookies_guide.step1_heading",
+                "dialog.cookies_guide.step1_body",
+                "dialog.cookies_guide.btn_got_it",
+                "dialog.cookies_guide.btn_get_temp",
+                "dialog.cookies_guide.btn_get_perm",
+                "dialog.cookies_guide.temp_heading",
+                "dialog.cookies_guide.temp_steps",
+                "dialog.cookies_guide.privacy_note",
+                "dialog.cookies_guide.temp_warning",
+                "dialog.cookies_guide.perm_heading",
+                "dialog.cookies_guide.perm_steps",
+                "dialog.cookies_guide.btn_back",
+                "dialog.cookies_guide.btn_choose_file",
+                "dialog.tools.btn_reset",
+                "dialog.tools.btn_reset_all",
+                "dialog.tools.reset_all_done",
+                "dialog.tools.reset_setting_tooltip",
+                "dialog.tools.btn_refreshed",
+            )
+            loc_dir = get_locales_dir()
+            for code in SUPPORTED_CODES:
+                fname = "pt_BR.json" if code == "pt-BR" else f"{code}.json"
+                data = json.loads((loc_dir / fname).read_text(encoding="utf-8"))
+                for key in new_keys:
+                    self.assertIn(key, data, f"{key} missing in {fname}")
+                    self.assertTrue(str(data[key]).strip(), f"{key} empty in {fname}")
+                self.assertIn("https://www.youtube.com/robots.txt", data["dialog.cookies_guide.perm_steps"])
+
+            # 4-tab ToolsAndCookiesDialog + 3-state cookies badges + CookieGuideDialog navigation
+            set_language("en")
+            set_theme("dark")
+            cfg = AppConfig(settings_path=tmp_path / "settings.json")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                dlg = ToolsAndCookiesDialog(
+                    app,
+                    cfg,
+                    app.engine,
+                    app.ui_call,
+                    app.log,
+                    cfg.check_environment,
+                    lambda: "valid",
+                    lambda _k: "cancel",
+                )
+                try:
+                    # 4 tabs exist in order; Update yt-dlp & feedback_lbl removed from footer, Reset all added
+                    self.assertEqual(list(dlg._tab_titles.keys()), ["general", "downloads", "components", "bridge"])
+                    self.assertFalse(hasattr(dlg, "update_btn"))
+                    self.assertFalse(hasattr(dlg, "feedback_lbl"))
+                    self.assertTrue(hasattr(dlg, "reset_all_btn"))
+
+                    # Refresh Status flashes green "Updated!" and restores back to default
+                    dlg._refresh_clicked()
+                    self.assertEqual(dlg.refresh_btn.cget("text"), t("dialog.tools.btn_refreshed"))
+                    self.assertEqual(dlg.refresh_btn.cget("fg_color"), THEME["success"])
+                    self.assertIsNotNone(dlg._refresh_flash_after_id)
+                    dlg._restore_refresh_btn()
+                    self.assertEqual(dlg.refresh_btn.cget("text"), t("dialog.tools.btn_refresh"))
+                    self.assertEqual(dlg.refresh_btn.cget("fg_color"), THEME["secondary"])
+                    self.assertIsNone(dlg._refresh_flash_after_id)
+                    # All 7 per-card reset buttons start hidden at default values
+                    expected_reset_keys = (
+                        "appearance",
+                        "clipboard",
+                        "playlist_limit",
+                        "filename",
+                        "acceleration",
+                        "speed",
+                        "sponsorblock",
+                    )
+                    self.assertEqual(set(dlg._card_reset_buttons.keys()), set(expected_reset_keys))
+                    for rk in expected_reset_keys:
+                        self.assertEqual(dlg._card_reset_buttons[rk].winfo_manager(), "")
+
+                    # Cookie status pill states
+                    env_base = dict(yt_dlp_ok=True, ffmpeg_ok=True, ffprobe_ok=True, base_dir=tmp_path, aria2c_ok=True, deno_ok=True)
+                    dlg._apply_env_status(EnvironmentStatus(cookies_ok=True, cookies_path=valid_ck, cookies_status="valid", **env_base))
+                    self.assertEqual(dlg.cookies_pill.cget("text"), t("dialog.tools.cookies_status_valid"))
+                    self.assertEqual(dlg.cookies_pill.cget("fg_color"), THEME["success"])
+                    dlg._apply_env_status(EnvironmentStatus(cookies_ok=False, cookies_path=expired_ck, cookies_status="invalid", **env_base))
+                    self.assertEqual(dlg.cookies_pill.cget("text"), t("dialog.tools.cookies_status_invalid"))
+                    self.assertEqual(dlg.cookies_pill.cget("fg_color"), THEME["error"])
+                    dlg._apply_env_status(EnvironmentStatus(cookies_ok=False, cookies_path=missing_ck, cookies_status="not_set", **env_base))
+                    self.assertEqual(dlg.cookies_pill.cget("text"), t("dialog.tools.cookies_status_not_set"))
+                    self.assertEqual(dlg.cookies_pill.cget("fg_color"), THEME["secondary"])
+
+                    # Downloads tab controls persist cleanly & show contextual per-card reset buttons
+                    dlg.select_tab("downloads")
+                    dlg._select_acceleration("max")
+                    self.assertEqual(cfg.download_acceleration, "max")
+                    self.assertEqual(dlg._card_reset_buttons["acceleration"].winfo_manager(), "grid")
+                    dlg.speed_limit_entry.insert(0, "10")
+                    dlg._select_speed_unit("M")
+                    self.assertEqual(cfg.speed_limit, "10M")
+                    self.assertEqual(dlg._card_reset_buttons["speed"].winfo_manager(), "grid")
+                    dlg._sb_vars["interaction"].set(True)
+                    dlg._on_sb_changed()
+                    self.assertEqual(cfg.sponsorblock_categories, ["sponsor", "selfpromo", "interaction"])
+                    self.assertEqual(dlg._card_reset_buttons["sponsorblock"].winfo_manager(), "grid")
+                    dlg._insert_filename_token("%(uploader)s")
+                    self.assertEqual(cfg.filename_template, "%(title)s - %(uploader)s")
+                    self.assertEqual(dlg._card_reset_buttons["filename"].winfo_manager(), "grid")
+                    self.assertIn("YT-Sniper", dlg.filename_preview_lbl.cget("text"))
+                    self.assertIn(".mkv", dlg.filename_preview_lbl.cget("text"))
+
+                    # Clicking one per-card reset button resets ONLY that setting and hides its icon
+                    dlg._card_reset_buttons["speed"].invoke()
+                    self.assertEqual(cfg.speed_limit, "")
+                    self.assertEqual(dlg.speed_limit_entry.get(), "")
+                    self.assertEqual(dlg._card_reset_buttons["speed"].winfo_manager(), "")
+                    self.assertEqual(cfg.download_acceleration, "max")
+                    self.assertEqual(cfg.filename_template, "%(title)s - %(uploader)s")
+                    self.assertEqual(dlg._card_reset_buttons["acceleration"].winfo_manager(), "grid")
+                    self.assertEqual(dlg._card_reset_buttons["filename"].winfo_manager(), "grid")
+
+                    dlg._card_reset_buttons["filename"].invoke()
+                    self.assertEqual(cfg.filename_template, "%(title)s")
+                    self.assertEqual(dlg.filename_template_entry.get(), "%(title)s")
+                    self.assertEqual(dlg._card_reset_buttons["filename"].winfo_manager(), "")
+
+                    # Reset all restores defaults, refreshes controls, and hides all reset buttons
+                    cfg.set_clipboard_history_depth(77)
+                    cfg.set_playlist_preview_limit(150)
+                    dlg._reset_all_settings()
+                    self.assertEqual(cfg.clipboard_history_depth, 25)
+                    self.assertEqual(cfg.playlist_preview_limit, 50)
+                    self.assertEqual(cfg.filename_template, "%(title)s")
+                    self.assertEqual(cfg.download_acceleration, "normal")
+                    self.assertEqual(cfg.speed_limit, "")
+                    self.assertEqual(cfg.sponsorblock_categories, ["sponsor", "selfpromo"])
+                    self.assertTrue(cfg.follow_system_theme)
+                    self.assertEqual(dlg.clipboard_depth_entry.get(), "25")
+                    self.assertEqual(dlg.playlist_limit_entry.get(), "50")
+                    self.assertEqual(dlg.speed_limit_entry.get(), "")
+                    for rk in expected_reset_keys:
+                        self.assertEqual(dlg._card_reset_buttons[rk].winfo_manager(), "")
+
+                    # Light theme tabview & apply_theme
+                    set_theme("light")
+                    ctk.set_appearance_mode("light")
+                    dlg.apply_theme()
+                    self.assertEqual(dlg.card.cget("fg_color"), THEME["surface"])
+
+                    # CookieGuideDialog in-place steps
+                    picked = [False]
+
+                    def _mock_pick() -> str:
+                        picked[0] = True
+                        return "valid"
+
+                    wiz = CookieGuideDialog(dlg, on_pick_file=_mock_pick)
+                    try:
+                        self.assertEqual(wiz._current_step, "intro")
+                        wiz.show_step("temporary")
+                        self.assertEqual(wiz._current_step, "temporary")
+                        self.assertEqual(wiz.warning_lbl.cget("fg_color"), "transparent")
+                        self.assertEqual(wiz.warning_lbl.cget("text_color"), THEME["error"])
+                        wiz.show_step("intro")
+                        self.assertEqual(wiz._current_step, "intro")
+                        wiz.show_step("permanent")
+                        self.assertEqual(wiz._current_step, "permanent")
+                        wiz._choose_file()
+                        self.assertTrue(picked[0])
+                        self.assertEqual(wiz.result, "selected")
+                    finally:
+                        if wiz.winfo_exists():
+                            wiz.destroy()
+                finally:
+                    dlg.destroy()
+            finally:
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
+                set_theme("dark")
+                ctk.set_appearance_mode("dark")
 
 
 if __name__ == "__main__":

@@ -25,8 +25,31 @@ from ..bridge import (
     write_bridge_manifest,
 )
 from ..clipboard import CHANNEL_TABS, build_channel_tab_url, extract_channel_base_and_tab
-from ..config import THEME, AppConfig, apply_titlebar_theme, get_icon_path
-from ..engine import YTDLPEngine, is_single_author_playlist
+from ..config import (
+    ALLOWED_SPONSORBLOCK_CATEGORIES,
+    CLIPBOARD_HISTORY_DEPTH_MAX,
+    CLIPBOARD_HISTORY_DEPTH_MIN,
+    DEFAULT_CLIPBOARD_HISTORY_DEPTH,
+    DEFAULT_DOWNLOAD_ACCELERATION,
+    DEFAULT_FILENAME_TEMPLATE,
+    DEFAULT_PLAYLIST_PREVIEW_LIMIT,
+    DEFAULT_SPONSORBLOCK_CATEGORIES,
+    DOWNLOAD_ACCELERATION_MODES,
+    PLAYLIST_PREVIEW_LIMIT_MAX,
+    PLAYLIST_PREVIEW_LIMIT_MIN,
+    THEME,
+    AppConfig,
+    apply_titlebar_theme,
+    clamp_clipboard_history_depth,
+    clamp_playlist_preview_limit,
+    ensure_ytdlp_ext,
+    get_icon_path,
+    normalize_download_acceleration,
+    normalize_filename_template,
+    normalize_speed_limit,
+    normalize_sponsorblock_categories,
+)
+from ..engine import DEFAULT_PLAYLIST_LIMIT, YTDLPEngine, is_single_author_playlist
 from ..i18n import get_language, t
 from ..log_sanitizer import sanitize_log_text
 from ..models import EnvironmentStatus, PlaylistEntry, ToolUpdateInfo, TranslatedError, VideoMetadata
@@ -43,6 +66,7 @@ from ..title_localizer import (
 from .keyboard import (
     FOCUS_RING_COLOR,
     bind_tab_traversal,
+    focus_target,
     install_focus_rings_recursive,
     match_ctrl_letter,
     restore_focus,
@@ -1198,11 +1222,424 @@ def _widget_inside(widget: tk.Misc | None, container: tk.Misc | None) -> bool:
         return False
 
 
+class CookieGuideDialog(_RevealDarkModal):
+    """Single 3-view guided modal for explaining and selecting YouTube cookies.txt."""
+
+    def __init__(
+        self,
+        master,
+        on_pick_file: Callable[[], object],
+    ) -> None:
+        super().__init__(master, title=t("dialog.cookies_guide.title"), width=520, height=440)
+        self._on_pick_file = on_pick_file
+        self._current_step: str = "intro"
+        self._focus_widgets: list[tk.Misc] = []
+
+        self.card.rowconfigure(0, weight=1)
+        self._body = ctk.CTkFrame(self.card, fg_color="transparent")
+        self._body.grid(row=0, column=0, sticky="nsew", padx=20, pady=(18, 8))
+        self._body.columnconfigure(0, weight=1)
+
+        self._footer = ctk.CTkFrame(self.card, fg_color="transparent")
+        self._footer.grid(row=1, column=0, sticky="ew", padx=20, pady=(4, 18))
+
+        self.show_step("intro")
+
+    def _clear_step_widgets(self) -> None:
+        for child in self._body.winfo_children():
+            child.destroy()
+        for child in self._footer.winfo_children():
+            child.destroy()
+        self._focus_widgets = []
+
+    def show_step(self, step: str) -> None:
+        """Render 'intro', 'temporary', or 'permanent' step in-place."""
+        if step not in ("intro", "temporary", "permanent"):
+            step = "intro"
+        self._current_step = step
+        self._clear_step_widgets()
+
+        if step == "intro":
+            heading = ctk.CTkLabel(
+                self._body,
+                text=t("dialog.cookies_guide.step1_heading"),
+                font=ctk.CTkFont(size=17, weight="bold"),
+                text_color=THEME["text"],
+                anchor="w",
+            )
+            heading.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+
+            body = ctk.CTkLabel(
+                self._body,
+                text=t("dialog.cookies_guide.step1_body"),
+                font=ctk.CTkFont(size=13),
+                text_color=THEME["text_muted"],
+                anchor="w",
+                justify="left",
+                wraplength=460,
+            )
+            body.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+
+            self.got_it_btn = ctk.CTkButton(
+                self._footer,
+                text=t("dialog.cookies_guide.btn_got_it"),
+                height=34,
+                width=100,
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["on_secondary"],
+                command=lambda: self._finish("close"),
+            )
+            self.got_it_btn.pack(side="left")
+
+            self.perm_btn = ctk.CTkButton(
+                self._footer,
+                text=t("dialog.cookies_guide.btn_get_perm"),
+                height=34,
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                text_color=THEME["on_accent"],
+                font=ctk.CTkFont(weight="bold"),
+                command=lambda: self.show_step("permanent"),
+            )
+            self.perm_btn.pack(side="right", padx=(8, 0))
+
+            self.temp_btn = ctk.CTkButton(
+                self._footer,
+                text=t("dialog.cookies_guide.btn_get_temp"),
+                height=34,
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["on_secondary"],
+                command=lambda: self.show_step("temporary"),
+            )
+            self.temp_btn.pack(side="right")
+
+            self._focus_widgets = [self.got_it_btn, self.temp_btn, self.perm_btn]
+
+        elif step == "temporary":
+            heading = ctk.CTkLabel(
+                self._body,
+                text=t("dialog.cookies_guide.temp_heading"),
+                font=ctk.CTkFont(size=17, weight="bold"),
+                text_color=THEME["text"],
+                anchor="w",
+            )
+            heading.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+
+            steps_lbl = ctk.CTkLabel(
+                self._body,
+                text=t("dialog.cookies_guide.temp_steps"),
+                font=ctk.CTkFont(size=12),
+                text_color=THEME["text"],
+                anchor="w",
+                justify="left",
+                wraplength=460,
+            )
+            steps_lbl.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+
+            privacy_lbl = ctk.CTkLabel(
+                self._body,
+                text=t("dialog.cookies_guide.privacy_note"),
+                font=ctk.CTkFont(size=11),
+                text_color=THEME["text_muted"],
+                anchor="w",
+                justify="left",
+                wraplength=460,
+            )
+            privacy_lbl.grid(row=2, column=0, sticky="ew", pady=(0, 12))
+
+            self.warning_lbl = ctk.CTkLabel(
+                self._body,
+                text=t("dialog.cookies_guide.temp_warning"),
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=THEME["error"],
+                anchor="w",
+                justify="left",
+                wraplength=460,
+            )
+            self.warning_lbl.grid(row=3, column=0, sticky="ew", pady=(0, 6))
+
+            self._build_picker_footer()
+
+        else:
+            heading = ctk.CTkLabel(
+                self._body,
+                text=t("dialog.cookies_guide.perm_heading"),
+                font=ctk.CTkFont(size=17, weight="bold"),
+                text_color=THEME["text"],
+                anchor="w",
+            )
+            heading.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+
+            steps_lbl = ctk.CTkLabel(
+                self._body,
+                text=t("dialog.cookies_guide.perm_steps"),
+                font=ctk.CTkFont(size=12),
+                text_color=THEME["text"],
+                anchor="w",
+                justify="left",
+                wraplength=460,
+            )
+            steps_lbl.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+
+            privacy_lbl = ctk.CTkLabel(
+                self._body,
+                text=t("dialog.cookies_guide.privacy_note"),
+                font=ctk.CTkFont(size=11),
+                text_color=THEME["text_muted"],
+                anchor="w",
+                justify="left",
+                wraplength=460,
+            )
+            privacy_lbl.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+
+            self._build_picker_footer()
+
+        install_focus_rings_recursive(self)
+        bind_tab_traversal(self, lambda: list(self._focus_widgets), enable_arrows=True)
+        apply_titlebar_theme(self)
+
+    def _build_picker_footer(self) -> None:
+        self.back_btn = ctk.CTkButton(
+            self._footer,
+            text=t("dialog.cookies_guide.btn_back"),
+            height=34,
+            width=96,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
+            command=lambda: self.show_step("intro"),
+        )
+        self.back_btn.pack(side="left")
+
+        self.choose_file_btn = ctk.CTkButton(
+            self._footer,
+            text=t("dialog.cookies_guide.btn_choose_file"),
+            height=34,
+            fg_color=THEME["accent"],
+            hover_color=THEME["accent_hover"],
+            text_color=THEME["on_accent"],
+            font=ctk.CTkFont(weight="bold"),
+            command=self._choose_file,
+        )
+        self.choose_file_btn.pack(side="right", padx=(8, 0))
+
+        self.cancel_btn = ctk.CTkButton(
+            self._footer,
+            text=t("dialog.btn.cancel"),
+            height=34,
+            width=96,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
+            command=lambda: self._finish("cancel"),
+        )
+        self.cancel_btn.pack(side="right")
+
+        self._focus_widgets = [self.back_btn, self.cancel_btn, self.choose_file_btn]
+
+    def _choose_file(self) -> None:
+        try:
+            res = self._on_pick_file()
+        except Exception:
+            self._finish("cancel")
+            return
+        if res == "cancelled":
+            return
+        if res in ("valid", "invalid") or res is True:
+            self._finish("selected")
+        else:
+            self._finish("cancel")
+
+
+from ..theme import THEMES
+
+def _set_cursor_recursive(widget: tk.Misc, cursor: str) -> None:
+    """Apply a cursor consistently across a CustomTkinter widget and its internal children."""
+    targets: list[tk.Misc] = [widget]
+    seen: set[int] = set()
+    while targets:
+        node = targets.pop()
+        nid = id(node)
+        if nid in seen:
+            continue
+        seen.add(nid)
+        try:
+            node.configure(cursor=cursor)
+        except Exception:
+            pass
+        for attr in ("_canvas", "_text_label", "_image_label"):
+            child = getattr(node, attr, None)
+            if child is not None and id(child) not in seen:
+                targets.append(child)
+        try:
+            for child in node.winfo_children():
+                if id(child) not in seen:
+                    targets.append(child)
+        except Exception:
+            pass
+
+
+_RESET_ICON_PIL_CACHE: dict[tuple[str, str, int], tuple[Image.Image, Image.Image]] = {}
+
+
+def _make_reset_icon_image(
+    light_color: str | None = None,
+    dark_color: str | None = None,
+    size: int = 14,
+) -> ctk.CTkImage:
+    """Render a crisp 4x-supersampled counter-clockwise reset arrow CTkImage with cached PIL bitmaps."""
+    import math
+
+    def _draw_arrow(color: str) -> Image.Image:
+        scale = 4
+        s = size * scale
+        img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        pad = s * 0.19
+        bbox = (pad, pad, s - pad, s - pad)
+        stroke = max(2, int(round(s * 0.11)))
+        # Draw arc leaving top-left gap for the counter-clockwise arrowhead.
+        draw.arc(bbox, start=230, end=515, fill=color, width=stroke)
+        cx = s / 2.0
+        cy = s / 2.0
+        r = (s - 2 * pad - stroke) / 2.0
+        # Tip of the arrow sits at ~228 deg (PIL angles go clockwise from 3 o'clock).
+        ang = math.radians(228)
+        tip_x = cx + r * math.cos(ang)
+        tip_y = cy + r * math.sin(ang)
+        # Tangent pointing counter-clockwise (decreasing angle).
+        tx = math.sin(ang)
+        ty = -math.cos(ang)
+        # Normal pointing outward radially.
+        nx = math.cos(ang)
+        ny = math.sin(ang)
+        head_len = s * 0.24
+        head_half_w = s * 0.15
+        p1 = (tip_x + tx * head_len * 0.45, tip_y + ty * head_len * 0.45)
+        base_x = tip_x - tx * head_len * 0.55
+        base_y = tip_y - ty * head_len * 0.55
+        p2 = (base_x + nx * head_half_w, base_y + ny * head_half_w)
+        p3 = (base_x - nx * head_half_w, base_y - ny * head_half_w)
+        draw.polygon((p1, p2, p3), fill=color)
+        return img.resize((size, size), Image.LANCZOS)
+
+    l_col = THEMES["light"]["text"] if light_color is None else light_color
+    d_col = THEMES["dark"]["text"] if dark_color is None else dark_color
+    cache_key = (l_col, d_col, size)
+    cached = _RESET_ICON_PIL_CACHE.get(cache_key)
+    if cached is None:
+        cached = (_draw_arrow(l_col), _draw_arrow(d_col))
+        _RESET_ICON_PIL_CACHE[cache_key] = cached
+    l_img, d_img = cached
+    return ctk.CTkImage(light_image=l_img, dark_image=d_img, size=(size, size))
+
+
+class _StackedTabHost(ctk.CTkFrame):
+    """Flicker-free stacked tab container backed by CTkSegmentedButton + frame.tkraise()."""
+
+    def __init__(
+        self,
+        master,
+        *,
+        command: Callable[[str], None] | None = None,
+    ) -> None:
+        super().__init__(master, fg_color=THEME["surface"], corner_radius=10)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+        self._tabs: dict[str, ctk.CTkFrame] = {}
+        self._current: str = ""
+        self._user_command = command
+        self._segmented_button = ctk.CTkSegmentedButton(
+            self,
+            values=[],
+            corner_radius=8,
+            fg_color=THEME["surface_alt"],
+            selected_color=THEME["accent"],
+            selected_hover_color=THEME["accent_hover"],
+            unselected_color=THEME["surface_alt"],
+            unselected_hover_color=THEME["secondary_hover"],
+            text_color=THEME["text"],
+            command=self._on_selected,
+        )
+        # Keep natural compact pill width centered above the tab stack.
+        self._segmented_button.grid(row=0, column=0, padx=4, pady=(4, 8))
+        self._stack = ctk.CTkFrame(self, fg_color=THEME["surface"])
+        self._stack.grid(row=1, column=0, sticky="nsew")
+        self._stack.columnconfigure(0, weight=1)
+        self._stack.rowconfigure(0, weight=1)
+
+    def add(self, title: str) -> ctk.CTkFrame:
+        frame = ctk.CTkFrame(self._stack, fg_color=THEME["surface"])
+        # Stack all tab frames in the same cell; switch via tkraise() with zero geometry thrash.
+        frame.grid(row=0, column=0, sticky="nsew")
+        self._tabs[title] = frame
+        vals = list(self._tabs.keys())
+        self._segmented_button.configure(values=vals)
+        if not self._current:
+            self._current = title
+            self._segmented_button.set(title)
+            frame.tkraise()
+        else:
+            # Lower inactive tabs immediately so newly gridded siblings never cover the active tab.
+            frame.lower()
+            self._tabs[self._current].tkraise()
+        return frame
+
+    def tab(self, title: str) -> ctk.CTkFrame:
+        return self._tabs[title]
+
+    def get(self) -> str:
+        return self._current
+
+    def set(self, title: str) -> None:
+        if title not in self._tabs:
+            return
+        self._current = title
+        self._segmented_button.set(title)
+        self._tabs[title].tkraise()
+
+    def _on_selected(self, title: str) -> None:
+        if title in self._tabs and title != self._current:
+            self._current = title
+            self._tabs[title].tkraise()
+            if self._user_command is not None:
+                self._user_command(title)
+
+    def apply_theme(self) -> None:
+        self.configure(fg_color=THEME["surface"])
+        self._stack.configure(fg_color=THEME["surface"])
+        for frame in self._tabs.values():
+            frame.configure(fg_color=THEME["surface"])
+        self._segmented_button.configure(
+            fg_color=THEME["surface_alt"],
+            selected_color=THEME["accent"],
+            selected_hover_color=THEME["accent_hover"],
+            unselected_color=THEME["surface_alt"],
+            unselected_hover_color=THEME["secondary_hover"],
+        )
+        btns = getattr(self._segmented_button, "_buttons_dict", {})
+        for label, btn in btns.items():
+            btn.configure(
+                text_color=THEME["on_accent"] if label == self._current else THEME["text"],
+                border_width=0,
+            )
+
+
 class ToolsAndCookiesDialog(DarkModal):
-    """Modal window showing individual tool statuses, cookies management, and yt-dlp updater."""
+    """4-tab Settings modal: General, Downloads, Components (tools & cookies), and Bridge."""
 
     _active_instance: ToolsAndCookiesDialog | None = None
     _bound_roots: set[int] = set()
+    _FILENAME_SAMPLE = {
+        "title": "Sample Video",
+        "uploader": "YT-Sniper",
+        "upload_date": "20260415",
+        "id": "dQw4w9WgXcQ",
+        "resolution": "1080p",
+        "ext": "mkv",
+    }
 
     def __init__(
         self,
@@ -1212,7 +1649,7 @@ class ToolsAndCookiesDialog(DarkModal):
         ui_call: Callable[[Callable], None],
         on_log: Callable[[str], None],
         on_refresh_env: Callable[[], EnvironmentStatus],
-        on_select_cookies: Callable[[], bool],
+        on_select_cookies: Callable[[], object],
         on_open_dep_guide: Callable[[str], str],
         on_closed: Callable[[], None] | None = None,
         trigger_widgets: list[tk.Misc] | None = None,
@@ -1220,7 +1657,7 @@ class ToolsAndCookiesDialog(DarkModal):
         on_theme_changed: Callable[[str], None] | None = None,
         on_follow_theme_changed: Callable[[bool], None] | None = None,
     ) -> None:
-        super().__init__(master, title=t("dialog.tools.title"), width=505, height=730)
+        super().__init__(master, title=t("dialog.tools.title"), width=560, height=650)
         self._deactivate_windows_window_header_manipulation = True
         try:
             self.attributes("-alpha", 0.0)
@@ -1239,7 +1676,6 @@ class ToolsAndCookiesDialog(DarkModal):
         self.on_theme_changed = on_theme_changed
         self.on_follow_theme_changed = on_follow_theme_changed
         self._trigger_widgets = list(trigger_widgets or [])
-        self._updating = False
         self._destroyed = False
         self._check_gen = 0
         self._reveal_gen = 0
@@ -1251,11 +1687,17 @@ class ToolsAndCookiesDialog(DarkModal):
         self._reveal_after_id: str | None = None
         self._failsafe_reveal_after_id: str | None = None
         self._poll_after_id: str | None = None
+        self._refresh_flash_after_id: str | None = None
+        self._bridge_refresh_after_id: str | None = None
+        self._bridge_info_loaded: bool = False
         self._result_queue: queue.Queue[tuple[int, object]] = queue.Queue()
         self._last_env: EnvironmentStatus | None = None
+        self._card_reset_buttons: dict[str, ctk.CTkButton] = {}
+        self._card_reset_tooltips: dict[str, _HoverTooltip] = {}
+        self._reset_icon: ctk.CTkImage = _make_reset_icon_image(size=14)
 
         header_row = ctk.CTkFrame(self.card, fg_color="transparent")
-        header_row.grid(row=0, column=0, sticky="ew", padx=18, pady=(10, 2))
+        header_row.grid(row=0, column=0, sticky="ew", padx=18, pady=(12, 2))
         header_row.columnconfigure(0, weight=1)
         self.title_lbl = ctk.CTkLabel(
             header_row,
@@ -1266,20 +1708,430 @@ class ToolsAndCookiesDialog(DarkModal):
         )
         self.title_lbl.grid(row=0, column=0, sticky="w")
 
+        # 4-tab flicker-free stacked Settings container
+        self.card.rowconfigure(2, weight=1)
+        self.tabview = _StackedTabHost(self.card, command=self._on_tab_changed)
+        self.tabview.grid(row=2, column=0, sticky="nsew", padx=14, pady=(0, 8))
+
+        self._tab_titles: dict[str, str] = {
+            "general": t("dialog.tools.tab_general"),
+            "downloads": t("dialog.tools.tab_downloads"),
+            "components": t("dialog.tools.tab_components"),
+            "bridge": t("dialog.tools.tab_bridge"),
+        }
+        for key in ("general", "downloads", "components", "bridge"):
+            tab = self.tabview.add(self._tab_titles[key])
+            tab.columnconfigure(0, weight=1)
+
+        tab_general = self.tabview.tab(self._tab_titles["general"])
+        tab_downloads = self.tabview.tab(self._tab_titles["downloads"])
+        tab_components = self.tabview.tab(self._tab_titles["components"])
+        tab_bridge = self.tabview.tab(self._tab_titles["bridge"])
+
+        # === TAB 1: General ===
+        appearance_card = ctk.CTkFrame(tab_general, fg_color=THEME["surface_alt"], corner_radius=10)
+        appearance_card.grid(row=0, column=0, sticky="ew", padx=4, pady=(6, 8))
+        appearance_card.columnconfigure(0, weight=1)
+        self._appearance_card = appearance_card
+
+        self._appearance_section_lbl = ctk.CTkLabel(
+            appearance_card,
+            text=t("dialog.tools.section_appearance"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+        )
+        self._appearance_section_lbl.grid(row=0, column=0, sticky="w", padx=12, pady=(10, 2))
+        self._make_card_reset_btn(appearance_card, "appearance", row=0, column=1, pady=(8, 0))
+
+        self.appearance_desc_lbl = ctk.CTkLabel(
+            appearance_card,
+            text=t("dialog.tools.appearance_desc"),
+            font=ctk.CTkFont(size=11),
+            text_color=THEME["text_muted"],
+            anchor="w",
+            justify="left",
+            wraplength=435,
+        )
+        self.appearance_desc_lbl.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 8))
+
+        self._follow_theme_var = tk.IntVar(
+            value=1 if getattr(self.app_config, "follow_system_theme", True) else 0
+        )
+        self.follow_theme_switch = ctk.CTkSwitch(
+            appearance_card,
+            text=t("dialog.tools.follow_windows_theme"),
+            variable=self._follow_theme_var,
+            onvalue=1,
+            offvalue=0,
+            font=ctk.CTkFont(size=12),
+            text_color=THEME["text"],
+            progress_color=THEME["accent"],
+            command=self._on_follow_theme_toggled,
+        )
+        self.follow_theme_switch.grid(row=2, column=0, sticky="w", padx=12, pady=(0, 10))
+
+        # Clipboard History Depth
+        clipboard_card = ctk.CTkFrame(tab_general, fg_color=THEME["surface_alt"], corner_radius=10)
+        clipboard_card.grid(row=1, column=0, sticky="ew", padx=4, pady=(0, 8))
+        clipboard_card.columnconfigure(0, weight=1)
+        self._clipboard_card = clipboard_card
+
+        clip_hdr = ctk.CTkFrame(clipboard_card, fg_color="transparent")
+        clip_hdr.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(10, 2))
+        clip_hdr.columnconfigure(0, weight=1)
+        self._clipboard_section_lbl = ctk.CTkLabel(
+            clip_hdr,
+            text=t("dialog.tools.section_clipboard_history"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+        )
+        self._clipboard_section_lbl.grid(row=0, column=0, sticky="w")
+        self._make_card_reset_btn(clip_hdr, "clipboard", row=0, column=1, padx=(4, 0), pady=(0, 0))
+
+        self._clipboard_desc_lbl = ctk.CTkLabel(
+            clipboard_card,
+            text=t("dialog.tools.clipboard_history_desc"),
+            font=ctk.CTkFont(size=11),
+            text_color=THEME["text_muted"],
+            anchor="w",
+            justify="left",
+            wraplength=280,
+        )
+        self._clipboard_desc_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 10))
+
+        clip_step = ctk.CTkFrame(clipboard_card, fg_color="transparent")
+        clip_step.grid(row=1, column=1, sticky="e", padx=12, pady=(0, 10))
+        self.clip_minus_btn = ctk.CTkButton(
+            clip_step, text="−", width=28, height=28, corner_radius=6,
+            fg_color=THEME["secondary"], hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
+            command=lambda: self._step_clipboard_depth(-5),
+        )
+        self.clip_minus_btn.pack(side="left", padx=(0, 4))
+        self.clipboard_depth_entry = ctk.CTkEntry(
+            clip_step, width=54, height=28, justify="center",
+            fg_color=THEME["surface"], border_color=THEME["border"], text_color=THEME["text"],
+        )
+        self.clipboard_depth_entry.insert(
+            0, str(getattr(self.app_config, "clipboard_history_depth", DEFAULT_CLIPBOARD_HISTORY_DEPTH))
+        )
+        self.clipboard_depth_entry.pack(side="left")
+        self.clipboard_depth_entry.bind("<Return>", lambda _e: self._commit_clipboard_depth())
+        self.clipboard_depth_entry.bind("<FocusOut>", lambda _e: self._commit_clipboard_depth())
+        self.clip_plus_btn = ctk.CTkButton(
+            clip_step, text="+", width=28, height=28, corner_radius=6,
+            fg_color=THEME["secondary"], hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
+            command=lambda: self._step_clipboard_depth(5),
+        )
+        self.clip_plus_btn.pack(side="left", padx=(4, 0))
+
+        # Playlist Preview Limit
+        pl_card = ctk.CTkFrame(tab_general, fg_color=THEME["surface_alt"], corner_radius=10)
+        pl_card.grid(row=2, column=0, sticky="ew", padx=4, pady=(0, 8))
+        pl_card.columnconfigure(0, weight=1)
+        self._playlist_limit_card = pl_card
+
+        pl_hdr = ctk.CTkFrame(pl_card, fg_color="transparent")
+        pl_hdr.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(10, 2))
+        pl_hdr.columnconfigure(0, weight=1)
+        self._playlist_limit_section_lbl = ctk.CTkLabel(
+            pl_hdr,
+            text=t("dialog.tools.section_playlist_limit"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+        )
+        self._playlist_limit_section_lbl.grid(row=0, column=0, sticky="w")
+        self._make_card_reset_btn(pl_hdr, "playlist_limit", row=0, column=1, padx=(4, 0), pady=(0, 0))
+
+        self.playlist_limit_note_lbl = ctk.CTkLabel(
+            pl_card,
+            text=t("dialog.tools.playlist_limit_note"),
+            font=ctk.CTkFont(size=11),
+            text_color=THEME["text_muted"],
+            anchor="w",
+            justify="left",
+            wraplength=280,
+        )
+        self.playlist_limit_note_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 10))
+
+        pl_step = ctk.CTkFrame(pl_card, fg_color="transparent")
+        pl_step.grid(row=1, column=1, sticky="e", padx=12, pady=(0, 10))
+        self.pl_minus_btn = ctk.CTkButton(
+            pl_step, text="−", width=28, height=28, corner_radius=6,
+            fg_color=THEME["secondary"], hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
+            command=lambda: self._step_playlist_limit(-10),
+        )
+        self.pl_minus_btn.pack(side="left", padx=(0, 4))
+        self.playlist_limit_entry = ctk.CTkEntry(
+            pl_step, width=54, height=28, justify="center",
+            fg_color=THEME["surface"], border_color=THEME["border"], text_color=THEME["text"],
+        )
+        self.playlist_limit_entry.insert(
+            0, str(getattr(self.app_config, "playlist_preview_limit", DEFAULT_PLAYLIST_PREVIEW_LIMIT))
+        )
+        self.playlist_limit_entry.pack(side="left")
+        self.playlist_limit_entry.bind("<Return>", lambda _e: self._commit_playlist_limit())
+        self.playlist_limit_entry.bind("<FocusOut>", lambda _e: self._commit_playlist_limit())
+        self.pl_plus_btn = ctk.CTkButton(
+            pl_step, text="+", width=28, height=28, corner_radius=6,
+            fg_color=THEME["secondary"], hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
+            command=lambda: self._step_playlist_limit(10),
+        )
+        self.pl_plus_btn.pack(side="left", padx=(4, 0))
+
+        # === TAB 2: Downloads (scrollable so all cards & checkboxes stay accessible at any DPI) ===
+        tab_downloads.rowconfigure(0, weight=1)
+        downloads_scroll = ctk.CTkScrollableFrame(
+            tab_downloads,
+            fg_color="transparent",
+            scrollbar_button_color=THEME["secondary"],
+            scrollbar_button_hover_color=THEME["secondary_hover"],
+        )
+        downloads_scroll.grid(row=0, column=0, sticky="nsew", padx=0, pady=(2, 0))
+        downloads_scroll.columnconfigure(0, weight=1)
+        self._downloads_scroll = downloads_scroll
+
+        fn_card = ctk.CTkFrame(downloads_scroll, fg_color=THEME["surface_alt"], corner_radius=10)
+        fn_card.grid(row=0, column=0, sticky="ew", padx=4, pady=(4, 8))
+        fn_card.columnconfigure(0, weight=1)
+        self._filename_card = fn_card
+
+        self._filename_section_lbl = ctk.CTkLabel(
+            fn_card,
+            text=t("dialog.tools.section_filename_template"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+        )
+        self._filename_section_lbl.grid(row=0, column=0, sticky="w", padx=12, pady=(8, 4))
+        self._make_card_reset_btn(fn_card, "filename", row=0, column=1, pady=(6, 2))
+
+        self.filename_template_entry = ctk.CTkEntry(
+            fn_card,
+            height=30,
+            fg_color=THEME["surface"],
+            border_color=THEME["border"],
+            text_color=THEME["text"],
+            font=ctk.CTkFont(family="Consolas", size=11),
+        )
+        self.filename_template_entry.insert(
+            0, getattr(self.app_config, "filename_template", DEFAULT_FILENAME_TEMPLATE)
+        )
+        self.filename_template_entry.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 6))
+        self.filename_template_entry.bind("<KeyRelease>", lambda _e: self._update_filename_preview())
+        self.filename_template_entry.bind("<Return>", lambda _e: self._commit_filename_template())
+        self.filename_template_entry.bind("<FocusOut>", lambda _e: self._commit_filename_template())
+
+        chips_row = ctk.CTkFrame(fn_card, fg_color="transparent")
+        chips_row.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 4))
+        self._chip_buttons: list[ctk.CTkButton] = []
+        chip_defs = (
+            ("dialog.tools.chip_title", "%(title)s"),
+            ("dialog.tools.chip_uploader", "%(uploader)s"),
+            ("dialog.tools.chip_date", "%(upload_date)s"),
+            ("dialog.tools.chip_id", "%(id)s"),
+            ("dialog.tools.chip_resolution", "%(resolution)s"),
+        )
+        for label_key, token in chip_defs:
+            cb = ctk.CTkButton(
+                chips_row,
+                text=t(label_key),
+                height=24,
+                width=0,
+                corner_radius=6,
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["on_secondary"],
+                font=ctk.CTkFont(size=11),
+                command=lambda tok=token: self._insert_filename_token(tok),
+            )
+            cb.pack(side="left", padx=(0, 4))
+            self._chip_buttons.append(cb)
+
+        self.filename_preview_lbl = ctk.CTkLabel(
+            fn_card,
+            text="",
+            font=ctk.CTkFont(family="Consolas", size=10),
+            text_color=THEME["text_muted"],
+            anchor="w",
+            wraplength=435,
+        )
+        self.filename_preview_lbl.grid(row=3, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 8))
+        self._update_filename_preview()
+
+        # Download Acceleration (aria2c)
+        accel_card = ctk.CTkFrame(downloads_scroll, fg_color=THEME["surface_alt"], corner_radius=10)
+        accel_card.grid(row=1, column=0, sticky="ew", padx=4, pady=(0, 8))
+        accel_card.columnconfigure(0, weight=1)
+        self._accel_card = accel_card
+
+        self._accel_section_lbl = ctk.CTkLabel(
+            accel_card,
+            text=t("dialog.tools.section_acceleration"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+        )
+        self._accel_section_lbl.grid(row=0, column=0, sticky="w", padx=12, pady=(8, 6))
+        self._make_card_reset_btn(accel_card, "acceleration", row=0, column=1, pady=(6, 2))
+
+        accel_row = ctk.CTkFrame(accel_card, fg_color="transparent")
+        accel_row.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 10))
+        self._accel_buttons: dict[str, ctk.CTkButton] = {}
+        accel_defs = (
+            ("off", "dialog.tools.accel_off"),
+            ("conservative", "dialog.tools.accel_conservative"),
+            ("normal", "dialog.tools.accel_normal"),
+            ("max", "dialog.tools.accel_max"),
+        )
+        for idx, (mode, label_key) in enumerate(accel_defs):
+            accel_row.columnconfigure(idx, weight=1)
+            ab = ctk.CTkButton(
+                accel_row,
+                text=t(label_key),
+                height=28,
+                corner_radius=6,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=lambda m=mode: self._select_acceleration(m),
+            )
+            ab.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 4, 0))
+            self._accel_buttons[mode] = ab
+        self._style_accel_buttons()
+
+        # Speed Limit
+        speed_card = ctk.CTkFrame(downloads_scroll, fg_color=THEME["surface_alt"], corner_radius=10)
+        speed_card.grid(row=2, column=0, sticky="ew", padx=4, pady=(0, 8))
+        speed_card.columnconfigure(0, weight=1)
+        self._speed_card = speed_card
+
+        self._speed_section_lbl = ctk.CTkLabel(
+            speed_card,
+            text=t("dialog.tools.section_speed_limit"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+        )
+        self._speed_section_lbl.grid(row=0, column=0, sticky="w", padx=12, pady=(8, 6))
+        self._make_card_reset_btn(speed_card, "speed", row=0, column=1, pady=(6, 2))
+
+        speed_row = ctk.CTkFrame(speed_card, fg_color="transparent")
+        speed_row.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 10))
+        self._speed_unit: str = "unlimited"
+        cur_rate = normalize_speed_limit(getattr(self.app_config, "speed_limit", ""))
+        rate_num = ""
+        if cur_rate:
+            if cur_rate.endswith("M"):
+                self._speed_unit = "M"
+                rate_num = cur_rate[:-1]
+            elif cur_rate.endswith("G"):
+                self._speed_unit = "M"
+                rate_num = str(float(cur_rate[:-1]) * 1024).rstrip("0").rstrip(".")
+            else:
+                self._speed_unit = "K"
+                rate_num = cur_rate[:-1]
+
+        self.speed_limit_entry = ctk.CTkEntry(
+            speed_row,
+            width=100,
+            height=28,
+            placeholder_text="0",
+            fg_color=THEME["surface"],
+            border_color=THEME["border"],
+            text_color=THEME["text"],
+        )
+        if rate_num:
+            self.speed_limit_entry.insert(0, rate_num)
+        self.speed_limit_entry.pack(side="left", padx=(0, 8))
+        self.speed_limit_entry.bind("<Return>", lambda _e: self._commit_speed_limit())
+        self.speed_limit_entry.bind("<FocusOut>", lambda _e: self._commit_speed_limit())
+
+        self._speed_unit_buttons: dict[str, ctk.CTkButton] = {}
+        for unit_key, label_key in (
+            ("unlimited", "dialog.tools.speed_unlimited"),
+            ("K", "dialog.tools.speed_unit_kb"),
+            ("M", "dialog.tools.speed_unit_mb"),
+        ):
+            ub = ctk.CTkButton(
+                speed_row,
+                text=t(label_key),
+                height=28,
+                width=78 if unit_key == "unlimited" else 56,
+                corner_radius=6,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=lambda u=unit_key: self._select_speed_unit(u),
+            )
+            ub.pack(side="left", padx=(0, 4))
+            self._speed_unit_buttons[unit_key] = ub
+        self._style_speed_unit_buttons()
+
+        # SponsorBlock Categories (exactly 3, stacked vertically for clean readability)
+        sb_card = ctk.CTkFrame(downloads_scroll, fg_color=THEME["surface_alt"], corner_radius=10)
+        sb_card.grid(row=3, column=0, sticky="ew", padx=4, pady=(0, 8))
+        sb_card.columnconfigure(0, weight=1)
+        self._sb_card = sb_card
+
+        self._sb_section_lbl = ctk.CTkLabel(
+            sb_card,
+            text=t("dialog.tools.section_sponsorblock"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+        )
+        self._sb_section_lbl.grid(row=0, column=0, sticky="w", padx=12, pady=(8, 6))
+        self._make_card_reset_btn(sb_card, "sponsorblock", row=0, column=1, pady=(6, 2))
+
+        sb_col = ctk.CTkFrame(sb_card, fg_color="transparent")
+        sb_col.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 8))
+        active_sb = set(
+            normalize_sponsorblock_categories(
+                getattr(self.app_config, "sponsorblock_categories", list(DEFAULT_SPONSORBLOCK_CATEGORIES))
+            )
+        )
+        self._sb_vars: dict[str, tk.BooleanVar] = {}
+        self._sb_checkboxes: dict[str, ctk.CTkCheckBox] = {}
+        sb_defs = (
+            ("sponsor", "dialog.tools.sb_sponsor"),
+            ("selfpromo", "dialog.tools.sb_selfpromo"),
+            ("interaction", "dialog.tools.sb_interaction"),
+        )
+        for cat, label_key in sb_defs:
+            var = tk.BooleanVar(value=(cat in active_sb))
+            cb = ctk.CTkCheckBox(
+                sb_col,
+                text=t(label_key),
+                variable=var,
+                font=ctk.CTkFont(size=11),
+                text_color=THEME["text"],
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                border_color=THEME["checkbox_outline"],
+                checkmark_color=THEME["on_accent"],
+                command=self._on_sb_changed,
+            )
+            cb.pack(anchor="w", pady=(0, 6))
+            self._sb_vars[cat] = var
+            self._sb_checkboxes[cat] = cb
+
+        # === TAB 3: Components ===
         self.subtitle_lbl = ctk.CTkLabel(
-            self.card,
+            tab_components,
             text="",
             font=ctk.CTkFont(size=12),
             text_color=THEME["text_muted"],
             anchor="w",
             justify="left",
-            wraplength=440,
+            wraplength=460,
         )
-        self.subtitle_lbl.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 8))
+        self.subtitle_lbl.grid(row=0, column=0, sticky="ew", padx=6, pady=(6, 6))
 
-        # Section 1: Tools & Runtime
-        tools_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
-        tools_card.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 8))
+        tools_card = ctk.CTkFrame(tab_components, fg_color=THEME["surface_alt"], corner_radius=10)
+        tools_card.grid(row=1, column=0, sticky="ew", padx=4, pady=(0, 10))
         tools_card.columnconfigure(0, minsize=130, weight=0)
         tools_card.columnconfigure(1, minsize=116, weight=0)
         tools_card.columnconfigure(2, weight=1)
@@ -1292,7 +2144,7 @@ class ToolsAndCookiesDialog(DarkModal):
             text_color=THEME["text"],
             anchor="w",
         )
-        self._tools_section_lbl.grid(row=0, column=0, columnspan=3, sticky="ew", padx=12, pady=(8, 4))
+        self._tools_section_lbl.grid(row=0, column=0, columnspan=3, sticky="ew", padx=12, pady=(10, 6))
 
         self._tool_widgets: dict[str, tuple[ctk.CTkLabel, ctk.CTkButton | None]] = {}
         self._tool_name_labels: dict[str, ctk.CTkLabel] = {}
@@ -1307,7 +2159,7 @@ class ToolsAndCookiesDialog(DarkModal):
         )
         for idx, (key, display_name, has_guide, tooltip_key) in enumerate(tool_defs, start=1):
             name_cell = ctk.CTkFrame(tools_card, fg_color="transparent")
-            name_cell.grid(row=idx, column=0, padx=(12, 6), pady=3, sticky="w")
+            name_cell.grid(row=idx, column=0, padx=(12, 6), pady=4, sticky="w")
 
             name_lbl = ctk.CTkLabel(
                 name_cell,
@@ -1329,8 +2181,20 @@ class ToolsAndCookiesDialog(DarkModal):
                 font=ctk.CTkFont(size=10, weight="bold"),
                 cursor="question_arrow",
             )
+            help_badge._kb_skip_focus = True  # type: ignore[attr-defined]
+            try:
+                help_badge.configure(takefocus=0)
+            except Exception:
+                pass
+            _set_cursor_recursive(help_badge, "question_arrow")
             help_badge.pack(side="left", padx=(6, 0))
-            tip = _HoverTooltip(name_lbl, wraplength=300, bounds_widget=self, extra_widgets=(help_badge,))
+            tip = _HoverTooltip(
+                name_lbl,
+                wraplength=300,
+                bounds_widget=self,
+                extra_widgets=(help_badge,),
+                place_right=True,
+            )
             tip.set_text(t(tooltip_key))
             self._tool_name_labels[key] = name_lbl
             self._tool_help_badges[key] = help_badge
@@ -1344,7 +2208,12 @@ class ToolsAndCookiesDialog(DarkModal):
                 padx=10,
                 font=ctk.CTkFont(size=11, weight="bold"),
             )
-            pill.grid(row=idx, column=1, padx=(4, 8), pady=3, sticky="w")
+            pill._kb_skip_focus = True  # type: ignore[attr-defined]
+            try:
+                pill.configure(takefocus=0)
+            except Exception:
+                pass
+            pill.grid(row=idx, column=1, padx=(4, 8), pady=4, sticky="w")
 
             guide_btn: ctk.CTkButton | None = None
             if has_guide:
@@ -1359,7 +2228,7 @@ class ToolsAndCookiesDialog(DarkModal):
                     font=ctk.CTkFont(size=11),
                     command=lambda k=key: self._open_install(k),
                 )
-                guide_btn.grid(row=idx, column=2, padx=(6, 12), pady=3, sticky="")
+                guide_btn.grid(row=idx, column=2, padx=(6, 12), pady=4, sticky="")
 
             auto_btn = ctk.CTkButton(
                 tools_card,
@@ -1373,21 +2242,21 @@ class ToolsAndCookiesDialog(DarkModal):
                 font=ctk.CTkFont(size=11, weight="bold"),
                 command=lambda k=key: self._toggle_tool_auto_update(k),
             )
-            auto_btn.grid(row=idx, column=2, padx=(6, 12), pady=3, sticky="")
+            auto_btn.grid(row=idx, column=2, padx=(6, 12), pady=4, sticky="")
             auto_btn.grid_remove()
             self._auto_update_buttons[key] = auto_btn
             self._tool_widgets[key] = (pill, guide_btn)
 
-        ctk.CTkFrame(tools_card, fg_color="transparent", width=1, height=2).grid(row=5, column=0)
+        ctk.CTkFrame(tools_card, fg_color="transparent", width=1, height=4).grid(row=5, column=0)
 
-        # Section 2: Cookies
-        cookies_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
-        cookies_card.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 8))
+        # Cookies card
+        cookies_card = ctk.CTkFrame(tab_components, fg_color=THEME["surface_alt"], corner_radius=10)
+        cookies_card.grid(row=2, column=0, sticky="ew", padx=4, pady=(0, 8))
         cookies_card.columnconfigure(0, weight=1)
         self._cookies_card = cookies_card
 
         c_top = ctk.CTkFrame(cookies_card, fg_color="transparent")
-        c_top.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 2))
+        c_top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
         c_top.columnconfigure(1, weight=1)
         self._cookies_section_lbl = ctk.CTkLabel(
             c_top,
@@ -1406,6 +2275,11 @@ class ToolsAndCookiesDialog(DarkModal):
             padx=10,
             font=ctk.CTkFont(size=11, weight="bold"),
         )
+        self.cookies_pill._kb_skip_focus = True  # type: ignore[attr-defined]
+        try:
+            self.cookies_pill.configure(takefocus=0)
+        except Exception:
+            pass
         self.cookies_pill.grid(row=0, column=1, sticky="w", padx=(10, 0))
 
         self.cookies_path_lbl = ctk.CTkLabel(
@@ -1414,12 +2288,12 @@ class ToolsAndCookiesDialog(DarkModal):
             font=ctk.CTkFont(family="Consolas", size=11),
             text_color=THEME["text_muted"],
             anchor="w",
-            wraplength=416,
+            wraplength=435,
         )
-        self.cookies_path_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 6))
+        self.cookies_path_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 8))
 
         c_btns = ctk.CTkFrame(cookies_card, fg_color="transparent")
-        c_btns.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
+        c_btns.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
         self.select_cookies_btn = ctk.CTkButton(
             c_btns,
             text=t("top.btn.select_cookies"),
@@ -1443,51 +2317,9 @@ class ToolsAndCookiesDialog(DarkModal):
         )
         self.clear_cookies_btn.pack(side="left")
 
-        # Section 3: Appearance
-        appearance_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
-        appearance_card.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 8))
-        appearance_card.columnconfigure(0, weight=1)
-        self._appearance_card = appearance_card
-
-        self._appearance_section_lbl = ctk.CTkLabel(
-            appearance_card,
-            text=t("dialog.tools.section_appearance"),
-            font=ctk.CTkFont(size=13, weight="bold"),
-            text_color=THEME["text"],
-            anchor="w",
-        )
-        self._appearance_section_lbl.grid(row=0, column=0, sticky="w", padx=12, pady=(8, 2))
-
-        self.appearance_desc_lbl = ctk.CTkLabel(
-            appearance_card,
-            text=t("dialog.tools.appearance_desc"),
-            font=ctk.CTkFont(size=11),
-            text_color=THEME["text_muted"],
-            anchor="w",
-            justify="left",
-            wraplength=440,
-        )
-        self.appearance_desc_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
-
-        self._follow_theme_var = tk.IntVar(
-            value=1 if getattr(self.app_config, "follow_system_theme", True) else 0
-        )
-        self.follow_theme_switch = ctk.CTkSwitch(
-            appearance_card,
-            text=t("dialog.tools.follow_windows_theme"),
-            variable=self._follow_theme_var,
-            onvalue=1,
-            offvalue=0,
-            font=ctk.CTkFont(size=12),
-            text_color=THEME["text"],
-            progress_color=THEME["accent"],
-            command=self._on_follow_theme_toggled,
-        )
-        self.follow_theme_switch.grid(row=2, column=0, sticky="w", padx=12, pady=(0, 8))
-
-        # Section 4: StreamGrab Bridge (always accessible for registering/switching builds)
-        bridge_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
-        bridge_card.grid(row=5, column=0, sticky="ew", padx=18, pady=(0, 8))
+        # === TAB 4: Bridge ===
+        bridge_card = ctk.CTkFrame(tab_bridge, fg_color=THEME["surface_alt"], corner_radius=10)
+        bridge_card.grid(row=0, column=0, sticky="ew", padx=4, pady=(6, 8))
         bridge_card.columnconfigure(0, weight=1)
         self._bridge_card = bridge_card
 
@@ -1498,7 +2330,7 @@ class ToolsAndCookiesDialog(DarkModal):
             text_color=THEME["text"],
             anchor="w",
         )
-        self._bridge_section_lbl.grid(row=0, column=0, sticky="w", padx=12, pady=(8, 2))
+        self._bridge_section_lbl.grid(row=0, column=0, sticky="w", padx=12, pady=(12, 2))
 
         self.update_bridge_btn = ctk.CTkButton(
             bridge_card,
@@ -1512,7 +2344,7 @@ class ToolsAndCookiesDialog(DarkModal):
             font=ctk.CTkFont(size=11, weight="bold"),
             command=self._on_update_bridge,
         )
-        self.update_bridge_btn.grid(row=0, column=1, rowspan=2, sticky="e", padx=12, pady=8)
+        self.update_bridge_btn.grid(row=0, column=1, rowspan=2, sticky="e", padx=12, pady=12)
 
         self.bridge_info_lbl = ctk.CTkLabel(
             bridge_card,
@@ -1520,24 +2352,15 @@ class ToolsAndCookiesDialog(DarkModal):
             font=ctk.CTkFont(family="Consolas", size=10),
             text_color=THEME["text_muted"],
             anchor="w",
-            wraplength=310,
+            wraplength=320,
         )
-        self.bridge_info_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
-        self._refresh_bridge_info()
+        self.bridge_info_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 12))
+        # Defer bridge.json disk read off the initial synchronous dialog construction path.
+        self._bridge_refresh_after_id = self.after(10, self._deferred_refresh_bridge_info)
 
-        self.feedback_lbl = ctk.CTkLabel(
-            self.card,
-            text="",
-            font=ctk.CTkFont(size=11),
-            text_color=THEME["text_muted"],
-            anchor="w",
-            wraplength=440,
-        )
-        self.feedback_lbl.grid(row=6, column=0, sticky="ew", padx=18, pady=(0, 4))
-
-        self.card.rowconfigure(7, weight=1)
+        # Shared footer (no separate status label above buttons)
         footer = ctk.CTkFrame(self.card, fg_color="transparent")
-        footer.grid(row=8, column=0, sticky="ew", padx=18, pady=(0, 12))
+        footer.grid(row=3, column=0, sticky="ew", padx=18, pady=(4, 14))
 
         self.refresh_btn = ctk.CTkButton(
             footer,
@@ -1550,16 +2373,16 @@ class ToolsAndCookiesDialog(DarkModal):
         )
         self.refresh_btn.pack(side="left", padx=(0, 6))
 
-        self.update_btn = ctk.CTkButton(
+        self.reset_all_btn = ctk.CTkButton(
             footer,
-            text=t("top.btn.update"),
+            text=t("dialog.tools.btn_reset_all"),
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
             text_color=THEME["on_secondary"],
-            command=self._update_engine,
+            command=self._reset_all_settings,
         )
-        self.update_btn.pack(side="left", padx=6)
+        self.reset_all_btn.pack(side="left", padx=6)
 
         self.close_btn = ctk.CTkButton(
             footer,
@@ -1574,10 +2397,363 @@ class ToolsAndCookiesDialog(DarkModal):
         )
         self.close_btn.pack(side="right")
 
+        self._style_tabview()
+        self._sync_reset_buttons()
         self._set_checking_state()
         install_focus_rings_recursive(self)
         self._step_focus = bind_tab_traversal(self, self._get_focus_order, enable_arrows=True)
-        self.update_idletasks()
+        # Explicitly raise General tab last so it is always the initial visible tab.
+        self.select_tab("general")
+
+    def _focus_first_tab_control(self) -> None:
+        try:
+            active_frame = self.tabview._tabs.get(self.tabview._current)
+            target: tk.Misc | None = None
+            if active_frame is not None:
+                for w in self._get_focus_order():
+                    if not _widget_inside(w, active_frame):
+                        continue
+                    try:
+                        if not w.winfo_manager():
+                            continue
+                    except Exception:
+                        continue
+                    try:
+                        if str(w.cget("state")) == "disabled":
+                            continue
+                    except Exception:
+                        pass
+                    target = w
+                    break
+            if target is None:
+                target = self.refresh_btn
+            if target is not None:
+                focus_target(target).focus_set()
+        except Exception:
+            pass
+
+    def _rescue_stranded_tab_focus(self) -> None:
+        try:
+            focused = self.focus_get()
+            if focused is None:
+                return
+            active_title = self.tabview.get()
+            for title, frame in self.tabview._tabs.items():
+                if title != active_title and _widget_inside(focused, frame):
+                    self._focus_first_tab_control()
+                    return
+        except Exception:
+            pass
+
+    def select_tab(self, key: str) -> None:
+        title = self._tab_titles.get(key)
+        if title:
+            self.tabview.set(title)
+            self._update_tab_button_colors()
+            self._rescue_stranded_tab_focus()
+
+    def _active_tab_key(self) -> str:
+        cur = self.tabview.get()
+        for key, title in self._tab_titles.items():
+            if cur == title:
+                return key
+        return "general"
+
+    def _deferred_refresh_bridge_info(self) -> None:
+        self._bridge_refresh_after_id = None
+        if self._destroyed or not self.winfo_exists():
+            return
+        self._refresh_bridge_info()
+
+    def _on_tab_changed(self, _title: str | None = None) -> None:
+        self._update_tab_button_colors()
+        self._rescue_stranded_tab_focus()
+        if self._active_tab_key() == "bridge" and not self._bridge_info_loaded:
+            self._refresh_bridge_info()
+
+    def _update_tab_button_colors(self) -> None:
+        active_title = self.tabview.get()
+        btns = getattr(self.tabview._segmented_button, "_buttons_dict", {})
+        for label, btn in btns.items():
+            btn.configure(
+                text_color=THEME["on_accent"] if label == active_title else THEME["text"],
+                border_width=0,
+            )
+
+    def _style_tabview(self) -> None:
+        self.tabview.apply_theme()
+
+    def _make_card_reset_btn(
+        self,
+        parent: ctk.CTkFrame,
+        key: str,
+        *,
+        row: int = 0,
+        column: int = 1,
+        padx: tuple[int, int] = (4, 12),
+        pady: tuple[int, int] = (8, 0),
+    ) -> ctk.CTkButton:
+        # Reserve fixed row height so showing/hiding the reset button never shifts layout.
+        parent.rowconfigure(row, minsize=24 + pady[0] + pady[1])
+        btn = ctk.CTkButton(
+            parent,
+            text="",
+            image=self._reset_icon,
+            width=24,
+            height=24,
+            corner_radius=6,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
+            command=lambda k=key: self._reset_single_setting(k),
+        )
+        btn.grid(row=row, column=column, sticky="e", padx=padx, pady=pady)
+        tip = _HoverTooltip(btn, bounds_widget=self)
+        tip.set_text(t("dialog.tools.reset_setting_tooltip"))
+        self._card_reset_buttons[key] = btn
+        self._card_reset_tooltips[key] = tip
+        return btn
+
+    def _is_setting_modified(self, key: str) -> bool:
+        if key == "appearance":
+            return not bool(getattr(self.app_config, "follow_system_theme", True))
+        if key == "clipboard":
+            return clamp_clipboard_history_depth(
+                getattr(self.app_config, "clipboard_history_depth", DEFAULT_CLIPBOARD_HISTORY_DEPTH)
+            ) != DEFAULT_CLIPBOARD_HISTORY_DEPTH
+        if key == "playlist_limit":
+            return clamp_playlist_preview_limit(
+                getattr(self.app_config, "playlist_preview_limit", DEFAULT_PLAYLIST_PREVIEW_LIMIT)
+            ) != DEFAULT_PLAYLIST_PREVIEW_LIMIT
+        if key == "filename":
+            return normalize_filename_template(
+                getattr(self.app_config, "filename_template", DEFAULT_FILENAME_TEMPLATE)
+            ) != DEFAULT_FILENAME_TEMPLATE
+        if key == "acceleration":
+            return normalize_download_acceleration(
+                getattr(self.app_config, "download_acceleration", DEFAULT_DOWNLOAD_ACCELERATION)
+            ) != DEFAULT_DOWNLOAD_ACCELERATION
+        if key == "speed":
+            return normalize_speed_limit(getattr(self.app_config, "speed_limit", "")) != ""
+        if key == "sponsorblock":
+            return normalize_sponsorblock_categories(
+                getattr(self.app_config, "sponsorblock_categories", list(DEFAULT_SPONSORBLOCK_CATEGORIES))
+            ) != list(DEFAULT_SPONSORBLOCK_CATEGORIES)
+        return False
+
+    def _sync_reset_buttons(self) -> None:
+        for key, btn in self._card_reset_buttons.items():
+            if self._is_setting_modified(key):
+                btn.grid()
+            else:
+                tip = self._card_reset_tooltips.get(key)
+                if tip is not None:
+                    tip.hide()
+                btn.grid_remove()
+
+    def _reset_single_setting(self, key: str) -> None:
+        if key == "appearance":
+            self._follow_theme_var.set(1)
+            self._on_follow_theme_toggled()
+            return
+        if key == "clipboard":
+            val = self.app_config.set_clipboard_history_depth(DEFAULT_CLIPBOARD_HISTORY_DEPTH)
+            self.clipboard_depth_entry.delete(0, "end")
+            self.clipboard_depth_entry.insert(0, str(val))
+        elif key == "playlist_limit":
+            val = self.app_config.set_playlist_preview_limit(DEFAULT_PLAYLIST_PREVIEW_LIMIT)
+            self.playlist_limit_entry.delete(0, "end")
+            self.playlist_limit_entry.insert(0, str(val))
+        elif key == "filename":
+            self._reset_filename_template()
+            return
+        elif key == "acceleration":
+            self.app_config.set_download_acceleration(DEFAULT_DOWNLOAD_ACCELERATION)
+            self._style_accel_buttons()
+        elif key == "speed":
+            self.speed_limit_entry.delete(0, "end")
+            self._speed_unit = "unlimited"
+            self.app_config.set_speed_limit("")
+            self._style_speed_unit_buttons()
+        elif key == "sponsorblock":
+            defaults = self.app_config.set_sponsorblock_categories(list(DEFAULT_SPONSORBLOCK_CATEGORIES))
+            default_set = set(defaults)
+            for cat, var in self._sb_vars.items():
+                var.set(cat in default_set)
+        self._sync_reset_buttons()
+
+    def _step_clipboard_depth(self, delta: int) -> None:
+        try:
+            cur = int(self.clipboard_depth_entry.get().strip())
+        except ValueError:
+            cur = getattr(self.app_config, "clipboard_history_depth", DEFAULT_CLIPBOARD_HISTORY_DEPTH)
+        val = max(CLIPBOARD_HISTORY_DEPTH_MIN, min(CLIPBOARD_HISTORY_DEPTH_MAX, cur + delta))
+        self.clipboard_depth_entry.delete(0, "end")
+        self.clipboard_depth_entry.insert(0, str(val))
+        self.app_config.set_clipboard_history_depth(val)
+        self._sync_reset_buttons()
+
+    def _commit_clipboard_depth(self) -> None:
+        val = self.app_config.set_clipboard_history_depth(self.clipboard_depth_entry.get())
+        self.clipboard_depth_entry.delete(0, "end")
+        self.clipboard_depth_entry.insert(0, str(val))
+        self._sync_reset_buttons()
+
+    def _step_playlist_limit(self, delta: int) -> None:
+        try:
+            cur = int(self.playlist_limit_entry.get().strip())
+        except ValueError:
+            cur = getattr(self.app_config, "playlist_preview_limit", DEFAULT_PLAYLIST_PREVIEW_LIMIT)
+        val = max(PLAYLIST_PREVIEW_LIMIT_MIN, min(PLAYLIST_PREVIEW_LIMIT_MAX, cur + delta))
+        self.playlist_limit_entry.delete(0, "end")
+        self.playlist_limit_entry.insert(0, str(val))
+        self.app_config.set_playlist_preview_limit(val)
+        self._sync_reset_buttons()
+
+    def _commit_playlist_limit(self) -> None:
+        val = self.app_config.set_playlist_preview_limit(self.playlist_limit_entry.get())
+        self.playlist_limit_entry.delete(0, "end")
+        self.playlist_limit_entry.insert(0, str(val))
+        self._sync_reset_buttons()
+
+    def _render_filename_preview(self, template: str) -> str:
+        tmpl = ensure_ytdlp_ext(template)
+        rendered = tmpl.replace("%%", "\x00")
+        for key, val in self._FILENAME_SAMPLE.items():
+            rendered = rendered.replace(f"%({key})s", val)
+        return rendered.replace("\x00", "%")
+
+    def _update_filename_preview(self) -> None:
+        sample = self._render_filename_preview(self.filename_template_entry.get())
+        self.filename_preview_lbl.configure(text=t("dialog.tools.filename_preview", sample=sample))
+
+    def _commit_filename_template(self) -> None:
+        val = self.app_config.set_filename_template(self.filename_template_entry.get())
+        self.filename_template_entry.delete(0, "end")
+        self.filename_template_entry.insert(0, val)
+        self._update_filename_preview()
+        self._sync_reset_buttons()
+
+    def _reset_filename_template(self) -> None:
+        val = self.app_config.set_filename_template(DEFAULT_FILENAME_TEMPLATE)
+        self.filename_template_entry.delete(0, "end")
+        self.filename_template_entry.insert(0, val)
+        self._update_filename_preview()
+        self._sync_reset_buttons()
+
+    def _insert_filename_token(self, token: str) -> None:
+        cur_text = self.filename_template_entry.get()
+        try:
+            inner = self.filename_template_entry._entry
+            pos = int(inner.index("insert"))
+        except Exception:
+            pos = len(cur_text)
+        before = cur_text[:pos]
+        after = cur_text[pos:]
+        prefix = ""
+        if before and not before[-1].isspace() and before[-1] not in "-_.([/":
+            prefix = " - "
+        suffix = ""
+        if after and not after[0].isspace() and after[0] not in "-_.)]/":
+            suffix = " - "
+        self.filename_template_entry.insert(pos, f"{prefix}{token}{suffix}")
+        self._commit_filename_template()
+
+    def _reset_all_settings(self) -> None:
+        self.app_config.reset_settings_to_defaults()
+        if self.on_follow_theme_changed is not None:
+            self.on_follow_theme_changed(True)
+        else:
+            from ..theme import set_theme
+            resolved = self.app_config.theme
+            set_theme(resolved)
+            ctk.set_appearance_mode(resolved)
+        self._follow_theme_var.set(1)
+        self.clipboard_depth_entry.delete(0, "end")
+        self.clipboard_depth_entry.insert(0, str(self.app_config.clipboard_history_depth))
+        self.playlist_limit_entry.delete(0, "end")
+        self.playlist_limit_entry.insert(0, str(self.app_config.playlist_preview_limit))
+        self.filename_template_entry.delete(0, "end")
+        self.filename_template_entry.insert(0, self.app_config.filename_template)
+        self._update_filename_preview()
+        self.speed_limit_entry.delete(0, "end")
+        self._speed_unit = "unlimited"
+        default_sb = set(self.app_config.sponsorblock_categories)
+        for cat, var in self._sb_vars.items():
+            var.set(cat in default_sb)
+        self.apply_theme()
+        self._sync_reset_buttons()
+        self.on_log(t("dialog.tools.reset_all_done"))
+
+    def _select_acceleration(self, mode: str) -> None:
+        self.app_config.set_download_acceleration(mode)
+        self._style_accel_buttons()
+        self._sync_reset_buttons()
+
+    def _style_accel_buttons(self) -> None:
+        active = normalize_download_acceleration(
+            getattr(self.app_config, "download_acceleration", DEFAULT_DOWNLOAD_ACCELERATION)
+        )
+        for mode, btn in self._accel_buttons.items():
+            if mode == active:
+                btn.configure(
+                    fg_color=THEME["accent"],
+                    hover_color=THEME["accent_hover"],
+                    text_color=THEME["on_accent"],
+                )
+            else:
+                btn.configure(
+                    fg_color=THEME["secondary"],
+                    hover_color=THEME["secondary_hover"],
+                    text_color=THEME["on_secondary"],
+                )
+
+    def _select_speed_unit(self, unit: str) -> None:
+        self._speed_unit = unit
+        if unit == "unlimited":
+            self.speed_limit_entry.delete(0, "end")
+            self.app_config.set_speed_limit("")
+        else:
+            self._commit_speed_limit()
+        self._style_speed_unit_buttons()
+        self._sync_reset_buttons()
+
+    def _commit_speed_limit(self) -> None:
+        raw = self.speed_limit_entry.get().strip()
+        if not raw:
+            self._speed_unit = "unlimited"
+            self.app_config.set_speed_limit("")
+            self._style_speed_unit_buttons()
+            self._sync_reset_buttons()
+            return
+        if self._speed_unit == "unlimited":
+            self._speed_unit = "M"
+        val = self.app_config.set_speed_limit(f"{raw}{self._speed_unit}")
+        if not val:
+            self.speed_limit_entry.delete(0, "end")
+            self._speed_unit = "unlimited"
+        self._style_speed_unit_buttons()
+        self._sync_reset_buttons()
+
+    def _style_speed_unit_buttons(self) -> None:
+        for unit_key, btn in self._speed_unit_buttons.items():
+            if unit_key == self._speed_unit:
+                btn.configure(
+                    fg_color=THEME["accent"],
+                    hover_color=THEME["accent_hover"],
+                    text_color=THEME["on_accent"],
+                )
+            else:
+                btn.configure(
+                    fg_color=THEME["secondary"],
+                    hover_color=THEME["secondary_hover"],
+                    text_color=THEME["on_secondary"],
+                )
+
+    def _on_sb_changed(self) -> None:
+        selected = [cat for cat in ALLOWED_SPONSORBLOCK_CATEGORIES if self._sb_vars[cat].get()]
+        self.app_config.set_sponsorblock_categories(selected)
+        self._sync_reset_buttons()
 
     def _on_follow_theme_toggled(self) -> None:
         follow = bool(self._follow_theme_var.get())
@@ -1589,23 +2765,93 @@ class ToolsAndCookiesDialog(DarkModal):
             set_theme(resolved)
             ctk.set_appearance_mode(resolved)
             self.apply_theme()
+        self._sync_reset_buttons()
 
     def apply_theme(self) -> None:
         self.configure(fg_color=THEME["bg"])
         self.card.configure(fg_color=THEME["surface"], border_color=THEME["border"])
         self.title_lbl.configure(text_color=THEME["text"])
         self.subtitle_lbl.configure(text_color=THEME["text_muted"])
+        self._style_tabview()
+
+        # General tab
         self._appearance_card.configure(fg_color=THEME["surface_alt"])
         self._appearance_section_lbl.configure(text_color=THEME["text"])
         self.appearance_desc_lbl.configure(text_color=THEME["text_muted"])
         self._follow_theme_var.set(1 if getattr(self.app_config, "follow_system_theme", True) else 0)
         self.follow_theme_switch.configure(text_color=THEME["text"], progress_color=THEME["accent"])
+
+        self._clipboard_card.configure(fg_color=THEME["surface_alt"])
+        self._clipboard_section_lbl.configure(text_color=THEME["text"])
+        self._clipboard_desc_lbl.configure(text_color=THEME["text_muted"])
+        self.clipboard_depth_entry.configure(
+            fg_color=THEME["surface"], border_color=THEME["border"], text_color=THEME["text"]
+        )
+        self._playlist_limit_card.configure(fg_color=THEME["surface_alt"])
+        self._playlist_limit_section_lbl.configure(text_color=THEME["text"])
+        self.playlist_limit_note_lbl.configure(text_color=THEME["text_muted"])
+        self.playlist_limit_entry.configure(
+            fg_color=THEME["surface"], border_color=THEME["border"], text_color=THEME["text"]
+        )
+        for btn in (self.clip_minus_btn, self.clip_plus_btn, self.pl_minus_btn, self.pl_plus_btn):
+            btn.configure(
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["on_secondary"],
+            )
+
+        # Downloads tab
+        self._downloads_scroll.configure(
+            scrollbar_button_color=THEME["secondary"],
+            scrollbar_button_hover_color=THEME["secondary_hover"],
+        )
+        self._filename_card.configure(fg_color=THEME["surface_alt"])
+        self._filename_section_lbl.configure(text_color=THEME["text"])
+        self.filename_template_entry.configure(
+            fg_color=THEME["surface"], border_color=THEME["border"], text_color=THEME["text"]
+        )
+        for rbtn in self._card_reset_buttons.values():
+            rbtn.configure(
+                image=self._reset_icon,
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["on_secondary"],
+            )
+        for cb in self._chip_buttons:
+            cb.configure(
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["on_secondary"],
+            )
+        self.filename_preview_lbl.configure(text_color=THEME["text_muted"])
+        self._accel_card.configure(fg_color=THEME["surface_alt"])
+        self._accel_section_lbl.configure(text_color=THEME["text"])
+        self._style_accel_buttons()
+        self._speed_card.configure(fg_color=THEME["surface_alt"])
+        self._speed_section_lbl.configure(text_color=THEME["text"])
+        self.speed_limit_entry.configure(
+            fg_color=THEME["surface"], border_color=THEME["border"], text_color=THEME["text"]
+        )
+        self._style_speed_unit_buttons()
+        self._sb_card.configure(fg_color=THEME["surface_alt"])
+        self._sb_section_lbl.configure(text_color=THEME["text"])
+        for sb_cb in self._sb_checkboxes.values():
+            sb_cb.configure(
+                text_color=THEME["text"],
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                border_color=THEME["checkbox_outline"],
+                checkmark_color=THEME["on_accent"],
+            )
+
+        # Components tab
         self._tools_card.configure(fg_color=THEME["surface_alt"])
         self._tools_section_lbl.configure(text_color=THEME["text"])
         for lbl in self._tool_name_labels.values():
             lbl.configure(text_color=THEME["text"])
         for badge in self._tool_help_badges.values():
             badge.configure(fg_color=THEME["secondary"], text_color=THEME["text_muted"])
+            _set_cursor_recursive(badge, "question_arrow")
         for key, (_pill, guide_btn) in self._tool_widgets.items():
             if guide_btn is not None:
                 guide_btn.configure(
@@ -1617,16 +2863,31 @@ class ToolsAndCookiesDialog(DarkModal):
         self._cookies_card.configure(fg_color=THEME["surface_alt"])
         self._cookies_section_lbl.configure(text_color=THEME["text"])
         self.cookies_path_lbl.configure(text_color=THEME["text_muted"])
-        for btn in (self.select_cookies_btn, self.clear_cookies_btn, self.refresh_btn, self.update_btn):
+
+        # Bridge tab
+        self._bridge_card.configure(fg_color=THEME["surface_alt"])
+        self._bridge_section_lbl.configure(text_color=THEME["text"])
+        self.bridge_info_lbl.configure(text_color=THEME["text_muted"])
+
+        # Shared buttons & footer
+        for btn in (self.select_cookies_btn, self.clear_cookies_btn, self.reset_all_btn):
             btn.configure(
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary_hover"],
                 text_color=THEME["on_secondary"],
             )
-        self._bridge_card.configure(fg_color=THEME["surface_alt"])
-        self._bridge_section_lbl.configure(text_color=THEME["text"])
-        self.bridge_info_lbl.configure(text_color=THEME["text_muted"])
-        self.feedback_lbl.configure(text_color=THEME["text_muted"])
+        if self._refresh_flash_after_id is not None:
+            self.refresh_btn.configure(
+                fg_color=THEME["success"],
+                hover_color=THEME["success_hover"],
+                text_color=THEME["on_success"],
+            )
+        else:
+            self.refresh_btn.configure(
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["on_secondary"],
+            )
         self.close_btn.configure(
             fg_color=THEME["accent"],
             hover_color=THEME["accent_hover"],
@@ -1635,31 +2896,58 @@ class ToolsAndCookiesDialog(DarkModal):
         self._refresh_bridge_info()
         if self._last_env is not None:
             self._apply_env_status(self._last_env)
+        self._sync_reset_buttons()
         apply_titlebar_theme(self)
 
     def _get_focus_order(self) -> list[tk.Misc]:
         widgets: list[tk.Misc] = []
-        for key in ("yt-dlp", "ffmpeg", "aria2c", "deno"):
-            _pill, guide_btn = self._tool_widgets[key]
-            if guide_btn is not None:
-                widgets.append(guide_btn)
-            auto_btn = self._auto_update_buttons.get(key)
-            if auto_btn is not None:
-                widgets.append(auto_btn)
-        widgets.extend(
-            (
-                self.select_cookies_btn,
-                self.clear_cookies_btn,
+        seg = getattr(self.tabview, "_segmented_button", None)
+        if seg is not None:
+            widgets.extend(getattr(seg, "_buttons_dict", {}).values())
+        active = self._active_tab_key()
+        if active == "general":
+            for key in ("appearance", "clipboard", "playlist_limit"):
+                rbtn = self._card_reset_buttons.get(key)
+                if rbtn is not None and rbtn.winfo_manager():
+                    widgets.append(rbtn)
+            widgets.extend((
                 self.follow_theme_switch,
-                self.update_bridge_btn,
-                self.refresh_btn,
-                self.update_btn,
-                self.close_btn,
-            )
-        )
+                self.clip_minus_btn,
+                self.clipboard_depth_entry,
+                self.clip_plus_btn,
+                self.pl_minus_btn,
+                self.playlist_limit_entry,
+                self.pl_plus_btn,
+            ))
+        elif active == "downloads":
+            for key in ("filename", "acceleration", "speed", "sponsorblock"):
+                rbtn = self._card_reset_buttons.get(key)
+                if rbtn is not None and rbtn.winfo_manager():
+                    widgets.append(rbtn)
+            widgets.append(self.filename_template_entry)
+            widgets.extend(self._chip_buttons)
+            widgets.extend(self._accel_buttons[m] for m in DOWNLOAD_ACCELERATION_MODES)
+            widgets.append(self.speed_limit_entry)
+            widgets.extend(self._speed_unit_buttons.values())
+            widgets.extend(self._sb_checkboxes[c] for c in ALLOWED_SPONSORBLOCK_CATEGORIES)
+        elif active == "components":
+            for key in ("yt-dlp", "ffmpeg", "aria2c", "deno"):
+                _pill, guide_btn = self._tool_widgets[key]
+                if guide_btn is not None and guide_btn.winfo_manager() and str(guide_btn.cget("state")) != "disabled":
+                    widgets.append(guide_btn)
+                auto_btn = self._auto_update_buttons.get(key)
+                if auto_btn is not None and auto_btn.winfo_manager() and str(auto_btn.cget("state")) != "disabled":
+                    widgets.append(auto_btn)
+            widgets.append(self.select_cookies_btn)
+            if str(self.clear_cookies_btn.cget("state")) != "disabled":
+                widgets.append(self.clear_cookies_btn)
+        elif active == "bridge":
+            widgets.append(self.update_bridge_btn)
+        widgets.extend((self.refresh_btn, self.reset_all_btn, self.close_btn))
         return widgets
 
     def _refresh_bridge_info(self) -> None:
+        self._bridge_info_loaded = True
         manifest = read_bridge_manifest()
         if not manifest:
             self.bridge_info_lbl.configure(text="bridge.json: missing")
@@ -1716,6 +3004,8 @@ class ToolsAndCookiesDialog(DarkModal):
             fg = THEME["on_success"]
         elif bg_color == THEME["warning"]:
             fg = THEME["on_warning"]
+        elif bg_color == THEME["secondary"]:
+            fg = THEME["text_muted"]
         else:
             fg = THEME["on_error"] if not dark_fg else THEME["on_success"]
         pill.configure(text=text, fg_color=bg_color, text_color=fg)
@@ -1796,6 +3086,10 @@ class ToolsAndCookiesDialog(DarkModal):
         self._style_pill(self.cookies_pill, checking_txt, THEME["secondary"], False)
         self.cookies_path_lbl.configure(text="")
         self.clear_cookies_btn.configure(state="disabled")
+        try:
+            self.clear_cookies_btn.configure(takefocus=0)
+        except Exception:
+            pass
         self._update_summary_subtitle(None)
 
     def _apply_env_status(self, env: EnvironmentStatus) -> None:
@@ -1834,14 +3128,31 @@ class ToolsAndCookiesDialog(DarkModal):
                 if guide_btn is not None:
                     guide_btn.grid()
 
-        if env.cookies_ok:
-            self._style_pill(self.cookies_pill, t("top.badge.cookies_fallback"), THEME["success"], True)
+        cookies_status = getattr(env, "cookies_status", "valid" if env.cookies_ok else "not_set")
+        if cookies_status == "valid":
+            self._style_pill(self.cookies_pill, t("dialog.tools.cookies_status_valid"), THEME["success"], True)
             self.cookies_path_lbl.configure(text=str(self.app_config.cookies_path))
             self.clear_cookies_btn.configure(state="normal")
+            try:
+                self.clear_cookies_btn.configure(takefocus=1)
+            except Exception:
+                pass
+        elif cookies_status == "invalid":
+            self._style_pill(self.cookies_pill, t("dialog.tools.cookies_status_invalid"), THEME["error"], False)
+            self.cookies_path_lbl.configure(text=str(self.app_config.cookies_path))
+            self.clear_cookies_btn.configure(state="normal")
+            try:
+                self.clear_cookies_btn.configure(takefocus=1)
+            except Exception:
+                pass
         else:
-            self._style_pill(self.cookies_pill, t("top.badge.cookies_missing"), THEME["warning"], True)
+            self._style_pill(self.cookies_pill, t("dialog.tools.cookies_status_not_set"), THEME["secondary"], True)
             self.cookies_path_lbl.configure(text=t("dialog.tools.cookies_none"))
             self.clear_cookies_btn.configure(state="disabled")
+            try:
+                self.clear_cookies_btn.configure(takefocus=0)
+            except Exception:
+                pass
         self._update_summary_subtitle(env)
 
     def _cancel_poll(self) -> None:
@@ -1973,7 +3284,6 @@ class ToolsAndCookiesDialog(DarkModal):
 
         self.update_idletasks()
         self._center_over_master()
-        self.update_idletasks()
 
         # Prevent CTkToplevel's deferred titlebar timers from re-withdrawing the revealed modal
         self._windows_set_titlebar_color_called = False
@@ -1997,6 +3307,15 @@ class ToolsAndCookiesDialog(DarkModal):
         if self._destroyed or gen != self._reveal_gen or not self.winfo_exists():
             return "cancel"
 
+        # Raise the active tab frame after mapping so Windows honors the Z-order.
+        active_frame = self.tabview._tabs.get(self.tabview._current)
+        if active_frame is not None:
+            active_frame.tkraise()
+
+        # Focus the first interactive control on the active tab so Shift+Tab stays predictable.
+        self._kbd_focus_visible = False
+        self._focus_first_tab_control()
+
         if not getattr(self.master, "_start_hidden", False):
             self._reveal_after_id = self.after(60, lambda g=gen: self._reveal_opaque(g))
             self._failsafe_reveal_after_id = self.after(220, lambda g=gen: self._ensure_visible(g))
@@ -2008,7 +3327,6 @@ class ToolsAndCookiesDialog(DarkModal):
                 pass
             self._arm_after_id = None
         self._arm_after_id = self.after(350, self._arm_outside_dismiss)
-        install_focus_rings_recursive(self)
         self.start_async_refresh()
         return "open"
 
@@ -2029,6 +3347,7 @@ class ToolsAndCookiesDialog(DarkModal):
             self.attributes("-alpha", 1.0)
             self.lift()
             self.focus_force()
+            self._focus_first_tab_control()
         except Exception:
             pass
         if self._failsafe_reveal_after_id is not None:
@@ -2057,6 +3376,7 @@ class ToolsAndCookiesDialog(DarkModal):
         try:
             self.lift()
             self.focus_force()
+            self._focus_first_tab_control()
         except Exception:
             pass
 
@@ -2071,7 +3391,15 @@ class ToolsAndCookiesDialog(DarkModal):
         self._reveal_gen += 1
         for tip in getattr(self, "_tool_tooltips", {}).values():
             tip.hide()
-        for attr in ("_lift_after_id", "_arm_after_id", "_reveal_after_id", "_failsafe_reveal_after_id", "_poll_after_id"):
+        for attr in (
+            "_lift_after_id",
+            "_arm_after_id",
+            "_reveal_after_id",
+            "_failsafe_reveal_after_id",
+            "_poll_after_id",
+            "_refresh_flash_after_id",
+            "_bridge_refresh_after_id",
+        ):
             aid = getattr(self, attr, None)
             if aid is not None:
                 try:
@@ -2111,7 +3439,7 @@ class ToolsAndCookiesDialog(DarkModal):
     def _select_cookies(self) -> None:
         self._suspend_outside_close = True
         try:
-            self.on_select_cookies()
+            CookieGuideDialog(self, on_pick_file=self.on_select_cookies).show()
         finally:
             self._suspend_outside_close = False
         if self.winfo_exists():
@@ -2125,41 +3453,44 @@ class ToolsAndCookiesDialog(DarkModal):
     def _clear_cookies(self) -> None:
         self.app_config.clear_cookies()
         self.on_log(t("dialog.tools.cookies_cleared"))
-        self.feedback_lbl.configure(text=t("dialog.tools.cookies_cleared"), text_color=THEME["warning"])
         self.refresh_view()
+
+    def _cancel_refresh_flash(self) -> None:
+        if self._refresh_flash_after_id is not None:
+            try:
+                self.after_cancel(self._refresh_flash_after_id)
+            except Exception:
+                pass
+            self._refresh_flash_after_id = None
+
+    def _restore_refresh_btn(self) -> None:
+        self._refresh_flash_after_id = None
+        if self._destroyed or not self.winfo_exists():
+            return
+        self.refresh_btn.configure(
+            text=t("dialog.tools.btn_refresh"),
+            state="normal",
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
+        )
 
     def _refresh_clicked(self) -> None:
+        self._cancel_refresh_flash()
+        self.refresh_btn.configure(state="disabled", text=t("dialog.tools.status_checking"))
         self.app_config.reload_cookies()
         self.on_log(t("top.log.reloaded"))
-        self.feedback_lbl.configure(text=t("top.log.reloaded"), text_color=THEME["text_muted"])
         self.refresh_view()
-
-    def _update_engine(self) -> None:
-        if self._updating:
+        if self._destroyed or not self.winfo_exists():
             return
-        self._updating = True
-        self.update_btn.configure(state="disabled", text=t("top.btn.updating"))
-        self.on_log(t("top.log.updating"))
-        self.feedback_lbl.configure(text=t("top.log.updating"), text_color=THEME["text_muted"])
-
-        def work() -> None:
-            ok, summary = self.engine.update_engine(lambda l: self.ui_call(lambda line=l: self.on_log(line)))
-
-            def done() -> None:
-                self._updating = False
-                self.on_log(("✔ " if ok else "✖ ") + summary)
-                if not self.winfo_exists():
-                    return
-                self.update_btn.configure(state="normal", text=t("top.btn.update"))
-                self.feedback_lbl.configure(
-                    text=("✔ " if ok else "✖ ") + summary,
-                    text_color=THEME["success"] if ok else THEME["error"],
-                )
-                self.refresh_view()
-
-            self.ui_call(done)
-
-        threading.Thread(target=work, daemon=True).start()
+        self.refresh_btn.configure(
+            text=t("dialog.tools.btn_refreshed"),
+            state="normal",
+            fg_color=THEME["success"],
+            hover_color=THEME["success_hover"],
+            text_color=THEME["on_success"],
+        )
+        self._refresh_flash_after_id = self.after(1900, self._restore_refresh_btn)
 
 
 def _extract_channel_display_name(meta: VideoMetadata) -> str:
@@ -2647,7 +3978,9 @@ class PlaylistSelectDialog(_RevealDarkModal):
         on_prefetch_tab_tier1: Callable[[list[PlaylistEntry], str, threading.Event], None] | None = None,
         on_log: Callable[[str], None] | None = None,
         on_open_console: Callable[[], object] | None = None,
+        preview_limit: int = DEFAULT_PLAYLIST_LIMIT,
     ) -> None:
+        self._preview_limit = max(1, int(preview_limit))
         self._channel_base_url = (channel_base_url or "").strip() or None
         self._is_channel_root = bool(self._channel_base_url) or playlist_meta.playlist_kind == "channel_root"
         self._is_channel = bool(self._channel_base_url) or playlist_meta.playlist_kind in (
@@ -4348,7 +5681,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
             err: Exception | None = None
             meta: VideoMetadata | None = None
             try:
-                meta = self._on_fetch_tab(tab_url, 50)
+                meta = self._on_fetch_tab(tab_url, self._preview_limit)
             except Exception as exc:  # noqa: BLE001
                 err = exc
             self._result_queue.put(("switch_tab", gen, tab_name, (prev_tab, tab_url), meta, err))

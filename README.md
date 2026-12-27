@@ -16,7 +16,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-v2.10.0-blue" alt="Version">
+    <img src="https://img.shields.io/badge/version-v3.0.0-blue" alt="Version">
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6" alt="Platform">
     <img src="https://img.shields.io/badge/python-3.10%2B-3776AB" alt="Python">
     <img src="https://img.shields.io/badge/tests-41%2B%20passing-brightgreen" alt="Tests">
@@ -97,7 +97,7 @@ Built with Python and `CustomTkinter`.
 - **Required:** **`yt-dlp`**, **`ffmpeg`**, and **`ffprobe`** (both `ffmpeg` and `ffprobe` are required for merging and post-processing)
 - **Optional:** **`aria2c`** (multi-connection HTTPS acceleration) and **`deno`** (JS runtime for YouTube extraction reliability)
 
-You can install the CLI tools automatically from **Tools & Cookies → Install**, via `winget` on system `PATH`, or as portable `.exe` binaries next to `main.py` / `YT-Sniper.exe`:
+You can install the required and optional CLI tools (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) **either before launching** (via `winget` or portable `.exe` binaries) **or directly inside the app** after launch via **Tools & Cookies → Install**:
 
 1. **System `PATH` (Recommended)** using `winget`:
    ```powershell

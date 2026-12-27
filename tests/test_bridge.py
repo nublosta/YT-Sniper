@@ -193,6 +193,52 @@ class BridgeTests(unittest.TestCase):
                 app_main.main([])
         self.assertEqual(closed_on_err, [True])
 
+        # Cold start with --fetch defers initial fetch until after reveal_ready() completes
+        fetch_events: list[str] = []
+
+        class _FetchSplash:
+            def close(self) -> None:
+                fetch_events.append("splash_close")
+
+        class _FetchApp:
+            def __init__(self, initial_fetch_url=None, defer_reveal: bool = False) -> None:
+                self.defer_reveal = defer_reveal
+                self.initial_fetch_url = initial_fetch_url
+                fetch_events.append(f"app_init:defer={defer_reveal}:url={initial_fetch_url}")
+
+            def log(self, _msg: str) -> None:
+                pass
+
+            def ui_call(self, fn) -> None:
+                fn()
+
+            def handle_ipc_message(self, _msg) -> None:
+                pass
+
+            def reveal_ready(self) -> None:
+                fetch_events.append("reveal_ready")
+
+            def mainloop(self) -> None:
+                fetch_events.append("mainloop")
+
+        with patch.object(app_main.SingleInstanceGuard, "acquire", return_value=True), \
+             patch.object(app_main.SingleInstanceGuard, "release"), \
+             patch.object(app_main, "show_cold_start_splash", return_value=_FetchSplash()), \
+             patch.object(app_main, "ensure_bridge_manifest", return_value=(Path("bridge.json"), "kept", "[bridge] ok")), \
+             patch.object(app_main, "BridgeIPCServer", _FakeIPC), \
+             patch.object(app_main, "YTSniperApp", _FetchApp):
+            rc_fetch = app_main.main(["--fetch", "https://youtu.be/dQw4w9WgXcQ"])
+        self.assertEqual(rc_fetch, 0)
+        self.assertEqual(
+            fetch_events,
+            [
+                "app_init:defer=True:url=https://youtu.be/dQw4w9WgXcQ",
+                "reveal_ready",
+                "splash_close",
+                "mainloop",
+            ],
+        )
+
     def test_detect_streamgrab_and_bridge_status_variants(self) -> None:
         self.assertEqual(compare_semver("2.2.0", "2.2.0"), 0)
         self.assertEqual(compare_semver("2.1.9", "2.2.0"), -1)

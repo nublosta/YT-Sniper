@@ -16,7 +16,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-v2.10.0-blue" alt="Version">
+    <img src="https://img.shields.io/badge/version-v3.0.0-blue" alt="Version">
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6" alt="Platform">
     <img src="https://img.shields.io/badge/python-3.10%2B-3776AB" alt="Python">
     <img src="https://img.shields.io/badge/tests-41%2B%20passing-brightgreen" alt="Tests">
@@ -71,6 +71,8 @@ Python ve `CustomTkinter` ile geliştirilmiştir.
 
 - **Windows 10 / 11**, **Python 3.10+** ve [`requirements.txt`](../requirements.txt).
 - **Zorunlu:** `yt-dlp`, `ffmpeg`, `ffprobe`. **İsteğe bağlı:** `aria2c`, `deno`.
+
+Gerekli ve isteğe bağlı CLI araçlarını (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) **uygulamayı açmadan önce** (`winget` veya taşınabilir `.exe` dosyalarıyla) **ya da açtıktan sonra doğrudan uygulama içinden** **Araçlar ve Cookies → Yükle** yoluyla kurabilirsiniz.
 
 ```powershell
 winget install --id yt-dlp.yt-dlp -e

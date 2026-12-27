@@ -309,9 +309,11 @@ class YTSniperApp(ctk.CTk):
         elif not self._start_hidden:
             self._start_background_auto_updates()
             self._start_background_bridge_check()
-        if self._initial_fetch_url:
+        if self._initial_fetch_url and not self._defer_reveal:
+            pending_url = self._initial_fetch_url
+            self._initial_fetch_url = None
             self._initial_fetch_after_id = self.after(
-                150, lambda u=self._initial_fetch_url: self.handle_external_fetch(u)
+                150, lambda u=pending_url: self.handle_external_fetch(u)
             )
 
     # ----------------------------------------------------------------- helpers
@@ -467,7 +469,8 @@ class YTSniperApp(ctk.CTk):
     def handle_external_fetch(self, raw_url: str) -> bool:
         """Accept a URL from --fetch CLI flag or IPC and route it into the fetch flow."""
         self._initial_fetch_after_id = None
-        self.bring_to_front()
+        if not getattr(self, "_defer_reveal", False):
+            self.bring_to_front()
         cleaned = str(raw_url or "").strip()
         if not cleaned:
             return False
@@ -570,6 +573,14 @@ class YTSniperApp(ctk.CTk):
                     pass
             self._topmost_after_id = self.after(150, self._clear_topmost)
             self.focus_force()
+            # Defer --fetch execution until after the first complete opaque frame is shown.
+            self._defer_reveal = False
+            if self._initial_fetch_url:
+                pending_url = self._initial_fetch_url
+                self._initial_fetch_url = None
+                self._initial_fetch_after_id = self.after(
+                    150, lambda u=pending_url: self.handle_external_fetch(u)
+                )
         except Exception:
             pass
 

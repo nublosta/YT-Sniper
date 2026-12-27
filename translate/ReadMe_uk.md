@@ -16,7 +16,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-v2.10.0-blue" alt="Version">
+    <img src="https://img.shields.io/badge/version-v3.0.0-blue" alt="Version">
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6" alt="Platform">
     <img src="https://img.shields.io/badge/python-3.10%2B-3776AB" alt="Python">
     <img src="https://img.shields.io/badge/tests-41%2B%20passing-brightgreen" alt="Tests">
@@ -80,6 +80,8 @@
 ### Зовнішні CLI-інструменти
 - **Обов'язкові:** **`yt-dlp`**, **`ffmpeg`** та **`ffprobe`**
 - **Опціональні:** **`aria2c`** та **`deno`**
+
+Обов'язкові та опціональні інструменти (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) можна встановити **до запуску** (через `winget` або портативні `.exe`) **або безпосередньо у програмі** після запуску через **Інструменти і Cookies → Встановити**.
 
 1. **Системний `PATH` (рекомендовано)** через `winget`:
    ```powershell

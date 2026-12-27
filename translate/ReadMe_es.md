@@ -16,7 +16,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-v2.10.0-blue" alt="Version">
+    <img src="https://img.shields.io/badge/version-v3.0.0-blue" alt="Version">
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6" alt="Platform">
     <img src="https://img.shields.io/badge/python-3.10%2B-3776AB" alt="Python">
     <img src="https://img.shields.io/badge/tests-41%2B%20passing-brightgreen" alt="Tests">
@@ -79,6 +79,8 @@ Desarrollado con Python y `CustomTkinter`.
 ### Herramientas CLI externas
 - **Obligatorias:** **`yt-dlp`**, **`ffmpeg`** y **`ffprobe`**
 - **Opcionales:** **`aria2c`** y **`deno`**
+
+Puedes instalar las herramientas necesarias y opcionales (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) **antes de iniciar** (mediante `winget` o binarios portátiles `.exe`) **o directamente dentro de la app** tras abrirla desde **Herramientas y Cookies → Instalar**.
 
 ```powershell
 winget install --id yt-dlp.yt-dlp -e

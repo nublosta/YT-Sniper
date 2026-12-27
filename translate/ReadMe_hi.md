@@ -16,7 +16,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-v2.10.0-blue" alt="Version">
+    <img src="https://img.shields.io/badge/version-v3.0.0-blue" alt="Version">
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6" alt="Platform">
     <img src="https://img.shields.io/badge/python-3.10%2B-3776AB" alt="Python">
     <img src="https://img.shields.io/badge/tests-41%2B%20passing-brightgreen" alt="Tests">
@@ -71,6 +71,8 @@ Python और `CustomTkinter` के साथ निर्मित।
 
 - **Windows 10 / 11**, **Python 3.10+** और [`requirements.txt`](../requirements.txt) पैकेज।
 - **आवश्यक:** `yt-dlp`, `ffmpeg`, `ffprobe`। **वैकल्पिक:** `aria2c`, `deno`।
+
+आवश्यक और वैकल्पिक CLI टूल (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) आप **लॉन्च से पहले** (`winget` या पोर्टेबल `.exe` द्वारा) **या ऐप के अंदर से सीधे** **टूल और Cookies → इंस्टॉल करें** के माध्यम से इंस्टॉल कर सकते हैं।
 
 ```powershell
 winget install --id yt-dlp.yt-dlp -e

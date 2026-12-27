@@ -8,6 +8,19 @@ import time
 from pathlib import Path
 
 from .models import EnvironmentStatus, ToolUpdateInfo
+from .theme import (
+    DEFAULT_THEME,
+    SUPPORTED_THEMES,
+    THEME,
+    THEMES,
+    apply_titlebar_theme,
+    detect_windows_app_theme,
+    get_theme,
+    is_dark_theme,
+    normalize_theme,
+    resolve_startup_theme,
+    set_theme,
+)
 from .tool_updater import DEFAULT_AUTO_UPDATE, MANAGED_TOOLS, detect_tool_updatability
 
 
@@ -61,14 +74,15 @@ def get_journal_icon_path() -> Path | None:
     return None
 
 
-def get_splash_path() -> Path | None:
-    """Locate assets/splash.png from PyInstaller bundle or source directory."""
+def get_splash_path(theme: str | None = None) -> Path | None:
+    """Locate theme-matching splash PNG from PyInstaller bundle or source directory."""
+    filename = "splash_light.png" if (theme is not None and normalize_theme(theme) == "light") else "splash.png"
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        bundled = Path(meipass) / "assets" / "splash.png"
+        bundled = Path(meipass) / "assets" / filename
         if bundled.is_file():
             return bundled.resolve()
-    local = get_base_dir() / "assets" / "splash.png"
+    local = get_base_dir() / "assets" / filename
     if local.is_file():
         return local.resolve()
     return None
@@ -92,31 +106,14 @@ def get_settings_path() -> Path:
     return (app_dir / "settings.json").resolve()
 
 
-THEME = {
-    "bg": "#0F1117",
-    "surface": "#171A23",
-    "surface_alt": "#1F2430",
-    "border": "#2A3040",
-    "accent": "#E11D48",
-    "accent_hover": "#BE123C",
-    "secondary": "#2B3245",
-    "secondary_hover": "#384158",
-    "text": "#F1F5F9",
-    "text_muted": "#94A3B8",
-    "success": "#10B981",
-    "warning": "#F59E0B",
-    "error": "#EF4444",
-    "info": "#3B82F6",
-    "coral": "#FF6F61",
-    "coral_hover": "#E85A4F",
-}
-
-
 class AppConfig:
     def __init__(self, settings_path: Path | None = None) -> None:
         self.base_dir: Path = get_base_dir()
         self.settings_path: Path = Path(settings_path) if settings_path is not None else get_settings_path()
         self.language: str | None = None
+        self.theme: str = DEFAULT_THEME
+        self.follow_system_theme: bool = True
+        self._has_persisted_theme: bool = False
         self.log_collapsed: bool = False
         self.yt_dlp_path: Path | None = None
         self.ffmpeg_path: Path | None = None
@@ -140,15 +137,29 @@ class AppConfig:
         self.refresh_binaries()
 
     def load_settings(self) -> None:
-        """Load persisted UI settings safely; ignore missing or corrupt files."""
+        """Load persisted UI settings safely; follow Windows app theme by default."""
+        self._has_persisted_theme = False
+        self.follow_system_theme = True
         try:
             if not self.settings_path.is_file():
+                self.theme = detect_windows_app_theme()
                 return
             data = json.loads(self.settings_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 lang = data.get("language")
                 if isinstance(lang, str) and lang.strip():
                     self.language = lang.strip()
+                if "follow_system_theme" in data:
+                    self.follow_system_theme = bool(data.get("follow_system_theme", True))
+                raw_theme = data.get("theme")
+                if isinstance(raw_theme, str) and raw_theme.strip():
+                    self._has_persisted_theme = True
+                if self.follow_system_theme:
+                    self.theme = detect_windows_app_theme()
+                elif isinstance(raw_theme, str) and raw_theme.strip():
+                    self.theme = normalize_theme(raw_theme)
+                else:
+                    self.theme = detect_windows_app_theme()
                 if "log_collapsed" in data:
                     self.log_collapsed = bool(data.get("log_collapsed"))
                 saved_dir = data.get("download_dir")
@@ -181,10 +192,13 @@ class AppConfig:
     def save_settings(self) -> None:
         """Persist current UI settings to disk."""
         payload: dict[str, object] = {
+            "follow_system_theme": bool(self.follow_system_theme),
             "log_collapsed": bool(self.log_collapsed),
             "auto_update": {key: bool(self.auto_update.get(key, DEFAULT_AUTO_UPDATE.get(key, False))) for key in MANAGED_TOOLS},
             "last_update_check": {key: float(v) for key, v in self.last_update_check.items() if key in MANAGED_TOOLS and v > 0},
         }
+        if self._has_persisted_theme or not self.follow_system_theme:
+            payload["theme"] = normalize_theme(self.theme)
         if self.language:
             payload["language"] = self.language
         if self.download_dir_setting:
@@ -198,6 +212,21 @@ class AppConfig:
     def set_language(self, code: str) -> None:
         self.language = code
         self.save_settings()
+
+    def set_theme(self, mode: str, *, disable_follow: bool = False) -> str:
+        if disable_follow:
+            self.follow_system_theme = False
+        self.theme = normalize_theme(mode)
+        self._has_persisted_theme = True
+        self.save_settings()
+        return self.theme
+
+    def set_follow_system_theme(self, follow: bool) -> str:
+        self.follow_system_theme = bool(follow)
+        if self.follow_system_theme:
+            self.theme = detect_windows_app_theme()
+        self.save_settings()
+        return self.theme
 
     def set_log_collapsed(self, collapsed: bool) -> None:
         self.log_collapsed = bool(collapsed)

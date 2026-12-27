@@ -10,7 +10,7 @@
   "top.badge.cookies_missing": "Cookies: Nicht gefunden",
   "top.status.ready": "Bereit",
   "top.status.missing": "Tools fehlen",
-  "top.btn.tools_cookies": "Tools & Cookies",
+  "top.btn.tools_cookies": "Einstellungen",
   "top.tooltip.title": "Umgebungsstatus",
   "top.btn.select_cookies": "Cookies wählen",
   "top.btn.reload": "Neu laden",
@@ -131,7 +131,7 @@
   "dialog.err.title": "Download- / Abruffehler",
   "dialog.err.header": "Vorgang fehlgeschlagen",
   "dialog.err.body": "Fehler: {reason}",
-  "dialog.tools.title": "Tools & Cookies",
+  "dialog.tools.title": "Einstellungen",
   "dialog.tools.section_tools": "Tools & Laufzeit",
   "dialog.tools.section_cookies": "YouTube-Cookies",
   "dialog.tools.status_ready": "Bereit ({source})",
@@ -274,8 +274,8 @@
   "dialog.install.btn_waiting": "Warte auf Abschluss...",
   "dialog.missing_deps.title": "Fehlende Pflichtkomponenten",
   "dialog.missing_deps.header": "Erforderliche Komponenten fehlen",
-  "dialog.missing_deps.message": "Fortfahren nicht möglich, da folgende Pflichtkomponenten fehlen: {missing}.\n\nÖffne Tools & Cookies, um sie zu installieren.",
-  "dialog.missing_deps.btn_open_tools": "Zu Tools & Cookies",
+  "dialog.missing_deps.message": "Fortfahren nicht möglich, da folgende erforderliche Komponenten fehlen: {missing}.\n\nÖffne Einstellungen, um sie zu installieren.",
+  "dialog.missing_deps.btn_open_tools": "Zu Einstellungen",
   "log.title_localize_failed": "[localize] Titel konnte nicht lokalisiert werden: {reason}",
   "tools.auto_update_on": "✓ Auto-Update",
   "tools.auto_update_off": "Auto-Update",
@@ -353,5 +353,8 @@
   "queue.log.export_dialog_title": "Protokoll exportieren",
   "queue.log.filter_all": "Alle",
   "queue.log.filter_errors": "Fehler",
-  "queue.log.filter_warnings": "Warnungen"
+  "queue.log.filter_warnings": "Warnungen",
+  "dialog.tools.follow_windows_theme": "Windows-Design folgen",
+  "dialog.tools.section_appearance": "Erscheinungsbild",
+  "dialog.tools.appearance_desc": "Automatisch an das Windows-App-Design anpassen oder oben per Sonne/Mond-Schaltfläche überschreiben."
 }

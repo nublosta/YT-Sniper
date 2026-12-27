@@ -10,7 +10,7 @@
   "top.badge.cookies_missing": "Cookies: Не знайдено",
   "top.status.ready": "Готово",
   "top.status.missing": "Бракує файлів",
-  "top.btn.tools_cookies": "Інструменти і Cookies",
+  "top.btn.tools_cookies": "Налаштування",
   "top.tooltip.title": "Стан середовища",
   "top.btn.select_cookies": "Обрати Cookies",
   "top.btn.reload": "Оновити",
@@ -131,7 +131,7 @@
   "dialog.err.title": "Помилка завантаження / отримання",
   "dialog.err.header": "Операція не вдалася",
   "dialog.err.body": "Помилка: {reason}",
-  "dialog.tools.title": "Інструменти і Cookies",
+  "dialog.tools.title": "Налаштування",
   "dialog.tools.section_tools": "Компоненти та середовище",
   "dialog.tools.section_cookies": "Файли Cookies YouTube",
   "dialog.tools.status_ready": "Готово ({source})",
@@ -274,8 +274,8 @@
   "dialog.install.btn_waiting": "Очікую завершення...",
   "dialog.missing_deps.title": "Відсутні обов'язкові компоненти",
   "dialog.missing_deps.header": "Не вистачає обов'язкових компонентів",
-  "dialog.missing_deps.message": "Неможливо продовжити, оскільки відсутні такі обов'язкові компоненти: {missing}.\n\nВідкрийте «Інструменти та куки», щоб встановити їх.",
-  "dialog.missing_deps.btn_open_tools": "Перейти у Інструменти та куки",
+  "dialog.missing_deps.message": "Неможливо продовжити, оскільки відсутні такі обов'язкові компоненти: {missing}.\n\nВідкрийте «Налаштування», щоб встановити їх.",
+  "dialog.missing_deps.btn_open_tools": "Перейти в Налаштування",
   "log.title_localize_failed": "[localize] Не вдалося локалізувати назву: {reason}",
   "tools.auto_update_on": "✓ Автооновлення",
   "tools.auto_update_off": "Автооновлення",
@@ -353,5 +353,8 @@
   "queue.log.export_dialog_title": "Експорт журналу",
   "queue.log.filter_all": "Усі",
   "queue.log.filter_errors": "Помилки",
-  "queue.log.filter_warnings": "Попередження"
+  "queue.log.filter_warnings": "Попередження",
+  "dialog.tools.follow_windows_theme": "Слідувати темі Windows",
+  "dialog.tools.section_appearance": "Зовнішній вигляд",
+  "dialog.tools.appearance_desc": "Автоматично підлаштовувати під тему Windows або перемикати вручну кнопкою сонця/місяця вгорі."
 }

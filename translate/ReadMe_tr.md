@@ -1,7 +1,7 @@
 <div align="center">
   <img src="../assets/icon.png" alt="YT-Sniper" width="96">
   <h1>YT-Sniper</h1>
-  <p><a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a> ve <a href="https://ffmpeg.org/">ffmpeg</a> için modern, koyu temalı Windows masaüstü arayüzü (isteğe bağlı <a href="https://aria2.github.io/">aria2c</a> hızlandırması ile).</p>
+  <p><a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a> ve <a href="https://ffmpeg.org/">ffmpeg</a> için Koyu ve Açık tema destekli modern Windows masaüstü arayüzü (isteğe bağlı <a href="https://aria2.github.io/">aria2c</a> hızlandırması ile).</p>
 
   <p>
     <a href="../README.md">English</a> |
@@ -35,14 +35,14 @@ Python ve `CustomTkinter` ile geliştirilmiştir.
 ### Çok İzli Ses Seçici
 ![Arama, Original işareti ve AI rozetleriyle ses izleri listesi](../docs/screenshots/audio-dropdown.png)
 
-### Araçlar ve Cookies
-![Araçlar ve Cookies penceresi](../docs/screenshots/tools-dialog.png)
+### Ayarlar
+![Ayarlar penceresi](../docs/screenshots/tools-dialog.png)
 
 </details>
 
 ## Genel Bakış ve Özellikler
 
-- **Modern Koyu Arayüz**: Aşağı doğru açılan yuvarlatılmış koyu açılır listeler, titreşimsiz atomik Win32 açılış ekranı ve Windows tek örnek koruması içeren `CustomTkinter` arayüzü.
+- **Modern Arayüz (Koyu ve Açık Tema)**: **Koyu ve Açık temalı** `CustomTkinter` arayüzü (üst çubuktan veya **Ayarlar** içinden anında geçiş ve isteğe bağlı Windows teması eşitlemesi), aşağı açılan listeler, temaya uyumlu titreşimsiz Win32 açılış ekranı ve Windows tek örnek koruması.
 - **Otomatik Ortam Algılama**: `yt-dlp`, `ffmpeg`, `ffprobe` ve isteğe bağlı `aria2c` / `deno` araçlarını otomatik algılar (**Hazır**).
 - **Akıllı URL Girişi ve Pano**: Panodan otomatik URL algılama ve **Yapıştır ve Getir** için Windows Pano Geçmişi (`Win + V`) yedeği.
 - **Çok İzli Ses ve Altyazılar**: `(Original)` ve `(AI)` rozetli çoklu ses izi seçimi, zengin MKV meta verileri veya diğer cihazlar için steril MP4 modu.
@@ -52,7 +52,7 @@ Python ve `CustomTkinter` ile geliştirilmiştir.
 - **Canlı Yayınlar ve Prömiyerler**: Aktif yayınları arka planda izler ve bitince otomatik indirmeye başlar.
 - **Kanallar, Oynatma Listeleri ve Diziler**: 50 öğelik hızlı önizleme, sanallaştırılmış sayfalama ve tek tek / toplu modlar.
 - **Kuyruk, Hazırlama ve Temiz Loglar**: İzole `%TEMP%` staging, **Duraklat / Devam et**, **Şimdi indir**, ve **ayrı bir OS sürecinde** çalışan **Günlük** penceresi (`assets/journal.ico`), **Tümü / Hatalar / Uyarılar** filtreleri, **Dışa aktar** (`.log` / `.txt`) menüsü ve gizlilik için sansürlenmiş loglar.
-- **Rehberli Araç Yönetimi**: **Araçlar ve Cookies** üzerinden kurulum ve sessiz arka plan güncellemeleri.
+- **Rehberli Araç Yönetimi**: **Ayarlar** üzerinden kurulum ve sessiz arka plan güncellemeleri.
 - **9 Arayüz Dili**: Yeniden başlatmadan English, Українська, Español, Português (BR), हिन्दी, Bahasa Indonesia, Türkçe, Polski ve Deutsch arasında geçiş.
 
 <details>
@@ -72,7 +72,7 @@ Python ve `CustomTkinter` ile geliştirilmiştir.
 - **Windows 10 / 11**, **Python 3.10+** ve [`requirements.txt`](../requirements.txt).
 - **Zorunlu:** `yt-dlp`, `ffmpeg`, `ffprobe`. **İsteğe bağlı:** `aria2c`, `deno`.
 
-Gerekli ve isteğe bağlı CLI araçlarını (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) **uygulamayı açmadan önce** (`winget` veya taşınabilir `.exe` dosyalarıyla) **ya da açtıktan sonra doğrudan uygulama içinden** **Araçlar ve Cookies → Yükle** yoluyla kurabilirsiniz.
+Gerekli ve isteğe bağlı CLI araçlarını (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) **uygulamayı açmadan önce** (`winget` veya taşınabilir `.exe` dosyalarıyla) **ya da açtıktan sonra doğrudan uygulama içinden** **Ayarlar → Yükle** yoluyla kurabilirsiniz.
 
 ```powershell
 winget install --id yt-dlp.yt-dlp -e
@@ -107,7 +107,7 @@ build.bat
 
 ## Kullanım
 
-1. Üst durum göstergesinin **Hazır** olduğunu doğrulayın veya **Araçlar ve Cookies** açın.
+1. Üst durum göstergesinin **Hazır** olduğunu doğrulayın veya **Ayarlar** penceresini açın.
 2. YouTube bağlantısını yapıştırıp **Yapıştır ve Getir** tıklayın.
 3. Kalite, ses izleri, altyazılar ve seçenekleri belirleyin.
 4. **İndir** (veya **Kuyruğa Ekle**, **Sonraki**, **Bitince indir**) tıklayın.
@@ -122,7 +122,7 @@ build.bat
 | `Ctrl+Enter` | Ana pencere | İndir / Kuyruğa Ekle |
 | `Ctrl+A` | Liste | Tümünü seç / kaldır |
 | `Ctrl+L` | Ana pencere | **Günlük** penceresini aç |
-| `Ctrl+T` | Ana pencere | **Araçlar ve Cookies** aç |
+| `Ctrl+T` | Ana pencere | **Ayarlar** penceresini aç |
 | `Space` | Satır / kontrol | Seçimi değiştir / etkinleştir |
 | `Esc` | Etkin diyalog | Kapat |
 
@@ -132,5 +132,5 @@ build.bat
 
 ## Araç Güncellemeleri
 
-- **Otomatik (**Araçlar ve Cookies**):** `yt-dlp` her açılışta, `ffmpeg / ffprobe` 10 günde bir, `aria2c`/`deno` etkinse 30 günde bir.
+- **Otomatik (**Ayarlar**):** `yt-dlp` her açılışta, `ffmpeg / ffprobe` 10 günde bir, `aria2c`/`deno` etkinse 30 günde bir.
 - **Manuel:** `winget upgrade yt-dlp.yt-dlp` veya `yt-dlp -U`.

@@ -172,11 +172,26 @@ class _MediaDropdownBase(ctk.CTkFrame):
     def _set_focus_ring(self, focused: bool) -> None:
         try:
             if focused and self._state == "normal":
-                super().configure(border_color="#FFFFFF", border_width=2)
+                super().configure(border_color=THEME["focus_ring"], border_width=2)
             else:
                 super().configure(border_color=self._base_border_color, border_width=1)
         except Exception:
             pass
+
+    def apply_theme(self) -> None:
+        self._destroy_popup()
+        self._base_fg_color = THEME["surface_alt"]
+        self._hover_fg_color = THEME["secondary_hover"]
+        self._base_border_color = THEME["border"]
+        self._chev_closed, self._chev_open = make_chevron_images(THEME["text_muted"], size=12)
+        super().configure(fg_color=self._base_fg_color, border_color=self._base_border_color)
+        enabled = self._state == "normal"
+        self._text_lbl.configure(text_color=THEME["text"] if enabled else THEME["text_muted"])
+        if enabled:
+            self._chev_lbl.configure(image=self._chev_open if self._is_open else self._chev_closed)
+            self._chev_lbl.grid()
+        else:
+            self._chev_lbl.grid_remove()
 
     def _set_chevron_open(self, opened: bool) -> None:
         try:
@@ -472,8 +487,8 @@ class SingleSelectButton(_MediaDropdownBase):
         for val, btn in self._option_buttons:
             is_sel = val == self._value
             btn.configure(
-                fg_color="#2A3142" if is_sel else "transparent",
-                text_color="#FFFFFF" if is_sel else THEME["text"],
+                fg_color=THEME["popup_hover"] if is_sel else "transparent",
+                text_color=THEME["text"],
             )
 
     def _compute_logical_size(self, scale: float) -> tuple[int, int]:
@@ -499,9 +514,9 @@ class SingleSelectButton(_MediaDropdownBase):
             root,
             width=logical_w,
             height=logical_h,
-            fg_color="#1E222D",
+            fg_color=THEME["popup_bg"],
             border_width=1,
-            border_color="#323848",
+            border_color=THEME["popup_border"],
             corner_radius=10,
         )
         popup.grid_propagate(False)
@@ -525,10 +540,10 @@ class SingleSelectButton(_MediaDropdownBase):
                 height=30,
                 corner_radius=6,
                 anchor="w",
-                fg_color="#2A3142" if is_sel else "transparent",
-                hover_color="#2A3142",
-                text_color="#FFFFFF" if is_sel else THEME["text"],
-                font=ctk.CTkFont(size=12),
+                fg_color=THEME["popup_hover"] if is_sel else "transparent",
+                hover_color=THEME["popup_hover"],
+                text_color=THEME["text"],
+                font=ctk.CTkFont(size=12, weight="bold" if is_sel else "normal"),
                 command=lambda v=val: self._select_value(v),
             )
             btn.grid(row=idx, column=0, sticky="ew", pady=1)
@@ -695,9 +710,9 @@ class MultiSelectButton(_MediaDropdownBase):
             root,
             width=logical_w,
             height=logical_h,
-            fg_color="#1E222D",
+            fg_color=THEME["popup_bg"],
             border_width=1,
-            border_color="#323848",
+            border_color=THEME["popup_border"],
             corner_radius=10,
         )
         popup.grid_propagate(False)
@@ -710,10 +725,12 @@ class MultiSelectButton(_MediaDropdownBase):
         ctk.CTkLabel(header, text=self._title, font=ctk.CTkFont(size=11),
                      text_color=THEME["text_muted"], anchor="w").grid(row=0, column=0, sticky="w")
         ctk.CTkButton(header, text=t("media.multiselect.all"), width=48, height=22, fg_color=THEME["secondary"],
-                      hover_color=THEME["secondary_hover"], command=self._select_all).grid(row=0, column=1, padx=3)
+                      hover_color=THEME["secondary_hover"], text_color=THEME["on_secondary"],
+                      command=self._select_all).grid(row=0, column=1, padx=3)
         clear_lbl = t("media.multiselect.reset") if self._min_selected >= 1 else t("media.multiselect.clear")
         ctk.CTkButton(header, text=clear_lbl, width=56, height=22, fg_color=THEME["secondary"],
-                      hover_color=THEME["secondary_hover"], command=self._clear_or_reset).grid(row=0, column=2)
+                      hover_color=THEME["secondary_hover"], text_color=THEME["on_secondary"],
+                      command=self._clear_or_reset).grid(row=0, column=2)
 
         if has_search:
             self._search_entry = ctk.CTkEntry(
@@ -1048,8 +1065,8 @@ class MediaCard(ctk.CTkFrame):
             state="disabled",
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary"],
-            text_color="#FFFFFF",
-            text_color_disabled=THEME["text_muted"],
+            text_color=THEME["on_secondary"],
+            text_color_disabled=THEME["disabled_text"],
             font=ctk.CTkFont(size=15, weight="bold"),
             command=self._add,
         )
@@ -1072,8 +1089,8 @@ class MediaCard(ctk.CTkFrame):
             state="disabled",
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
-            text_color="#FFFFFF",
-            text_color_disabled=THEME["text_muted"],
+            text_color=THEME["on_secondary"],
+            text_color_disabled=THEME["disabled_text"],
             font=ctk.CTkFont(size=11, weight="bold"),
             command=self._on_apply_remaining_clicked,
         )
@@ -1088,6 +1105,31 @@ class MediaCard(ctk.CTkFrame):
         self._refresh_localize_availability()
 
     # ------------------------------------------------------------------ state
+    def apply_theme(self) -> None:
+        self.configure(fg_color=THEME["surface"], border_color=THEME["border"])
+        placeholder = Image.new("RGB", THUMB_SIZE, THEME["surface_alt"])
+        self._placeholder = ctk.CTkImage(placeholder, size=THUMB_SIZE)
+        if not self._current_thumb_url:
+            self.thumb.configure(image=self._placeholder)
+        self.title_lbl.configure(text_color=THEME["text"])
+        self.channel_lbl.configure(text_color=THEME["text_muted"])
+        self.duration_lbl.configure(text_color=THEME["text_muted"])
+        self.status_lbl.configure(text_color=THEME["error"])
+        self.reset_btn.configure(hover_color=THEME["secondary_hover"], text_color=THEME["text_muted"])
+        self.skip_btn.configure(hover_color=THEME["secondary_hover"], text_color=THEME["text_muted"])
+        self.playlist_progress_lbl.configure(fg_color=THEME["secondary"], text_color=THEME["text_muted"])
+        self.loading.configure(progress_color=THEME["accent"])
+        self.video_lbl.configure(text_color=THEME["text_muted"])
+        self.audio_lbl.configure(text_color=THEME["text_muted"])
+        self.sub_lbl.configure(text_color=THEME["text_muted"])
+        self.video_menu.apply_theme()
+        self.audio_picker.apply_theme()
+        self.sub_picker.apply_theme()
+        for sw in (self.mkv_switch, self.localize_title_switch, self.sponsorblock_switch):
+            sw.configure(text_color=THEME["text"], progress_color=THEME["accent"])
+        self.localize_hint_lbl.configure(text_color=THEME["text_muted"])
+        self._update_add_state()
+
     def set_queue_mode(self, busy: bool) -> None:
         self._queue_mode = bool(busy)
         self._update_add_state()
@@ -1776,7 +1818,7 @@ class MediaCard(ctk.CTkFrame):
                 state="normal",
                 fg_color=THEME["accent"],
                 hover_color=THEME["accent_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_accent"],
             )
         else:
             self.add_btn.configure(
@@ -1784,8 +1826,8 @@ class MediaCard(ctk.CTkFrame):
                 state="disabled",
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary"],
-                text_color="#FFFFFF",
-                text_color_disabled=THEME["text_muted"],
+                text_color=THEME["on_secondary"],
+                text_color_disabled=THEME["disabled_text"],
             )
         show_apply = (
             self._playlist_wizard_step is not None
@@ -1800,15 +1842,15 @@ class MediaCard(ctk.CTkFrame):
                     state="normal",
                     fg_color=THEME["secondary"],
                     hover_color=THEME["secondary_hover"],
-                    text_color="#FFFFFF",
+                    text_color=THEME["on_secondary"],
                 )
             else:
                 self.apply_remaining_btn.configure(
                     state="disabled",
                     fg_color=THEME["secondary"],
                     hover_color=THEME["secondary"],
-                    text_color="#FFFFFF",
-                    text_color_disabled=THEME["text_muted"],
+                    text_color=THEME["on_secondary"],
+                    text_color_disabled=THEME["disabled_text"],
                 )
         else:
             self.apply_remaining_btn.grid_remove()

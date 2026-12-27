@@ -30,7 +30,7 @@ from ..clipboard import (
     short_url_title,
 )
 from ..single_instance import focus_existing_window
-from ..config import THEME, AppConfig, get_base_dir, get_icon_path
+from ..config import THEME, AppConfig, apply_titlebar_theme, detect_windows_app_theme, get_base_dir, get_icon_path, set_theme
 from ..engine import (
     DEFAULT_PLAYLIST_LIMIT,
     EngineError,
@@ -135,7 +135,8 @@ class YTSniperApp(ctk.CTk):
         )
         set_language(initial_lang)
 
-        ctk.set_appearance_mode("dark")
+        initial_theme = set_theme(self.config_.theme)
+        ctk.set_appearance_mode(initial_theme)
         ctk.set_default_color_theme("dark-blue")
         try:
             if hasattr(ctypes, "windll"):
@@ -150,6 +151,7 @@ class YTSniperApp(ctk.CTk):
         self._bridge_status: BridgeStatus | None = None
         self._topmost_after_id: str | None = None
         self._initial_fetch_after_id: str | None = None
+        self._theme_poll_after_id: str | None = None
         self._closing = False
         self._is_fetching = False
         self._tools_dialog: ToolsAndCookiesDialog | None = None
@@ -218,6 +220,7 @@ class YTSniperApp(ctk.CTk):
             on_open_console=self.open_console_window,
             on_language_changed=self._on_language_changed,
             on_update_bridge=self.update_bridge,
+            on_theme_changed=self._on_theme_changed,
         )
         self.top_bar.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
         self.url_bar = UrlBar(self, self.fetch_metadata, on_add_batch=self.add_batch_urls)
@@ -309,6 +312,8 @@ class YTSniperApp(ctk.CTk):
         elif not self._start_hidden:
             self._start_background_auto_updates()
             self._start_background_bridge_check()
+        if not self._start_hidden:
+            self._schedule_theme_poll()
         if self._initial_fetch_url and not self._defer_reveal:
             pending_url = self._initial_fetch_url
             self._initial_fetch_url = None
@@ -534,16 +539,7 @@ class YTSniperApp(ctk.CTk):
         self.geometry(f"{BASE_WIDTH}x{target_h}+{x}+{y}")
 
     def _apply_dark_titlebar(self) -> None:
-        try:
-            if hasattr(ctypes, "windll"):
-                hwnd = ctypes.windll.user32.GetParent(self.winfo_id()) or self.winfo_id()
-                val = ctypes.c_int(1)
-                for attr in (20, 19):
-                    ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                        hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)
-                    )
-        except Exception:
-            pass
+        apply_titlebar_theme(self)
 
     def reveal_ready(self) -> None:
         """Finish layout offscreen and reveal the fully painted main window atomically."""
@@ -825,6 +821,10 @@ class YTSniperApp(ctk.CTk):
                 str(os.getpid()),
                 "--lang",
                 get_language(),
+                "--theme",
+                self.config_.theme,
+                "--settings-path",
+                str(self.config_.settings_path),
             ]
         else:
             cmd = [
@@ -836,6 +836,10 @@ class YTSniperApp(ctk.CTk):
                 str(os.getpid()),
                 "--lang",
                 get_language(),
+                "--theme",
+                self.config_.theme,
+                "--settings-path",
+                str(self.config_.settings_path),
             ]
         try:
             creationflags = 0
@@ -871,6 +875,79 @@ class YTSniperApp(ctk.CTk):
         )
         self._lang_overlay = overlay
         return overlay
+
+    def _schedule_theme_poll(self) -> None:
+        if self._closing or self._start_hidden:
+            return
+        if self._theme_poll_after_id is not None:
+            return
+        try:
+            self._theme_poll_after_id = self.after(2500, self._poll_windows_theme)
+        except Exception:
+            self._theme_poll_after_id = None
+
+    def _poll_windows_theme(self) -> None:
+        self._theme_poll_after_id = None
+        if self._closing or self._start_hidden:
+            return
+        if self.config_.follow_system_theme:
+            os_theme = detect_windows_app_theme()
+            if os_theme != self.config_.theme:
+                self.config_.theme = os_theme
+                self._apply_live_theme(os_theme)
+        self._schedule_theme_poll()
+
+    def _apply_live_theme(self, mode: str) -> None:
+        from .top_bar import LanguageDropdownButton, _HoverTooltip
+
+        active = set_theme(mode)
+        try:
+            _HoverTooltip.hide_for_parent()
+        except Exception:
+            pass
+        try:
+            LanguageDropdownButton.close_active()
+        except Exception:
+            pass
+        overlay = self._get_lang_overlay()
+        try:
+            overlay.configure(fg_color=THEME["bg"])
+            overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
+            overlay.lift()
+            self.update_idletasks()
+        except Exception:
+            pass
+        try:
+            ctk.set_appearance_mode(active)
+            self.configure(fg_color=THEME["bg"])
+            apply_titlebar_theme(self, active)
+            self.top_bar.apply_theme()
+            self.url_bar.apply_theme()
+            self.media_card.apply_theme()
+            self.queue_panel.apply_theme()
+            if self._tools_dialog is not None and self._tools_dialog.winfo_exists():
+                self._tools_dialog.apply_theme()
+        finally:
+            try:
+                self.update_idletasks()
+            except Exception:
+                pass
+            try:
+                overlay.place_forget()
+            except Exception:
+                pass
+            try:
+                self.update_idletasks()
+            except Exception:
+                pass
+
+    def _on_theme_changed(self, mode: str) -> None:
+        active = self.config_.set_theme(mode, disable_follow=True)
+        self._apply_live_theme(active)
+
+    def _on_follow_theme_changed(self, follow: bool) -> None:
+        resolved = self.config_.set_follow_system_theme(follow)
+        self._apply_live_theme(resolved)
 
     def _on_language_changed(self, lang_code: str) -> None:
         active = set_language(lang_code)
@@ -1006,6 +1083,8 @@ class YTSniperApp(ctk.CTk):
             on_closed=self._on_tools_closed,
             trigger_widgets=[self.top_bar.tools_btn, self.top_bar.status_pill],
             on_update_bridge=self.update_bridge,
+            on_theme_changed=self._on_theme_changed,
+            on_follow_theme_changed=self._on_follow_theme_changed,
         )
         self._tools_dialog = dlg
         dlg.show()
@@ -1056,6 +1135,7 @@ class YTSniperApp(ctk.CTk):
     def _get_focus_order(self) -> list:
         widgets = [
             self.top_bar.update_bridge_btn,
+            self.top_bar.theme_btn,
             self.top_bar.lang_menu,
             self.top_bar.tools_btn,
             self.top_bar.console_btn,
@@ -2162,7 +2242,7 @@ class YTSniperApp(ctk.CTk):
             except Exception:
                 pass
             self._reveal_after_id = None
-        for attr in ("_topmost_after_id", "_initial_fetch_after_id"):
+        for attr in ("_topmost_after_id", "_initial_fetch_after_id", "_theme_poll_after_id"):
             aid = getattr(self, attr, None)
             if aid is not None:
                 try:

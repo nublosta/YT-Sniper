@@ -1,7 +1,7 @@
 <div align="center">
   <img src="../assets/icon.png" alt="YT-Sniper" width="96">
   <h1>YT-Sniper</h1>
-  <p>Una interfaz de escritorio moderna y oscura para Windows para <a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a> y <a href="https://ffmpeg.org/">ffmpeg</a> (con aceleración opcional <a href="https://aria2.github.io/">aria2c</a>).</p>
+  <p>Una interfaz de escritorio moderna para Windows para <a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a> y <a href="https://ffmpeg.org/">ffmpeg</a> (con aceleración opcional <a href="https://aria2.github.io/">aria2c</a>), compatible con tema claro y oscuro.</p>
 
   <p>
     <a href="../README.md">English</a> |
@@ -35,14 +35,14 @@ Desarrollado con Python y `CustomTkinter`.
 ### Selector de audio multipista
 ![Lista desplegable de pistas de audio con búsqueda, marcador Original e insignias IA](../docs/screenshots/audio-dropdown.png)
 
-### Herramientas y Cookies
-![Diálogo Herramientas y Cookies](../docs/screenshots/tools-dialog.png)
+### Configuración
+![Diálogo Configuración](../docs/screenshots/tools-dialog.png)
 
 </details>
 
 ## Resumen y características
 
-- **Interfaz oscura moderna**: Interfaz `CustomTkinter` con listas desplegables redondeadas y oscuras que se abren hacia abajo, pantalla de inicio Win32 ligera con aparición atómica sin parpadeos y protección de instancia única en Windows.
+- **Interfaz moderna (tema claro y oscuro)**: Interfaz `CustomTkinter` con **temas claro y oscuro** (cambio en vivo desde la barra superior o **Configuración**, con sincronización automática opcional con Windows), listas desplegables que se abren hacia abajo, pantalla de inicio Win32 adaptativa al tema sin parpadeos y protección de instancia única.
 - **Detección automática del entorno**: Detecta `yt-dlp`, `ffmpeg`, `ffprobe` y `aria2c` / `deno` opcionales con un indicador compacto (**Listo** / modo limitado / faltan críticos).
 - **Entrada de URL inteligente y portapapeles**: Autodetección de URL desde el portapapeles, respaldo en el historial de Windows (`Win + V`) al pulsar **Pegar y obtener**, cola de múltiples URL, validación y menús contextuales oscuros.
 - **Audio multipista y subtítulos**: Selección múltiple de pistas de audio (con insignias `(Original)` y `(AI)`) y subtítulos integrados con metadatos MKV completos o modo MP4 estéril compatible con dispositivos externos.
@@ -52,7 +52,7 @@ Desarrollado con Python y `CustomTkinter`.
 - **Directos y estrenos**: Supervisa emisiones activas y estrenos en segundo plano e inicia la descarga automáticamente al finalizar.
 - **Canales, listas y programas de YouTube**: Exploración rápida con pestañas **Vídeos / Shorts / Directos**, vista previa de 50 elementos con **Mostrar todo**, paginación virtualizada y modos individual / por lotes.
 - **Cola, staging y registros limpios**: Staging aislado en `%TEMP%`, comprobación de espacio, **Pausa / Reanudar**, **Descargar ahora**, reintento, diagnósticos legibles y ventana **Registro** en un **proceso independiente del SO** con su propio icono (`assets/journal.ico`), filtros **Todos / Errores / Advertencias**, menú **Exportar** (`.log` / `.txt`) y logs redactados seguros.
-- **Gestión guiada de herramientas**: Instalación y actualizaciones silenciosas en segundo plano para `yt-dlp`, `ffmpeg / ffprobe`, `aria2c` y `deno` desde **Herramientas y Cookies**.
+- **Gestión guiada de herramientas**: Instalación y actualizaciones silenciosas en segundo plano para `yt-dlp`, `ffmpeg / ffprobe`, `aria2c` y `deno` desde **Configuración**.
 - **9 idiomas en tiempo de ejecución**: Cambio instantáneo sin reiniciar entre English, Українська, Español, Português (BR), हिन्दी, Bahasa Indonesia, Türkçe, Polski y Deutsch.
 
 <details>
@@ -80,7 +80,7 @@ Desarrollado con Python y `CustomTkinter`.
 - **Obligatorias:** **`yt-dlp`**, **`ffmpeg`** y **`ffprobe`**
 - **Opcionales:** **`aria2c`** y **`deno`**
 
-Puedes instalar las herramientas necesarias y opcionales (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) **antes de iniciar** (mediante `winget` o binarios portátiles `.exe`) **o directamente dentro de la app** tras abrirla desde **Herramientas y Cookies → Instalar**.
+Puedes instalar las herramientas necesarias y opcionales (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) **antes de iniciar** (mediante `winget` o binarios portátiles `.exe`) **o directamente dentro de la app** tras abrirla desde **Configuración → Instalar**.
 
 ```powershell
 winget install --id yt-dlp.yt-dlp -e
@@ -115,7 +115,7 @@ build.bat
 
 ## Uso
 
-1. Confirma que el indicador superior muestre **Listo** o abre **Herramientas y Cookies**.
+1. Confirma que el indicador superior muestre **Listo** o abre **Configuración**.
 2. Pega un enlace de YouTube y pulsa **Pegar y obtener**.
 3. Selecciona calidad, pistas de audio, subtítulos y opciones deseadas.
 4. Pulsa **Descargar** (o **Añadir a la cola**, **Siguiente**, **Descargar al finalizar**).
@@ -131,7 +131,7 @@ build.bat
 | `Ctrl+Enter` | Ventana principal | Descargar / Añadir a la cola |
 | `Ctrl+A` | Lista de canal / playlist | Seleccionar / deseleccionar todo |
 | `Ctrl+L` | Ventana principal | Abrir **Registro** |
-| `Ctrl+T` | Ventana principal | Abrir **Herramientas y Cookies** |
+| `Ctrl+T` | Ventana principal | Abrir **Configuración** |
 | `Space` | Fila / control | Alternar selección o activar |
 | `Esc` | Diálogo activo | Cerrar diálogo |
 
@@ -141,11 +141,11 @@ Compatible con la extensión **StreamGrab** mediante `%LOCALAPPDATA%\YT-Sniper\b
 
 ## Configuración opcional de Cookies
 
-YT-Sniper funciona de forma anónima por defecto. Para vídeos privados, para miembros o con restricción de edad, consulta [`example.cookies.txt`](../example.cookies.txt) y carga `cookies.txt` desde **Herramientas y Cookies**.
+YT-Sniper funciona de forma anónima por defecto. Para vídeos privados, para miembros o con restricción de edad, consulta [`example.cookies.txt`](../example.cookies.txt) y carga `cookies.txt` desde **Configuración**.
 
 > **Nota de seguridad:** Nunca compartas ni subas tu archivo `cookies.txt`.
 
 ## Actualización de herramientas y `yt-dlp`
 
-- **Automático (`Herramientas y Cookies`):** `yt-dlp` en cada inicio, `ffmpeg / ffprobe` cada 10 días, `aria2c` y `deno` cada 30 días cuando están activos.
+- **Automático (`Configuración`):** `yt-dlp` en cada inicio, `ffmpeg / ffprobe` cada 10 días, `aria2c` y `deno` cada 30 días cuando están activos.
 - **Manual:** `winget upgrade yt-dlp.yt-dlp` o `yt-dlp -U`.

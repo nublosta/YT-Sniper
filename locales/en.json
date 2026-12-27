@@ -10,7 +10,7 @@
   "top.badge.cookies_missing": "Cookies: Not Found",
   "top.status.ready": "Ready",
   "top.status.missing": "Missing Tools",
-  "top.btn.tools_cookies": "Tools & Cookies",
+  "top.btn.tools_cookies": "Settings",
   "top.tooltip.title": "Environment Status",
   "top.btn.select_cookies": "Select Cookies",
   "top.btn.reload": "Reload",
@@ -131,7 +131,7 @@
   "dialog.err.title": "Download / Fetch Error",
   "dialog.err.header": "Operation Failed",
   "dialog.err.body": "Error: {reason}",
-  "dialog.tools.title": "Tools & Cookies",
+  "dialog.tools.title": "Settings",
   "dialog.tools.section_tools": "Tools & Runtime",
   "dialog.tools.section_cookies": "YouTube Cookies",
   "dialog.tools.status_ready": "Ready ({source})",
@@ -274,8 +274,8 @@
   "dialog.install.btn_waiting": "Waiting to finish...",
   "dialog.missing_deps.title": "Missing Required Components",
   "dialog.missing_deps.header": "Required Components Missing",
-  "dialog.missing_deps.message": "Cannot continue because the following required components are missing: {missing}.\n\nOpen Tools & Cookies to install them.",
-  "dialog.missing_deps.btn_open_tools": "Go to Tools & Cookies",
+  "dialog.missing_deps.message": "Cannot continue because the following required components are missing: {missing}.\n\nOpen Settings to install them.",
+  "dialog.missing_deps.btn_open_tools": "Go to Settings",
   "log.title_localize_failed": "[localize] Could not localize title: {reason}",
   "tools.auto_update_on": "✓ Auto-update",
   "tools.auto_update_off": "Auto-update",
@@ -353,5 +353,8 @@
   "queue.log.export_dialog_title": "Export Journal",
   "queue.log.filter_all": "All",
   "queue.log.filter_errors": "Errors",
-  "queue.log.filter_warnings": "Warnings"
+  "queue.log.filter_warnings": "Warnings",
+  "dialog.tools.follow_windows_theme": "Follow Windows theme",
+  "dialog.tools.section_appearance": "Appearance",
+  "dialog.tools.appearance_desc": "Match Windows app theme automatically or use the top-bar sun/moon button to override."
 }

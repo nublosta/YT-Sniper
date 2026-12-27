@@ -116,7 +116,7 @@ class JobRow(ctk.CTkFrame):
             corner_radius=6,
             fg_color=THEME["secondary"],
             hover_color=THEME["accent"],
-            text_color="#FFFFFF",
+            text_color=THEME["on_secondary"],
             font=ctk.CTkFont(size=11, weight="bold"),
             command=self._handle_download_now,
         )
@@ -124,8 +124,16 @@ class JobRow(ctk.CTkFrame):
         self.download_now_btn.grid_remove()
         self.badge = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=12, weight="bold"), width=110)
         self.badge.grid(row=0, column=2, rowspan=2, padx=6)
-        self.cancel_btn = ctk.CTkButton(self, text="✕", width=30, height=28, fg_color=THEME["secondary"],
-                                        hover_color=THEME["error"], command=lambda: on_cancel(job.job_id))
+        self.cancel_btn = ctk.CTkButton(
+            self,
+            text="✕",
+            width=30,
+            height=28,
+            fg_color=THEME["secondary"],
+            hover_color=THEME["error"],
+            text_color=THEME["on_secondary"],
+            command=lambda: on_cancel(job.job_id),
+        )
         self.cancel_btn.grid(row=0, column=3, rowspan=2, padx=(0, 10))
         self.retry_btn = ctk.CTkButton(
             self,
@@ -134,6 +142,7 @@ class JobRow(ctk.CTkFrame):
             height=28,
             fg_color=THEME["secondary"],
             hover_color=THEME["accent"],
+            text_color=THEME["on_secondary"],
             font=ctk.CTkFont(size=14, weight="bold"),
             command=self._handle_retry,
         )
@@ -152,6 +161,27 @@ class JobRow(ctk.CTkFrame):
         self._retry_tooltip.hide()
         if self._on_retry is not None:
             self._on_retry(self.job.job_id)
+
+    def apply_theme(self) -> None:
+        self.configure(fg_color=THEME["surface_alt"])
+        self.title.configure(text_color=THEME["text"])
+        self.sub.configure(text_color=THEME["text_muted"])
+        self.download_now_btn.configure(
+            fg_color=THEME["secondary"],
+            hover_color=THEME["accent"],
+            text_color=THEME["on_secondary"],
+        )
+        self.cancel_btn.configure(
+            fg_color=THEME["secondary"],
+            hover_color=THEME["error"],
+            text_color=THEME["on_secondary"],
+        )
+        self.retry_btn.configure(
+            fg_color=THEME["secondary"],
+            hover_color=THEME["accent"],
+            text_color=THEME["on_secondary"],
+        )
+        self.update_job(self.job)
 
     def apply_language(self) -> None:
         self._retry_tooltip.set_text(t("queue.tooltip.retry"))
@@ -289,8 +319,8 @@ class QueuePanel(ctk.CTkFrame):
             state="disabled",
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary"],
-            text_color="#FFFFFF",
-            text_color_disabled=THEME["text_muted"],
+            text_color=THEME["on_secondary"],
+            text_color_disabled=THEME["disabled_text"],
             command=self._cancel_all,
         )
         self.cancel_all_btn.grid(row=0, column=2, padx=3)
@@ -301,6 +331,7 @@ class QueuePanel(ctk.CTkFrame):
             height=28,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=self._change_folder,
         )
         self.change_folder_btn.grid(row=0, column=3, padx=3)
@@ -311,6 +342,7 @@ class QueuePanel(ctk.CTkFrame):
             height=28,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=self._open_folder,
         )
         self.open_folder_btn.grid(row=0, column=4, padx=3)
@@ -321,6 +353,7 @@ class QueuePanel(ctk.CTkFrame):
             height=28,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=self._toggle_clear_menu,
         )
         self.clear_menu_btn.grid(row=0, column=5, padx=(3, 0))
@@ -353,7 +386,7 @@ class QueuePanel(ctk.CTkFrame):
             height=32,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
-            text_color="#FFFFFF",
+            text_color=THEME["on_secondary"],
             font=ctk.CTkFont(weight="bold"),
             command=self._toggle_pause_resume,
         )
@@ -367,8 +400,8 @@ class QueuePanel(ctk.CTkFrame):
             state="disabled",
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary"],
-            text_color="#FFFFFF",
-            text_color_disabled=THEME["text_muted"],
+            text_color=THEME["on_secondary"],
+            text_color_disabled=THEME["disabled_text"],
             command=self._cancel_active,
         )
         self.cancel_btn.grid(row=0, column=2, rowspan=4, padx=(8, 12))
@@ -473,44 +506,78 @@ class QueuePanel(ctk.CTkFrame):
         else:
             self.active_title.configure(text=t("queue.idle"))
 
-    def set_cancel_all_enabled(self, enabled: bool) -> None:
-        flag = bool(enabled)
-        if flag == self._cancel_all_enabled:
-            return
-        self._cancel_all_enabled = flag
-        if flag:
+    def _apply_cancel_all_style(self) -> None:
+        if self._cancel_all_enabled:
             self.cancel_all_btn.configure(
                 state="normal",
                 fg_color=THEME["accent"],
                 hover_color=THEME["accent_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_accent"],
             )
         else:
             self.cancel_all_btn.configure(
                 state="disabled",
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary"],
-                text_color="#FFFFFF",
-                text_color_disabled=THEME["text_muted"],
+                text_color=THEME["on_secondary"],
+                text_color_disabled=THEME["disabled_text"],
             )
+
+    def set_cancel_all_enabled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        if flag == self._cancel_all_enabled:
+            return
+        self._cancel_all_enabled = flag
+        self._apply_cancel_all_style()
 
     def _set_cancel_active_enabled(self, enabled: bool) -> None:
         if enabled:
             self.cancel_btn.configure(
                 state="normal",
                 fg_color=THEME["error"],
-                hover_color="#B91C1C",
-                text_color="#FFFFFF",
-                text_color_disabled=THEME["text_muted"],
+                hover_color=THEME["error_hover"],
+                text_color=THEME["on_error"],
+                text_color_disabled=THEME["disabled_text"],
             )
         else:
             self.cancel_btn.configure(
                 state="disabled",
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary"],
-                text_color="#FFFFFF",
-                text_color_disabled=THEME["text_muted"],
+                text_color=THEME["on_secondary"],
+                text_color_disabled=THEME["disabled_text"],
             )
+
+    def apply_theme(self) -> None:
+        self._close_clear_menu()
+        if self._clear_popup is not None:
+            try:
+                if self._clear_popup.winfo_exists():
+                    self._clear_popup.destroy()
+            except Exception:
+                pass
+            self._clear_popup = None
+        self.configure(fg_color=THEME["surface"], border_color=THEME["border"])
+        self.header_lbl.configure(text_color=THEME["text"])
+        self.path_lbl.configure(text_color=THEME["text_muted"])
+        self._apply_cancel_all_style()
+        for btn in (self.change_folder_btn, self.open_folder_btn, self.clear_menu_btn):
+            btn.configure(
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["on_secondary"],
+            )
+        self._active_frame.configure(fg_color=THEME["surface_alt"], border_color=THEME["border"])
+        self.active_title.configure(text_color=THEME["text"])
+        self.active_sub.configure(text_color=THEME["text_muted"])
+        self.stats.configure(text_color=THEME["text_muted"])
+        self.bar.configure(progress_color=THEME["accent"])
+        if self._last_job is not None:
+            self._render_active_job(self._last_job)
+        else:
+            self._set_cancel_active_enabled(False)
+        for row in self.rows.values():
+            row.apply_theme()
 
     def get_required_height(self, scale: float = 1.0) -> int:
         """Return logical height needed for currently visible QueuePanel sections."""
@@ -692,9 +759,9 @@ class QueuePanel(ctk.CTkFrame):
         popup = ctk.CTkFrame(
             root,
             width=218,
-            fg_color="#1E222D",
+            fg_color=THEME["popup_bg"],
             border_width=1,
-            border_color="#323848",
+            border_color=THEME["popup_border"],
             corner_radius=10,
         )
         popup.columnconfigure(0, weight=1)
@@ -708,7 +775,7 @@ class QueuePanel(ctk.CTkFrame):
             "corner_radius": 6,
             "anchor": "w",
             "fg_color": "transparent",
-            "hover_color": "#2A3142",
+            "hover_color": THEME["popup_hover"],
             "text_color": THEME["text"],
             "font": ctk.CTkFont(size=12),
         }
@@ -719,14 +786,14 @@ class QueuePanel(ctk.CTkFrame):
             corner_radius=6,
             anchor="w",
             fg_color="transparent",
-            hover_color="#2A3142",
+            hover_color=THEME["popup_hover"],
             text_color=THEME["text"],
             font=ctk.CTkFont(size=12, weight="bold"),
             command=lambda: run_action(self._clear_all),
         )
         self._clear_opt_all.grid(row=0, column=0, sticky="ew", padx=6, pady=(6, 2))
 
-        self._clear_sep_top = tk.Frame(popup, height=1, bg="#475569", highlightthickness=0, bd=0)
+        self._clear_sep_top = tk.Frame(popup, height=1, bg=THEME["separator"], highlightthickness=0, bd=0)
         self._clear_sep_top.grid(row=1, column=0, sticky="ew", padx=8, pady=4)
 
         self._clear_opt_finished = ctk.CTkButton(
@@ -753,7 +820,7 @@ class QueuePanel(ctk.CTkFrame):
         )
         self._clear_opt_pending.grid(row=4, column=0, sticky="ew", padx=6, pady=2)
 
-        self._clear_sep_bottom = tk.Frame(popup, height=1, bg="#475569", highlightthickness=0, bd=0)
+        self._clear_sep_bottom = tk.Frame(popup, height=1, bg=THEME["separator"], highlightthickness=0, bd=0)
         self._clear_sep_bottom.grid(row=5, column=0, sticky="ew", padx=8, pady=4)
 
         self._clear_opt_logs = ctk.CTkButton(
@@ -915,7 +982,7 @@ class QueuePanel(ctk.CTkFrame):
                     state="normal",
                     fg_color=THEME["secondary"],
                     hover_color=THEME["secondary_hover"],
-                    text_color="#FFFFFF",
+                    text_color=THEME["on_secondary"],
                 )
                 self.pause_resume_btn.grid()
             else:
@@ -938,7 +1005,7 @@ class QueuePanel(ctk.CTkFrame):
                     state="normal",
                     fg_color=THEME["accent"],
                     hover_color=THEME["accent_hover"],
-                    text_color="#FFFFFF",
+                    text_color=THEME["on_accent"],
                 )
                 self.pause_resume_btn.grid()
             else:

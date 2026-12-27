@@ -10,7 +10,7 @@
   "top.badge.cookies_missing": "Cookies: No encontradas",
   "top.status.ready": "Listo",
   "top.status.missing": "Faltan herramientas",
-  "top.btn.tools_cookies": "Herramientas y Cookies",
+  "top.btn.tools_cookies": "Configuración",
   "top.tooltip.title": "Estado del entorno",
   "top.btn.select_cookies": "Elegir Cookies",
   "top.btn.reload": "Recargar",
@@ -131,7 +131,7 @@
   "dialog.err.title": "Error de descarga / obtención",
   "dialog.err.header": "Error en la operación",
   "dialog.err.body": "Error: {reason}",
-  "dialog.tools.title": "Herramientas y Cookies",
+  "dialog.tools.title": "Configuración",
   "dialog.tools.section_tools": "Herramientas y ejecución",
   "dialog.tools.section_cookies": "Cookies de YouTube",
   "dialog.tools.status_ready": "Listo ({source})",
@@ -274,8 +274,8 @@
   "dialog.install.btn_waiting": "Esperando a finalizar...",
   "dialog.missing_deps.title": "Faltan componentes obligatorios",
   "dialog.missing_deps.header": "Faltan componentes requeridos",
-  "dialog.missing_deps.message": "No se puede continuar porque faltan los siguientes componentes obligatorios: {missing}.\n\nAbre Herramientas y Cookies para instalarlos.",
-  "dialog.missing_deps.btn_open_tools": "Ir a Herramientas y Cookies",
+  "dialog.missing_deps.message": "No se puede continuar porque faltan los siguientes componentes obligatorios: {missing}.\n\nAbre Configuración para instalarlos.",
+  "dialog.missing_deps.btn_open_tools": "Ir a Configuración",
   "log.title_localize_failed": "[localize] No se pudo localizar el título: {reason}",
   "tools.auto_update_on": "✓ Autoactualizar",
   "tools.auto_update_off": "Autoactualizar",
@@ -353,5 +353,8 @@
   "queue.log.export_dialog_title": "Exportar registro",
   "queue.log.filter_all": "Todos",
   "queue.log.filter_errors": "Errores",
-  "queue.log.filter_warnings": "Advertencias"
+  "queue.log.filter_warnings": "Advertencias",
+  "dialog.tools.follow_windows_theme": "Seguir tema de Windows",
+  "dialog.tools.section_appearance": "Apariencia",
+  "dialog.tools.appearance_desc": "Coincidir automáticamente con el tema de Windows o usar el botón sol/luna superior para anularlo."
 }

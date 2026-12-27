@@ -154,7 +154,8 @@ class BridgeTests(unittest.TestCase):
 
         with patch.object(app_main.SingleInstanceGuard, "acquire", return_value=True), \
              patch.object(app_main.SingleInstanceGuard, "release"), \
-             patch.object(app_main, "show_cold_start_splash", side_effect=lambda: (events.append("splash_show"), _FakeSplash())[1]), \
+             patch.object(app_main, "resolve_startup_theme", return_value="light"), \
+             patch.object(app_main, "show_cold_start_splash", side_effect=lambda theme=None: (events.append(f"splash_show:{theme}"), _FakeSplash())[1]), \
              patch.object(app_main, "ensure_bridge_manifest", return_value=(Path("bridge.json"), "kept", "[bridge] ok")), \
              patch.object(app_main, "BridgeIPCServer", _FakeIPC), \
              patch.object(app_main, "YTSniperApp", _FakeApp):
@@ -162,7 +163,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(
             events,
-            ["splash_show", "app_init", "ipc_start", "app_ready", "splash_close", "mainloop", "ipc_stop"],
+            ["splash_show:light", "app_init", "ipc_start", "app_ready", "splash_close", "mainloop", "ipc_stop"],
         )
 
         # Capabilities mode never flashes splash
@@ -186,6 +187,7 @@ class BridgeTests(unittest.TestCase):
 
         with patch.object(app_main.SingleInstanceGuard, "acquire", return_value=True), \
              patch.object(app_main.SingleInstanceGuard, "release"), \
+             patch.object(app_main, "resolve_startup_theme", return_value="dark"), \
              patch.object(app_main, "show_cold_start_splash", return_value=_ErrSplash()), \
              patch.object(app_main, "ensure_bridge_manifest", return_value=(Path("bridge.json"), "kept", "[bridge] ok")), \
              patch.object(app_main, "YTSniperApp", _BoomApp):
@@ -223,6 +225,7 @@ class BridgeTests(unittest.TestCase):
 
         with patch.object(app_main.SingleInstanceGuard, "acquire", return_value=True), \
              patch.object(app_main.SingleInstanceGuard, "release"), \
+             patch.object(app_main, "resolve_startup_theme", return_value="dark"), \
              patch.object(app_main, "show_cold_start_splash", return_value=_FetchSplash()), \
              patch.object(app_main, "ensure_bridge_manifest", return_value=(Path("bridge.json"), "kept", "[bridge] ok")), \
              patch.object(app_main, "BridgeIPCServer", _FakeIPC), \

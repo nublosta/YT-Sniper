@@ -3265,7 +3265,7 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertEqual(qp.cancel_btn.cget("state"), "disabled")
                 self.assertEqual(qp.cancel_btn.cget("fg_color"), THEME["secondary"])
                 self.assertEqual(qp.cancel_btn.cget("hover_color"), THEME["secondary"])
-                self.assertEqual(qp.cancel_btn.cget("text_color_disabled"), THEME["text_muted"])
+                self.assertEqual(qp.cancel_btn.cget("text_color_disabled"), THEME["disabled_text"])
 
                 for code, _ in SUPPORTED_LANGUAGES:
                     app._on_language_changed(code)
@@ -8628,6 +8628,7 @@ class LocalizationAndUITests(unittest.TestCase):
 
                 # 2) Real <Key-Tab> / <Shift-Key-Tab> event dispatch cycles cleanly through ALL visible enabled controls
                 expected_chain = [
+                    app.top_bar.theme_btn,
                     app.top_bar.lang_menu,
                     app.top_bar.tools_btn,
                     app.top_bar.console_btn,
@@ -11311,6 +11312,258 @@ class LocalizationAndUITests(unittest.TestCase):
             self.assertEqual(configured[-1], (260, 296))
         finally:
             _MediaDropdownBase._active_instance = prev_active
+
+    def test_light_theme_tokens_persistence_chevrons_and_journal_sync(self) -> None:
+        import customtkinter as ctk
+        from yt_sniper.bridge import parse_cli_args
+        from yt_sniper.config import get_locales_dir
+        from yt_sniper.i18n import SUPPORTED_CODES
+        from yt_sniper.theme import THEMES, get_focus_ring_color, read_theme_from_settings, set_theme
+        from yt_sniper.ui.journal_viewer import _configure_journal_textbox
+
+        try:
+            # 1) Token completeness & high-contrast Light focus ring
+            dark_keys = set(THEMES["dark"].keys())
+            light_keys = set(THEMES["light"].keys())
+            self.assertEqual(dark_keys, light_keys)
+            for mode in ("dark", "light"):
+                for k, v in THEMES[mode].items():
+                    self.assertRegex(v, r"^#[0-9A-Fa-f]{6}$", f"Invalid hex for {mode}.{k}: {v}")
+            self.assertNotEqual(THEMES["light"]["focus_ring"].lower(), "#ffffff")
+
+            # 2) All 9 locale JSON files define theme, follow_windows_theme, & Settings rename keys
+            locales_dir = get_locales_dir()
+            for code in SUPPORTED_CODES:
+                data = json.loads((locales_dir / f"{code}.json").read_text(encoding="utf-8"))
+                for key in (
+                    "dialog.tools.section_appearance",
+                    "dialog.tools.appearance_desc",
+                    "dialog.tools.follow_windows_theme",
+                ):
+                    self.assertIn(key, data, f"{key} missing in {code}.json")
+                    self.assertTrue(str(data[key]).strip())
+                self.assertNotIn("dialog.tools.theme_label", data)
+                self.assertNotIn("dialog.tools.theme_dark", data)
+                self.assertNotIn("dialog.tools.theme_light", data)
+                self.assertNotIn("top.tooltip.theme_to_light", data)
+                self.assertNotIn("top.tooltip.theme_to_dark", data)
+                self.assertEqual(data["top.btn.tools_cookies"], data["dialog.tools.title"])
+                self.assertNotIn("Tools & Cookies", data["top.btn.tools_cookies"])
+                self.assertNotIn("Tools & Cookies", data["dialog.missing_deps.btn_open_tools"])
+
+            # 2b) Light splash asset exists at 520x240 and get_splash_path resolves both modes
+            from PIL import Image
+            from yt_sniper.config import get_splash_path
+            from yt_sniper.theme import resolve_startup_theme
+
+            sp_dark = get_splash_path("dark")
+            sp_light = get_splash_path("light")
+            self.assertIsNotNone(sp_dark)
+            self.assertIsNotNone(sp_light)
+            assert sp_dark is not None and sp_light is not None
+            self.assertEqual(sp_dark.name, "splash.png")
+            self.assertEqual(sp_light.name, "splash_light.png")
+            with Image.open(sp_light) as im_sp:
+                self.assertEqual(im_sp.size, (520, 240))
+
+            # 3) CLI args for Journal theme sync parse cleanly
+            args = parse_cli_args([
+                "--journal-viewer", "C:\\tmp\\s.log",
+                "--parent-pid", "42",
+                "--lang", "uk",
+                "--theme", "light",
+                "--settings-path", "C:\\tmp\\settings.json",
+            ])
+            self.assertEqual(args.theme, "light")
+            self.assertEqual(args.settings_path, "C:\\tmp\\settings.json")
+
+            # 4) follow_system_theme default (True), OS sync, and manual override
+            with tempfile.TemporaryDirectory() as td:
+                s_path = Path(td) / "settings.json"
+                with patch("yt_sniper.config.detect_windows_app_theme", return_value="light"), \
+                     patch("yt_sniper.theme.detect_windows_app_theme", return_value="light"):
+                    cfg_first = AppConfig(settings_path=s_path)
+                    self.assertTrue(cfg_first.follow_system_theme)
+                    self.assertEqual(cfg_first.theme, "light")
+                    self.assertEqual(resolve_startup_theme(s_path), "light")
+                    cfg_first.set_language("en")
+                    self.assertTrue(json.loads(s_path.read_text(encoding="utf-8"))["follow_system_theme"])
+                    self.assertEqual(resolve_startup_theme(s_path), "light")
+
+                with patch("yt_sniper.config.detect_windows_app_theme", return_value="dark"), \
+                     patch("yt_sniper.theme.detect_windows_app_theme", return_value="dark"):
+                    cfg_first_dark = AppConfig(settings_path=s_path)
+                    self.assertTrue(cfg_first_dark.follow_system_theme)
+                    self.assertEqual(cfg_first_dark.theme, "dark")
+                    self.assertEqual(resolve_startup_theme(s_path), "dark")
+
+                # Manual choice disables follow_system_theme and overrides OS detection
+                cfg = AppConfig(settings_path=s_path)
+                cfg.set_theme("light", disable_follow=True)
+                self.assertFalse(cfg.follow_system_theme)
+                self.assertEqual(read_theme_from_settings(s_path), "light")
+                with patch("yt_sniper.config.detect_windows_app_theme", return_value="dark"), \
+                     patch("yt_sniper.theme.detect_windows_app_theme", return_value="dark"):
+                    cfg2 = AppConfig(settings_path=s_path)
+                    self.assertFalse(cfg2.follow_system_theme)
+                    self.assertEqual(cfg2.theme, "light")
+                    self.assertEqual(resolve_startup_theme(s_path), "light")
+
+                cfg2.set_follow_system_theme(True)
+                cfg2.set_theme("dark", disable_follow=False)
+                app = YTSniperApp(cfg2, start_hidden=True)
+                try:
+                    app.update()
+                    tb_btn = app.top_bar.theme_btn
+                    self.assertEqual(int(tb_btn.cget("width")), 30)
+                    self.assertEqual(int(tb_btn.cget("height")), 30)
+                    self.assertIs(tb_btn.cget("image"), app.top_bar._moon_icon)
+                    self.assertFalse(hasattr(app.top_bar, "_theme_tooltip"))
+
+                    # _HoverTooltip uses compact padding and keeps showing when pointer stays inside target
+                    tip = app.top_bar._tools_tooltip
+                    tip._show()
+                    self.assertIsNotNone(tip._win)
+                    inner = tip._win.winfo_children()[0]
+                    self.assertEqual(int(inner.cget("padx")), 6)
+                    self.assertEqual(int(inner.cget("pady")), 3)
+                    with patch.object(tip, "_pointer_over_target", return_value=True):
+                        tip._check_leave_hide()
+                        self.assertIsNotNone(tip._win)
+                    tip.hide()
+
+                    lm = app.top_bar.lang_menu
+                    vm = app.media_card.video_menu
+                    dark_lang_chev = lm._chev_closed
+                    dark_vid_chev = vm._chev_closed
+                    self.assertEqual(get_focus_ring_color().lower(), "#ffffff")
+
+                    # OS theme poll updates live when follow_system_theme is True
+                    app._closing = False
+                    app._start_hidden = False
+                    with patch("yt_sniper.ui.app.detect_windows_app_theme", return_value="light"):
+                        app._poll_windows_theme()
+                    app._start_hidden = True
+                    app.update()
+                    self.assertEqual(cfg2.theme, "light")
+                    self.assertTrue(cfg2.follow_system_theme)
+                    self.assertIs(tb_btn.cget("image"), app.top_bar._sun_icon)
+
+                    # Click square top-bar sun button -> switches to Dark and disables follow_system_theme
+                    tb_btn.invoke()
+                    app.update()
+                    self.assertEqual(cfg2.theme, "dark")
+                    self.assertFalse(cfg2.follow_system_theme)
+                    self.assertIs(tb_btn.cget("image"), app.top_bar._moon_icon)
+
+                    # Re-enable Follow Windows theme -> syncs to mocked OS theme ("light")
+                    with patch("yt_sniper.config.detect_windows_app_theme", return_value="light"):
+                        app._on_follow_theme_changed(True)
+                    app.update()
+                    self.assertTrue(cfg2.follow_system_theme)
+                    self.assertEqual(cfg2.theme, "light")
+                    self.assertIs(tb_btn.cget("image"), app.top_bar._sun_icon)
+
+                    # Settings dialog moves theme controls into the Appearance card (no header theme toggle)
+                    dlg = ToolsAndCookiesDialog(
+                        app,
+                        cfg2,
+                        app.engine,
+                        app.ui_call,
+                        app.log,
+                        app._reload_environment,
+                        lambda: False,
+                        lambda _k: "cancel",
+                        on_theme_changed=app._on_theme_changed,
+                        on_follow_theme_changed=app._on_follow_theme_changed,
+                    )
+                    app._tools_dialog = dlg
+                    dlg.show()
+                    app.update()
+                    self.assertFalse(hasattr(dlg, "theme_frame"))
+                    self.assertFalse(hasattr(dlg, "theme_dark_btn"))
+                    self.assertFalse(hasattr(dlg, "theme_light_btn"))
+                    self.assertIn(dlg.follow_theme_switch, dlg._get_focus_order())
+
+                    # Toggling Follow Windows theme off via Appearance card persists preference
+                    dlg._follow_theme_var.set(0)
+                    dlg._on_follow_theme_toggled()
+                    app.update()
+                    self.assertFalse(cfg2.follow_system_theme)
+
+                    # Switch to Dark then Light via top-bar button while Settings dialog is open
+                    tb_btn.invoke()
+                    app.update()
+                    self.assertEqual(cfg2.theme, "dark")
+                    self.assertIs(tb_btn.cget("image"), app.top_bar._moon_icon)
+
+                    tb_btn.invoke()
+                    app.update()
+                    self.assertEqual(cfg2.theme, "light")
+                    self.assertEqual(THEME["bg"], THEMES["light"]["bg"])
+                    self.assertEqual(get_focus_ring_color(), THEMES["light"]["focus_ring"])
+                    self.assertIsNot(lm._chev_closed, dark_lang_chev)
+                    self.assertIsNot(vm._chev_closed, dark_vid_chev)
+                    # Disabled media chevron remains hidden
+                    self.assertEqual(vm.cget("state"), "disabled")
+                    self.assertEqual(vm._chev_lbl.winfo_manager(), "")
+
+                    # Light-mode secondary & disabled button contrast check
+                    self.assertEqual(app.url_bar.fetch_btn.cget("text_color"), THEMES["light"]["on_secondary"])
+                    self.assertEqual(app.url_bar.fetch_btn.cget("text_color_disabled"), THEMES["light"]["disabled_text"])
+                    from yt_sniper.models import VideoMetadata
+                    from yt_sniper.ui.dialogs import PlaylistModeDialog
+
+                    pm = PlaylistModeDialog(
+                        app,
+                        VideoMetadata(
+                            url="https://www.youtube.com/playlist?list=PLtest123",
+                            title="Test PL",
+                            channel="Test",
+                            duration_text="10:00",
+                            duration_seconds=600,
+                            thumbnail_url=None,
+                            video_options=[],
+                            audio_options=[],
+                            has_separate_audio=False,
+                            is_playlist=True,
+                            entry_count=2,
+                            playlist_kind="playlist",
+                        ),
+                    )
+                    try:
+                        self.assertEqual(pm.cancel_btn.cget("text_color"), THEMES["light"]["on_secondary"])
+                        self.assertEqual(pm.individual_btn.cget("text_color"), THEMES["light"]["on_secondary"])
+                        self.assertEqual(pm.batch_btn.cget("text_color"), THEMES["light"]["on_accent"])
+                    finally:
+                        pm.destroy()
+
+                    # Journal textbox applies Light-mode high-contrast log colors cleanly
+                    tb = ctk.CTkTextbox(app, wrap="word")
+                    _configure_journal_textbox(tb._textbox)
+                    self.assertEqual(str(tb._textbox.tag_cget("ok", "foreground")), THEMES["light"]["log_ok"])
+                    self.assertEqual(str(tb._textbox.tag_cget("warn", "foreground")), THEMES["light"]["log_warn"])
+                    self.assertEqual(str(tb._textbox.tag_cget("error", "foreground")), THEMES["light"]["log_error"])
+                    self.assertEqual(str(tb._textbox.tag_cget("sep", "foreground")), THEMES["light"]["log_sep"])
+                    tb.destroy()
+
+                    # Switch back to Dark mode live
+                    tb_btn.invoke()
+                    app.update()
+                    self.assertEqual(cfg2.theme, "dark")
+                    self.assertEqual(THEME["bg"], THEMES["dark"]["bg"])
+                    self.assertEqual(get_focus_ring_color().lower(), "#ffffff")
+
+                    dlg.destroy()
+                finally:
+                    try:
+                        if not app._closing:
+                            app.on_close(force=True)
+                    except Exception:
+                        pass
+        finally:
+            set_theme("dark")
+            ctk.set_appearance_mode("dark")
 
 
 if __name__ == "__main__":

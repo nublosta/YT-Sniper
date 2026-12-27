@@ -5,8 +5,10 @@ from yt_sniper.bridge import (
     send_ipc_command,
     write_capabilities_stdout,
 )
+from yt_sniper.config import get_settings_path
 from yt_sniper.single_instance import SingleInstanceGuard, focus_existing_window
 from yt_sniper.splash import show_cold_start_splash
+from yt_sniper.theme import resolve_startup_theme
 
 # Lazily populated on cold start so warm starts and --capabilities avoid importing Tk/CTk.
 YTSniperApp = None
@@ -24,6 +26,8 @@ def main(argv: list[str] | None = None) -> int:
             args.journal_viewer,
             parent_pid=args.parent_pid,
             lang=args.lang,
+            theme=args.theme,
+            settings_path=args.settings_path,
         )
 
     guard = SingleInstanceGuard()
@@ -37,8 +41,9 @@ def main(argv: list[str] | None = None) -> int:
     ipc_server: BridgeIPCServer | None = None
     splash = None
     try:
-        # Show cold-start splash immediately after acquiring the single-instance guard.
-        splash = show_cold_start_splash()
+        # Detect startup theme before creating the Win32 splash so colors match immediately.
+        startup_theme = resolve_startup_theme(get_settings_path())
+        splash = show_cold_start_splash(theme=startup_theme)
         bridge_startup_log: str | None = None
         try:
             _bp, _action, bridge_startup_log = ensure_bridge_manifest()

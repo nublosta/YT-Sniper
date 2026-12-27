@@ -9,7 +9,7 @@ from typing import Callable
 import customtkinter as ctk
 
 from ..bridge import BridgeStatus
-from ..config import THEME, AppConfig
+from ..config import THEME, AppConfig, is_dark_theme
 from ..engine import YTDLPEngine
 from ..i18n import SUPPORTED_LANGUAGES, code_from_label, get_language_label, t
 
@@ -34,19 +34,22 @@ class _HoverTooltip:
         self._bounds_widget = bounds_widget
         self._win: tk.Toplevel | None = None
         self._poll_after_id: str | None = None
+        self._hide_after_id: str | None = None
         self._last_geometry: tuple[int, int, int, int] | None = None
         self._hover_targets: tuple[tk.Misc, ...] = (widget, *self._extra_widgets)
         for target in self._hover_targets:
-            target.bind("<Enter>", self._show, add="+")
-            target.bind("<Leave>", self.hide, add="+")
+            target.bind("<Enter>", self._on_enter, add="+")
+            target.bind("<Leave>", self._schedule_hide, add="+")
             target.bind("<ButtonPress>", self.hide, add="+")
             target.bind("<Button-1>", self.hide, add="+")
             target.bind("<Destroy>", self.hide, add="+")
-            # CustomTkinter buttons/labels dispatch clicks to internal canvas/label children.
+            # CustomTkinter buttons/labels dispatch events to internal canvas/label children.
             for attr in ("_canvas", "_text_label", "_image_label"):
                 child = getattr(target, attr, None)
                 if child is not None:
                     try:
+                        child.bind("<Enter>", self._on_enter, add="+")
+                        child.bind("<Leave>", self._schedule_hide, add="+")
                         child.bind("<ButtonPress>", self.hide, add="+")
                         child.bind("<Button-1>", self.hide, add="+")
                     except Exception:
@@ -131,6 +134,41 @@ class _HoverTooltip:
         except Exception:
             self.hide()
 
+    def _cancel_hide_timer(self) -> None:
+        if self._hide_after_id is not None:
+            try:
+                self._widget.after_cancel(self._hide_after_id)
+            except Exception:
+                pass
+            self._hide_after_id = None
+
+    def _on_enter(self, _event=None) -> None:
+        self._cancel_hide_timer()
+        if self._win is not None:
+            try:
+                if self._win.winfo_exists():
+                    return
+            except Exception:
+                pass
+        self._show()
+
+    def _schedule_hide(self, _event=None) -> None:
+        self._cancel_hide_timer()
+        if self._win is None:
+            return
+        try:
+            self._hide_after_id = self._widget.after(60, self._check_leave_hide)
+        except Exception:
+            self.hide()
+
+    def _check_leave_hide(self) -> None:
+        self._hide_after_id = None
+        if self._win is None:
+            return
+        if self._pointer_over_target():
+            return
+        self.hide()
+
     def _show(self, _event=None) -> None:
         if not self._text:
             return
@@ -144,7 +182,7 @@ class _HoverTooltip:
             win.wm_overrideredirect(True)
             win.attributes("-topmost", True)
             win.configure(bg=THEME["border"])
-            inner = tk.Frame(win, bg=THEME["surface"], padx=10, pady=8)
+            inner = tk.Frame(win, bg=THEME["surface"], padx=6, pady=3)
             inner.pack(padx=1, pady=1)
             tk.Label(
                 inner,
@@ -153,7 +191,7 @@ class _HoverTooltip:
                 wraplength=self._wraplength,
                 bg=THEME["surface"],
                 fg=THEME["text"],
-                font=("Consolas", 9),
+                font=("Consolas", 8),
             ).pack()
             win.update_idletasks()
             tip_w = win.winfo_reqwidth()
@@ -187,6 +225,7 @@ class _HoverTooltip:
             _HoverTooltip._active_tips.discard(self)
 
     def hide(self, _event=None) -> None:
+        self._cancel_hide_timer()
         if self._poll_after_id is not None:
             try:
                 self._widget.after_cancel(self._poll_after_id)
@@ -203,24 +242,72 @@ class _HoverTooltip:
             self._win = None
 
 
+def make_theme_toggle_images(
+    color: str | None = None,
+    size: int = 16,
+) -> tuple[ctk.CTkImage, ctk.CTkImage]:
+    """Render crisp transparent RGBA (moon, sun) CTkImages with Pillow."""
+    import math
+    from PIL import Image, ImageDraw
+
+    fill_color = THEME["text"] if color is None else color
+    hi = size * 4
+
+    # Crescent moon using an alpha mask cutout.
+    moon_mask = Image.new("L", (hi, hi), 0)
+    md = ImageDraw.Draw(moon_mask)
+    md.ellipse((hi * 0.16, hi * 0.14, hi * 0.84, hi * 0.82), fill=255)
+    md.ellipse((hi * 0.36, hi * 0.08, hi * 0.96, hi * 0.68), fill=0)
+    moon_img = Image.new("RGBA", (hi, hi), fill_color)
+    moon_img.putalpha(moon_mask)
+    moon_img = moon_img.resize((size, size), Image.Resampling.LANCZOS)
+
+    # Sun: center circle plus 8 short radial rays.
+    sun_img = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sun_img)
+    cx = cy = hi * 0.50
+    r_core = hi * 0.19
+    sd.ellipse((cx - r_core, cy - r_core, cx + r_core, cy + r_core), fill=fill_color)
+    r_in = hi * 0.30
+    r_out = hi * 0.43
+    ray_w = max(3, int(round(hi * 0.085)))
+    for i in range(8):
+        angle = i * (math.pi / 4.0)
+        x1 = cx + math.cos(angle) * r_in
+        y1 = cy + math.sin(angle) * r_in
+        x2 = cx + math.cos(angle) * r_out
+        y2 = cy + math.sin(angle) * r_out
+        sd.line((x1, y1, x2, y2), fill=fill_color, width=ray_w)
+        cap_r = ray_w * 0.5
+        sd.ellipse((x1 - cap_r, y1 - cap_r, x1 + cap_r, y1 + cap_r), fill=fill_color)
+        sd.ellipse((x2 - cap_r, y2 - cap_r, x2 + cap_r, y2 + cap_r), fill=fill_color)
+    sun_img = sun_img.resize((size, size), Image.Resampling.LANCZOS)
+
+    return (
+        ctk.CTkImage(light_image=moon_img, dark_image=moon_img, size=(size, size)),
+        ctk.CTkImage(light_image=sun_img, dark_image=sun_img, size=(size, size)),
+    )
+
+
 def make_chevron_images(
-    color: str = "#CBD5E1",
+    color: str | None = None,
     size: int = 12,
 ) -> tuple[ctk.CTkImage, ctk.CTkImage]:
     """Render crisp transparent RGBA (closed, open) chevron CTkImages with Pillow."""
     from PIL import Image, ImageDraw
 
+    fill_color = THEME["text_muted"] if color is None else color
     hi = size * 4
     # Closed (right-pointing triangle)
     img_closed = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
     dc = ImageDraw.Draw(img_closed)
-    dc.polygon([(hi * 0.30, hi * 0.16), (hi * 0.78, hi * 0.50), (hi * 0.30, hi * 0.84)], fill=color)
+    dc.polygon([(hi * 0.30, hi * 0.16), (hi * 0.78, hi * 0.50), (hi * 0.30, hi * 0.84)], fill=fill_color)
     img_closed = img_closed.resize((size, size), Image.Resampling.LANCZOS)
 
     # Open (down-pointing triangle)
     img_open = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
     do = ImageDraw.Draw(img_open)
-    do.polygon([(hi * 0.16, hi * 0.30), (hi * 0.84, hi * 0.30), (hi * 0.50, hi * 0.78)], fill=color)
+    do.polygon([(hi * 0.16, hi * 0.30), (hi * 0.84, hi * 0.30), (hi * 0.50, hi * 0.78)], fill=fill_color)
     img_open = img_open.resize((size, size), Image.Resampling.LANCZOS)
 
     return (
@@ -328,9 +415,21 @@ class LanguageDropdownButton(ctk.CTkFrame):
 
     def _set_focus_ring(self, focused: bool) -> None:
         try:
-            super().configure(border_color="#FFFFFF" if focused else self._base_border_color)
+            super().configure(
+                border_color=THEME["focus_ring"] if focused else self._base_border_color
+            )
         except Exception:
             pass
+
+    def apply_theme(self) -> None:
+        self._destroy_popup()
+        self._base_fg_color = THEME["surface_alt"]
+        self._hover_fg_color = THEME["secondary_hover"]
+        self._base_border_color = THEME["border"]
+        self._chev_closed, self._chev_open = make_chevron_images(THEME["text_muted"], size=12)
+        super().configure(fg_color=self._base_fg_color, border_color=self._base_border_color)
+        self._text_lbl.configure(text_color=THEME["text"])
+        self._chev_lbl.configure(image=self._chev_open if self._is_open else self._chev_closed)
 
     def invoke(self) -> None:
         self._toggle_popup()
@@ -465,8 +564,8 @@ class LanguageDropdownButton(ctk.CTkFrame):
             is_active = i == target
             is_current = val == self._value
             btn.configure(
-                fg_color="#2A3142" if (is_active or is_current) else "transparent",
-                border_color="#FFFFFF" if is_active else "#1E222D",
+                fg_color=THEME["popup_hover"] if (is_active or is_current) else "transparent",
+                border_color=THEME["focus_ring"] if is_active else THEME["popup_bg"],
                 border_width=1,
             )
 
@@ -505,9 +604,9 @@ class LanguageDropdownButton(ctk.CTkFrame):
             root,
             width=logical_w,
             height=logical_h,
-            fg_color="#1E222D",
+            fg_color=THEME["popup_bg"],
             border_width=1,
-            border_color="#323848",
+            border_color=THEME["popup_border"],
             corner_radius=10,
         )
         popup.pack_propagate(False)
@@ -525,9 +624,9 @@ class LanguageDropdownButton(ctk.CTkFrame):
                 corner_radius=6,
                 anchor="w",
                 border_width=1,
-                border_color="#1E222D",
-                fg_color="#2A3142" if is_current else "transparent",
-                hover_color="#2A3142",
+                border_color=THEME["popup_bg"],
+                fg_color=THEME["popup_hover"] if is_current else "transparent",
+                hover_color=THEME["popup_hover"],
                 text_color=THEME["accent"] if is_current else THEME["text"],
                 font=ctk.CTkFont(size=12, weight="bold" if is_current else "normal"),
                 command=lambda v=val: self._select_value(v),
@@ -654,6 +753,7 @@ class TopBar(ctk.CTkFrame):
         on_open_console: Callable[[], None] | None = None,
         on_language_changed: Callable[[str], None] | None = None,
         on_update_bridge: Callable[[], None] | None = None,
+        on_theme_changed: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(master, fg_color=THEME["surface"], corner_radius=12,
                          border_width=1, border_color=THEME["border"])
@@ -666,6 +766,7 @@ class TopBar(ctk.CTkFrame):
         self.on_open_console = on_open_console
         self.on_language_changed = on_language_changed
         self.on_update_bridge = on_update_bridge
+        self.on_theme_changed = on_theme_changed
         self._bridge_status: BridgeStatus | None = None
         self._console_error_indicator: bool = False
         self._console_error_count: int = 0
@@ -673,8 +774,13 @@ class TopBar(ctk.CTkFrame):
         self.columnconfigure(1, weight=1)
         brand = ctk.CTkFrame(self, fg_color="transparent")
         brand.grid(row=0, column=0, padx=(16, 12), pady=10, sticky="w")
-        ctk.CTkLabel(brand, text="YT-SNIPER", font=ctk.CTkFont(size=20, weight="bold"),
-                     text_color=THEME["accent"]).pack(anchor="w")
+        self.brand_lbl = ctk.CTkLabel(
+            brand,
+            text="YT-SNIPER",
+            font=ctk.CTkFont(size=20, weight="bold"),
+            text_color=THEME["accent"],
+        )
+        self.brand_lbl.pack(anchor="w")
         self.subtitle_lbl = ctk.CTkLabel(
             brand, text=t("top.subtitle"), font=ctk.CTkFont(size=11), text_color=THEME["text_muted"]
         )
@@ -703,7 +809,7 @@ class TopBar(ctk.CTkFrame):
             corner_radius=10,
             fg_color=THEME["coral"],
             hover_color=THEME["coral_hover"],
-            text_color="#FFFFFF",
+            text_color=THEME["on_coral"],
             font=ctk.CTkFont(size=11, weight="bold"),
             command=self._on_update_bridge_clicked,
         )
@@ -711,6 +817,23 @@ class TopBar(ctk.CTkFrame):
 
         actions = ctk.CTkFrame(self, fg_color="transparent")
         actions.grid(row=0, column=2, padx=(6, 16), pady=10, sticky="e")
+        self._moon_icon, self._sun_icon = make_theme_toggle_images(THEME["text"], size=16)
+        self.theme_btn = ctk.CTkButton(
+            actions,
+            text="",
+            width=30,
+            height=30,
+            corner_radius=8,
+            border_width=2,
+            border_color=THEME["border"],
+            fg_color=THEME["surface_alt"],
+            hover_color=THEME["secondary_hover"],
+            image=self._moon_icon if is_dark_theme() else self._sun_icon,
+            command=self._toggle_theme,
+        )
+        self.theme_btn.pack(side="left", padx=(0, 8))
+        self._refresh_theme_button()
+
         self.lang_menu = LanguageDropdownButton(
             actions,
             values=[lbl for _, lbl in SUPPORTED_LANGUAGES],
@@ -728,6 +851,7 @@ class TopBar(ctk.CTkFrame):
             height=30,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=self._open_tools,
         )
         self.tools_btn.pack(side="left", padx=(0, 8))
@@ -741,10 +865,11 @@ class TopBar(ctk.CTkFrame):
             height=30,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=self._open_console,
         )
-        self._console_btn_default_text_color = self.console_btn.cget("text_color")
-        self._console_btn_default_border_color = self.console_btn.cget("border_color")
+        self._console_btn_default_text_color = THEME["on_secondary"]
+        self._console_btn_default_border_color = THEME["border"]
         self.console_btn.pack(side="left")
         self._console_tooltip = _HoverTooltip(self.console_btn)
         self._console_tooltip.set_text("Ctrl+L")
@@ -834,6 +959,20 @@ class TopBar(ctk.CTkFrame):
     def set_console_error_indicator(self, has_error: bool) -> None:
         self.set_console_error_count(max(1, self._console_error_count) if has_error else 0)
 
+    def _toggle_theme(self) -> None:
+        next_mode = "light" if is_dark_theme() else "dark"
+        if self.on_theme_changed is not None:
+            self.on_theme_changed(next_mode)
+
+    def _refresh_theme_button(self) -> None:
+        dark = is_dark_theme()
+        self.theme_btn.configure(
+            image=self._moon_icon if dark else self._sun_icon,
+            fg_color=THEME["surface_alt"],
+            hover_color=THEME["secondary_hover"],
+            border_color=THEME["border"],
+        )
+
     def _on_lang_selected(self, label: str) -> None:
         code = code_from_label(label)
         if self.on_language_changed is not None:
@@ -846,10 +985,38 @@ class TopBar(ctk.CTkFrame):
         self.tools_btn.configure(text=t("top.btn.tools_cookies"))
         self._tools_tooltip.set_text("Ctrl+T")
         self._console_tooltip.set_text("Ctrl+L")
+        self._refresh_theme_button()
         self.update_bridge_btn.configure(text=t("top.btn.update_bridge"))
         self._refresh_bridge_tooltip()
         self._refresh_console_btn()
         self.refresh()
+
+    def apply_theme(self) -> None:
+        self.configure(fg_color=THEME["surface"], border_color=THEME["border"])
+        self.brand_lbl.configure(text_color=THEME["accent"])
+        self.subtitle_lbl.configure(text_color=THEME["text_muted"])
+        self._moon_icon, self._sun_icon = make_theme_toggle_images(THEME["text"], size=16)
+        self._refresh_theme_button()
+        self.lang_menu.apply_theme()
+        self.tools_btn.configure(
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
+        )
+        self.console_btn.configure(
+            fg_color=THEME["secondary"],
+            hover_color=THEME["secondary_hover"],
+        )
+        self._console_btn_default_text_color = THEME["on_secondary"]
+        self._console_btn_default_border_color = THEME["border"]
+        self._refresh_console_btn()
+        self.update_bridge_btn.configure(
+            fg_color=THEME["coral"],
+            hover_color=THEME["coral_hover"],
+            text_color=THEME["on_coral"],
+        )
+        self.refresh()
+        _HoverTooltip.hide_for_parent()
 
     def refresh(self) -> None:
         env = self.app_config.check_environment()
@@ -861,21 +1028,21 @@ class TopBar(ctk.CTkFrame):
             self.status_pill.configure(
                 text=f"● {t('top.status.ready')}",
                 fg_color=THEME["success"],
-                text_color="#06120D",
+                text_color=THEME["on_success"],
             )
         elif core_ok:
             self.status_level = "limited"
             self.status_pill.configure(
                 text=f"● {t('top.status.limited')}",
                 fg_color=THEME["warning"],
-                text_color="#06120D",
+                text_color=THEME["on_warning"],
             )
         else:
             self.status_level = "missing"
             self.status_pill.configure(
                 text=f"⚠ {t('top.status.missing_critical')}",
                 fg_color=THEME["error"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_error"],
             )
 
         lines = [

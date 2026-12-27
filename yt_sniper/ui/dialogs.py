@@ -25,7 +25,7 @@ from ..bridge import (
     write_bridge_manifest,
 )
 from ..clipboard import CHANNEL_TABS, build_channel_tab_url, extract_channel_base_and_tab
-from ..config import THEME, AppConfig, get_icon_path
+from ..config import THEME, AppConfig, apply_titlebar_theme, get_icon_path
 from ..engine import YTDLPEngine, is_single_author_playlist
 from ..i18n import get_language, t
 from ..log_sanitizer import sanitize_log_text
@@ -559,6 +559,7 @@ class DependencyGuideDialog(DarkModal):
             height=34,
             fg_color=THEME["accent"],
             hover_color=THEME["accent_hover"],
+            text_color=THEME["on_accent"],
             font=ctk.CTkFont(weight="bold"),
             command=lambda: webbrowser.open(spec["url"]),
         )
@@ -613,6 +614,7 @@ class DependencyGuideDialog(DarkModal):
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=self._open_folder,
         )
         self.open_folder_btn.pack(side="left", padx=(0, 6))
@@ -622,8 +624,8 @@ class DependencyGuideDialog(DarkModal):
             text=t("dialog.dep.btn_reload"),
             height=34,
             fg_color=THEME["success"],
-            hover_color="#059669",
-            text_color="#06120D",
+            hover_color=THEME["success_hover"],
+            text_color=THEME["on_success"],
             font=ctk.CTkFont(weight="bold"),
             command=self._check_again,
         )
@@ -636,6 +638,7 @@ class DependencyGuideDialog(DarkModal):
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=lambda: self._finish("cancel"),
         )
         self.cancel_btn.pack(side="right")
@@ -703,6 +706,7 @@ class AuthRequiredDialog(DarkModal):
             height=34,
             fg_color=THEME["accent"],
             hover_color=THEME["accent_hover"],
+            text_color=THEME["on_accent"],
             font=ctk.CTkFont(weight="bold"),
             command=lambda: self._finish("select_cookies"),
         )
@@ -714,6 +718,7 @@ class AuthRequiredDialog(DarkModal):
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=lambda: self._finish("cancel"),
         )
         self.cancel_btn.pack(side="right", padx=(0, 8))
@@ -740,17 +745,7 @@ class _RevealDarkModal(DarkModal):
             self._apply_dark_titlebar()
 
     def _apply_dark_titlebar(self) -> None:
-        try:
-            if hasattr(ctypes, "windll"):
-                hwnd = ctypes.windll.user32.GetParent(self.winfo_id()) or self.winfo_id()
-                val = ctypes.c_int(1)
-                for attr in (20, 19):
-                    if ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                        hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)
-                    ) == 0:
-                        break
-        except Exception:
-            pass
+        apply_titlebar_theme(self)
 
     def _cancel_reveal_timers(self) -> None:
         for attr in ("_reveal_after_id", "_failsafe_reveal_after_id"):
@@ -904,6 +899,7 @@ class ConfirmExitDialog(_RevealDarkModal):
             height=34,
             fg_color=THEME["accent"],
             hover_color=THEME["accent_hover"],
+            text_color=THEME["on_accent"],
             font=ctk.CTkFont(weight="bold"),
             command=lambda: self._finish("exit"),
         )
@@ -914,6 +910,7 @@ class ConfirmExitDialog(_RevealDarkModal):
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=lambda: self._finish("cancel"),
         )
         self.stay_btn.pack(side="right", padx=(0, 8))
@@ -972,7 +969,8 @@ class InstallComponentDialog(_RevealDarkModal):
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
-            text_color="#FFFFFF",
+            text_color=THEME["on_secondary"],
+            text_color_disabled=THEME["disabled_text"],
             command=lambda: self._finish("cancel"),
         )
         self.cancel_btn.pack(side="left")
@@ -983,8 +981,8 @@ class InstallComponentDialog(_RevealDarkModal):
             height=34,
             fg_color=THEME["accent"],
             hover_color=THEME["accent_hover"],
-            text_color="#FFFFFF",
-            text_color_disabled=THEME["text_muted"],
+            text_color=THEME["on_accent"],
+            text_color_disabled=THEME["disabled_text"],
             font=ctk.CTkFont(weight="bold"),
             command=self._install_automatically,
         )
@@ -997,7 +995,7 @@ class InstallComponentDialog(_RevealDarkModal):
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
-            text_color="#FFFFFF",
+            text_color=THEME["on_secondary"],
             command=lambda: self._finish("manual"),
         )
         self.manual_btn.pack(side="right", padx=(0, 8) if self.has_winget_auto else (0, 0))
@@ -1113,7 +1111,7 @@ class MissingDependenciesDialog(_RevealDarkModal):
             height=34,
             fg_color=THEME["accent"],
             hover_color=THEME["accent_hover"],
-            text_color="#FFFFFF",
+            text_color=THEME["on_accent"],
             font=ctk.CTkFont(weight="bold"),
             command=lambda: self._finish("open_tools"),
         )
@@ -1125,7 +1123,7 @@ class MissingDependenciesDialog(_RevealDarkModal):
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
-            text_color="#FFFFFF",
+            text_color=THEME["on_secondary"],
             command=lambda: self._finish("close"),
         )
         self.close_btn.pack(side="right", padx=(0, 8))
@@ -1164,6 +1162,7 @@ class ErrorDialog(DarkModal):
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=self._copy_raw_log,
         )
         self.copy_btn.pack(side="left")
@@ -1175,6 +1174,7 @@ class ErrorDialog(DarkModal):
             height=34,
             fg_color=THEME["accent"],
             hover_color=THEME["accent_hover"],
+            text_color=THEME["on_accent"],
             font=ctk.CTkFont(weight="bold"),
             command=lambda: self._finish("ok"),
         )
@@ -1217,8 +1217,10 @@ class ToolsAndCookiesDialog(DarkModal):
         on_closed: Callable[[], None] | None = None,
         trigger_widgets: list[tk.Misc] | None = None,
         on_update_bridge: Callable[[], BridgeStatus] | None = None,
+        on_theme_changed: Callable[[str], None] | None = None,
+        on_follow_theme_changed: Callable[[bool], None] | None = None,
     ) -> None:
-        super().__init__(master, title=t("dialog.tools.title"), width=505, height=625)
+        super().__init__(master, title=t("dialog.tools.title"), width=505, height=730)
         self._deactivate_windows_window_header_manipulation = True
         try:
             self.attributes("-alpha", 0.0)
@@ -1234,6 +1236,8 @@ class ToolsAndCookiesDialog(DarkModal):
         self.on_open_dep_guide = on_open_dep_guide
         self.on_closed = on_closed
         self.on_update_bridge = on_update_bridge
+        self.on_theme_changed = on_theme_changed
+        self.on_follow_theme_changed = on_follow_theme_changed
         self._trigger_widgets = list(trigger_widgets or [])
         self._updating = False
         self._destroyed = False
@@ -1250,13 +1254,17 @@ class ToolsAndCookiesDialog(DarkModal):
         self._result_queue: queue.Queue[tuple[int, object]] = queue.Queue()
         self._last_env: EnvironmentStatus | None = None
 
-        ctk.CTkLabel(
-            self.card,
+        header_row = ctk.CTkFrame(self.card, fg_color="transparent")
+        header_row.grid(row=0, column=0, sticky="ew", padx=18, pady=(10, 2))
+        header_row.columnconfigure(0, weight=1)
+        self.title_lbl = ctk.CTkLabel(
+            header_row,
             text=t("dialog.tools.title"),
             font=ctk.CTkFont(size=17, weight="bold"),
             text_color=THEME["text"],
             anchor="w",
-        ).grid(row=0, column=0, sticky="ew", padx=18, pady=(14, 2))
+        )
+        self.title_lbl.grid(row=0, column=0, sticky="w")
 
         self.subtitle_lbl = ctk.CTkLabel(
             self.card,
@@ -1267,24 +1275,27 @@ class ToolsAndCookiesDialog(DarkModal):
             justify="left",
             wraplength=440,
         )
-        self.subtitle_lbl.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 10))
+        self.subtitle_lbl.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 8))
 
         # Section 1: Tools & Runtime
         tools_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
-        tools_card.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 10))
+        tools_card.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 8))
         tools_card.columnconfigure(0, minsize=130, weight=0)
         tools_card.columnconfigure(1, minsize=116, weight=0)
         tools_card.columnconfigure(2, weight=1)
+        self._tools_card = tools_card
 
-        ctk.CTkLabel(
+        self._tools_section_lbl = ctk.CTkLabel(
             tools_card,
             text=t("dialog.tools.section_tools"),
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color=THEME["text"],
             anchor="w",
-        ).grid(row=0, column=0, columnspan=3, sticky="ew", padx=12, pady=(10, 6))
+        )
+        self._tools_section_lbl.grid(row=0, column=0, columnspan=3, sticky="ew", padx=12, pady=(8, 4))
 
         self._tool_widgets: dict[str, tuple[ctk.CTkLabel, ctk.CTkButton | None]] = {}
+        self._tool_name_labels: dict[str, ctk.CTkLabel] = {}
         self._auto_update_buttons: dict[str, ctk.CTkButton] = {}
         self._tool_help_badges: dict[str, ctk.CTkLabel] = {}
         self._tool_tooltips: dict[str, _HoverTooltip] = {}
@@ -1296,7 +1307,7 @@ class ToolsAndCookiesDialog(DarkModal):
         )
         for idx, (key, display_name, has_guide, tooltip_key) in enumerate(tool_defs, start=1):
             name_cell = ctk.CTkFrame(tools_card, fg_color="transparent")
-            name_cell.grid(row=idx, column=0, padx=(12, 6), pady=5, sticky="w")
+            name_cell.grid(row=idx, column=0, padx=(12, 6), pady=3, sticky="w")
 
             name_lbl = ctk.CTkLabel(
                 name_cell,
@@ -1321,6 +1332,7 @@ class ToolsAndCookiesDialog(DarkModal):
             help_badge.pack(side="left", padx=(6, 0))
             tip = _HoverTooltip(name_lbl, wraplength=300, bounds_widget=self, extra_widgets=(help_badge,))
             tip.set_text(t(tooltip_key))
+            self._tool_name_labels[key] = name_lbl
             self._tool_help_badges[key] = help_badge
             self._tool_tooltips[key] = tip
 
@@ -1332,7 +1344,7 @@ class ToolsAndCookiesDialog(DarkModal):
                 padx=10,
                 font=ctk.CTkFont(size=11, weight="bold"),
             )
-            pill.grid(row=idx, column=1, padx=(4, 8), pady=5, sticky="w")
+            pill.grid(row=idx, column=1, padx=(4, 8), pady=3, sticky="w")
 
             guide_btn: ctk.CTkButton | None = None
             if has_guide:
@@ -1343,10 +1355,11 @@ class ToolsAndCookiesDialog(DarkModal):
                     width=104,
                     fg_color=THEME["secondary"],
                     hover_color=THEME["secondary_hover"],
+                    text_color=THEME["on_secondary"],
                     font=ctk.CTkFont(size=11),
                     command=lambda k=key: self._open_install(k),
                 )
-                guide_btn.grid(row=idx, column=2, padx=(6, 12), pady=5, sticky="")
+                guide_btn.grid(row=idx, column=2, padx=(6, 12), pady=3, sticky="")
 
             auto_btn = ctk.CTkButton(
                 tools_card,
@@ -1360,28 +1373,30 @@ class ToolsAndCookiesDialog(DarkModal):
                 font=ctk.CTkFont(size=11, weight="bold"),
                 command=lambda k=key: self._toggle_tool_auto_update(k),
             )
-            auto_btn.grid(row=idx, column=2, padx=(6, 12), pady=5, sticky="")
+            auto_btn.grid(row=idx, column=2, padx=(6, 12), pady=3, sticky="")
             auto_btn.grid_remove()
             self._auto_update_buttons[key] = auto_btn
             self._tool_widgets[key] = (pill, guide_btn)
 
-        ctk.CTkFrame(tools_card, fg_color="transparent", width=1, height=4).grid(row=5, column=0)
+        ctk.CTkFrame(tools_card, fg_color="transparent", width=1, height=2).grid(row=5, column=0)
 
         # Section 2: Cookies
         cookies_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
-        cookies_card.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 10))
+        cookies_card.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 8))
         cookies_card.columnconfigure(0, weight=1)
+        self._cookies_card = cookies_card
 
         c_top = ctk.CTkFrame(cookies_card, fg_color="transparent")
-        c_top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+        c_top.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 2))
         c_top.columnconfigure(1, weight=1)
-        ctk.CTkLabel(
+        self._cookies_section_lbl = ctk.CTkLabel(
             c_top,
             text=t("dialog.tools.section_cookies"),
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color=THEME["text"],
             anchor="w",
-        ).grid(row=0, column=0, sticky="w")
+        )
+        self._cookies_section_lbl.grid(row=0, column=0, sticky="w")
 
         self.cookies_pill = ctk.CTkLabel(
             c_top,
@@ -1401,16 +1416,17 @@ class ToolsAndCookiesDialog(DarkModal):
             anchor="w",
             wraplength=416,
         )
-        self.cookies_path_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 8))
+        self.cookies_path_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 6))
 
         c_btns = ctk.CTkFrame(cookies_card, fg_color="transparent")
-        c_btns.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
+        c_btns.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
         self.select_cookies_btn = ctk.CTkButton(
             c_btns,
             text=t("top.btn.select_cookies"),
             height=30,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=self._select_cookies,
         )
         self.select_cookies_btn.pack(side="left", padx=(0, 6))
@@ -1422,22 +1438,67 @@ class ToolsAndCookiesDialog(DarkModal):
             width=84,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=self._clear_cookies,
         )
         self.clear_cookies_btn.pack(side="left")
 
-        # Section 3: StreamGrab Bridge (always accessible for registering/switching builds)
-        bridge_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
-        bridge_card.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 10))
-        bridge_card.columnconfigure(0, weight=1)
+        # Section 3: Appearance
+        appearance_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
+        appearance_card.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 8))
+        appearance_card.columnconfigure(0, weight=1)
+        self._appearance_card = appearance_card
 
-        ctk.CTkLabel(
+        self._appearance_section_lbl = ctk.CTkLabel(
+            appearance_card,
+            text=t("dialog.tools.section_appearance"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=THEME["text"],
+            anchor="w",
+        )
+        self._appearance_section_lbl.grid(row=0, column=0, sticky="w", padx=12, pady=(8, 2))
+
+        self.appearance_desc_lbl = ctk.CTkLabel(
+            appearance_card,
+            text=t("dialog.tools.appearance_desc"),
+            font=ctk.CTkFont(size=11),
+            text_color=THEME["text_muted"],
+            anchor="w",
+            justify="left",
+            wraplength=440,
+        )
+        self.appearance_desc_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
+
+        self._follow_theme_var = tk.IntVar(
+            value=1 if getattr(self.app_config, "follow_system_theme", True) else 0
+        )
+        self.follow_theme_switch = ctk.CTkSwitch(
+            appearance_card,
+            text=t("dialog.tools.follow_windows_theme"),
+            variable=self._follow_theme_var,
+            onvalue=1,
+            offvalue=0,
+            font=ctk.CTkFont(size=12),
+            text_color=THEME["text"],
+            progress_color=THEME["accent"],
+            command=self._on_follow_theme_toggled,
+        )
+        self.follow_theme_switch.grid(row=2, column=0, sticky="w", padx=12, pady=(0, 8))
+
+        # Section 4: StreamGrab Bridge (always accessible for registering/switching builds)
+        bridge_card = ctk.CTkFrame(self.card, fg_color=THEME["surface_alt"], corner_radius=10)
+        bridge_card.grid(row=5, column=0, sticky="ew", padx=18, pady=(0, 8))
+        bridge_card.columnconfigure(0, weight=1)
+        self._bridge_card = bridge_card
+
+        self._bridge_section_lbl = ctk.CTkLabel(
             bridge_card,
             text=t("dialog.bridge.title"),
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color=THEME["text"],
             anchor="w",
-        ).grid(row=0, column=0, sticky="w", padx=12, pady=(10, 2))
+        )
+        self._bridge_section_lbl.grid(row=0, column=0, sticky="w", padx=12, pady=(8, 2))
 
         self.update_bridge_btn = ctk.CTkButton(
             bridge_card,
@@ -1447,11 +1508,11 @@ class ToolsAndCookiesDialog(DarkModal):
             corner_radius=8,
             fg_color=THEME["coral"],
             hover_color=THEME["coral_hover"],
-            text_color="#FFFFFF",
+            text_color=THEME["on_coral"],
             font=ctk.CTkFont(size=11, weight="bold"),
             command=self._on_update_bridge,
         )
-        self.update_bridge_btn.grid(row=0, column=1, rowspan=2, sticky="e", padx=12, pady=10)
+        self.update_bridge_btn.grid(row=0, column=1, rowspan=2, sticky="e", padx=12, pady=8)
 
         self.bridge_info_lbl = ctk.CTkLabel(
             bridge_card,
@@ -1461,7 +1522,7 @@ class ToolsAndCookiesDialog(DarkModal):
             anchor="w",
             wraplength=310,
         )
-        self.bridge_info_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 10))
+        self.bridge_info_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
         self._refresh_bridge_info()
 
         self.feedback_lbl = ctk.CTkLabel(
@@ -1472,11 +1533,11 @@ class ToolsAndCookiesDialog(DarkModal):
             anchor="w",
             wraplength=440,
         )
-        self.feedback_lbl.grid(row=5, column=0, sticky="ew", padx=18, pady=(0, 6))
+        self.feedback_lbl.grid(row=6, column=0, sticky="ew", padx=18, pady=(0, 4))
 
-        self.card.rowconfigure(6, weight=1)
+        self.card.rowconfigure(7, weight=1)
         footer = ctk.CTkFrame(self.card, fg_color="transparent")
-        footer.grid(row=7, column=0, sticky="ew", padx=18, pady=(0, 16))
+        footer.grid(row=8, column=0, sticky="ew", padx=18, pady=(0, 12))
 
         self.refresh_btn = ctk.CTkButton(
             footer,
@@ -1484,6 +1545,7 @@ class ToolsAndCookiesDialog(DarkModal):
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=self._refresh_clicked,
         )
         self.refresh_btn.pack(side="left", padx=(0, 6))
@@ -1494,6 +1556,7 @@ class ToolsAndCookiesDialog(DarkModal):
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
+            text_color=THEME["on_secondary"],
             command=self._update_engine,
         )
         self.update_btn.pack(side="left", padx=6)
@@ -1505,6 +1568,7 @@ class ToolsAndCookiesDialog(DarkModal):
             height=34,
             fg_color=THEME["accent"],
             hover_color=THEME["accent_hover"],
+            text_color=THEME["on_accent"],
             font=ctk.CTkFont(weight="bold"),
             command=lambda: self._finish("close"),
         )
@@ -1514,6 +1578,64 @@ class ToolsAndCookiesDialog(DarkModal):
         install_focus_rings_recursive(self)
         self._step_focus = bind_tab_traversal(self, self._get_focus_order, enable_arrows=True)
         self.update_idletasks()
+
+    def _on_follow_theme_toggled(self) -> None:
+        follow = bool(self._follow_theme_var.get())
+        if self.on_follow_theme_changed is not None:
+            self.on_follow_theme_changed(follow)
+        else:
+            from ..theme import set_theme
+            resolved = self.app_config.set_follow_system_theme(follow)
+            set_theme(resolved)
+            ctk.set_appearance_mode(resolved)
+            self.apply_theme()
+
+    def apply_theme(self) -> None:
+        self.configure(fg_color=THEME["bg"])
+        self.card.configure(fg_color=THEME["surface"], border_color=THEME["border"])
+        self.title_lbl.configure(text_color=THEME["text"])
+        self.subtitle_lbl.configure(text_color=THEME["text_muted"])
+        self._appearance_card.configure(fg_color=THEME["surface_alt"])
+        self._appearance_section_lbl.configure(text_color=THEME["text"])
+        self.appearance_desc_lbl.configure(text_color=THEME["text_muted"])
+        self._follow_theme_var.set(1 if getattr(self.app_config, "follow_system_theme", True) else 0)
+        self.follow_theme_switch.configure(text_color=THEME["text"], progress_color=THEME["accent"])
+        self._tools_card.configure(fg_color=THEME["surface_alt"])
+        self._tools_section_lbl.configure(text_color=THEME["text"])
+        for lbl in self._tool_name_labels.values():
+            lbl.configure(text_color=THEME["text"])
+        for badge in self._tool_help_badges.values():
+            badge.configure(fg_color=THEME["secondary"], text_color=THEME["text_muted"])
+        for key, (_pill, guide_btn) in self._tool_widgets.items():
+            if guide_btn is not None:
+                guide_btn.configure(
+                    fg_color=THEME["secondary"],
+                    hover_color=THEME["secondary_hover"],
+                    text_color=THEME["on_secondary"],
+                )
+            self._style_auto_update_button(key)
+        self._cookies_card.configure(fg_color=THEME["surface_alt"])
+        self._cookies_section_lbl.configure(text_color=THEME["text"])
+        self.cookies_path_lbl.configure(text_color=THEME["text_muted"])
+        for btn in (self.select_cookies_btn, self.clear_cookies_btn, self.refresh_btn, self.update_btn):
+            btn.configure(
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["on_secondary"],
+            )
+        self._bridge_card.configure(fg_color=THEME["surface_alt"])
+        self._bridge_section_lbl.configure(text_color=THEME["text"])
+        self.bridge_info_lbl.configure(text_color=THEME["text_muted"])
+        self.feedback_lbl.configure(text_color=THEME["text_muted"])
+        self.close_btn.configure(
+            fg_color=THEME["accent"],
+            hover_color=THEME["accent_hover"],
+            text_color=THEME["on_accent"],
+        )
+        self._refresh_bridge_info()
+        if self._last_env is not None:
+            self._apply_env_status(self._last_env)
+        apply_titlebar_theme(self)
 
     def _get_focus_order(self) -> list[tk.Misc]:
         widgets: list[tk.Misc] = []
@@ -1528,6 +1650,7 @@ class ToolsAndCookiesDialog(DarkModal):
             (
                 self.select_cookies_btn,
                 self.clear_cookies_btn,
+                self.follow_theme_switch,
                 self.update_bridge_btn,
                 self.refresh_btn,
                 self.update_btn,
@@ -1551,8 +1674,8 @@ class ToolsAndCookiesDialog(DarkModal):
                 state="disabled",
                 fg_color=THEME["success"],
                 hover_color=THEME["success"],
-                text_color="#06120D",
-                text_color_disabled="#06120D",
+                text_color=THEME["on_success"],
+                text_color_disabled=THEME["on_success"],
             )
         else:
             self.update_bridge_btn.configure(
@@ -1560,7 +1683,7 @@ class ToolsAndCookiesDialog(DarkModal):
                 state="normal",
                 fg_color=THEME["coral"],
                 hover_color=THEME["coral_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_coral"],
             )
 
     def _on_update_bridge(self) -> None:
@@ -1589,7 +1712,13 @@ class ToolsAndCookiesDialog(DarkModal):
 
     @staticmethod
     def _style_pill(pill: ctk.CTkLabel, text: str, bg_color: str, dark_fg: bool) -> None:
-        pill.configure(text=text, fg_color=bg_color, text_color="#06120D" if dark_fg else "#FFFFFF")
+        if bg_color == THEME["success"]:
+            fg = THEME["on_success"]
+        elif bg_color == THEME["warning"]:
+            fg = THEME["on_warning"]
+        else:
+            fg = THEME["on_error"] if not dark_fg else THEME["on_success"]
+        pill.configure(text=text, fg_color=bg_color, text_color=fg)
 
     def _style_auto_update_button(self, key: str) -> None:
         btn = self._auto_update_buttons.get(key)
@@ -1601,7 +1730,7 @@ class ToolsAndCookiesDialog(DarkModal):
                 text=t("tools.auto_update_on"),
                 fg_color=THEME["accent"],
                 hover_color=THEME["accent_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_accent"],
             )
         else:
             btn.configure(
@@ -1884,17 +2013,7 @@ class ToolsAndCookiesDialog(DarkModal):
         return "open"
 
     def _apply_dark_titlebar(self) -> None:
-        try:
-            if hasattr(ctypes, "windll"):
-                hwnd = ctypes.windll.user32.GetParent(self.winfo_id()) or self.winfo_id()
-                val = ctypes.c_int(1)
-                for attr in (20, 19):
-                    if ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                        hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)
-                    ) == 0:
-                        break
-        except Exception:
-            pass
+        apply_titlebar_theme(self)
 
     def _reveal_opaque(self, gen: int) -> None:
         self._reveal_after_id = None
@@ -2158,7 +2277,7 @@ class PlaylistModeDialog(_RevealDarkModal):
             height=34,
             fg_color=THEME["secondary"],
             hover_color=THEME["secondary_hover"],
-            text_color="#FFFFFF",
+            text_color=THEME["on_secondary"],
             command=lambda: self._finish("cancel"),
         )
         self.cancel_btn.pack(side="left")
@@ -2171,7 +2290,7 @@ class PlaylistModeDialog(_RevealDarkModal):
                 height=34,
                 fg_color=THEME["accent"],
                 hover_color=THEME["accent_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_accent"],
                 font=ctk.CTkFont(weight="bold"),
                 command=self._choose_individual,
             )
@@ -2183,7 +2302,7 @@ class PlaylistModeDialog(_RevealDarkModal):
                 height=34,
                 fg_color=THEME["accent"],
                 hover_color=THEME["accent_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_accent"],
                 font=ctk.CTkFont(weight="bold"),
                 command=self._choose_batch,
             )
@@ -2195,7 +2314,7 @@ class PlaylistModeDialog(_RevealDarkModal):
                 height=34,
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_secondary"],
                 command=self._choose_individual,
             )
             self.individual_btn.pack(side="right", padx=(0, 8))
@@ -2207,8 +2326,8 @@ class PlaylistModeDialog(_RevealDarkModal):
                 state="disabled",
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary"],
-                text_color="#FFFFFF",
-                text_color_disabled=THEME["text_muted"],
+                text_color=THEME["on_secondary"],
+                text_color_disabled=THEME["disabled_text"],
                 command=self._choose_batch,
             )
             self.batch_btn.pack(side="right")
@@ -2221,7 +2340,7 @@ class PlaylistModeDialog(_RevealDarkModal):
                 height=34,
                 fg_color=THEME["accent"],
                 hover_color=THEME["accent_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_accent"],
                 font=ctk.CTkFont(weight="bold"),
                 command=self._choose_individual,
             )
@@ -2267,7 +2386,7 @@ class PlaylistModeDialog(_RevealDarkModal):
                 state="normal",
                 fg_color=THEME["accent"],
                 hover_color=THEME["accent_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_accent"],
                 font=ctk.CTkFont(weight="bold"),
             )
             return
@@ -2277,7 +2396,7 @@ class PlaylistModeDialog(_RevealDarkModal):
                 state="normal",
                 fg_color=THEME["accent"],
                 hover_color=THEME["accent_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_accent"],
                 font=ctk.CTkFont(weight="bold"),
             )
             self.individual_btn.configure(
@@ -2285,7 +2404,7 @@ class PlaylistModeDialog(_RevealDarkModal):
                 state="normal",
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_secondary"],
                 font=ctk.CTkFont(weight="normal"),
             )
         else:
@@ -2295,8 +2414,8 @@ class PlaylistModeDialog(_RevealDarkModal):
                     state="disabled",
                     fg_color=THEME["secondary"],
                     hover_color=THEME["secondary"],
-                    text_color="#FFFFFF",
-                    text_color_disabled=THEME["text_muted"],
+                    text_color=THEME["on_secondary"],
+                    text_color_disabled=THEME["disabled_text"],
                     font=ctk.CTkFont(weight="normal"),
                 )
             self.individual_btn.configure(
@@ -2304,7 +2423,7 @@ class PlaylistModeDialog(_RevealDarkModal):
                 state="normal",
                 fg_color=THEME["accent"],
                 hover_color=THEME["accent_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_accent"],
                 font=ctk.CTkFont(weight="bold"),
             )
         # Re-pack Individual after Batch to preserve right-to-left order and spacing.
@@ -2481,7 +2600,7 @@ def _create_checkbox_icons(master, scale: float) -> tuple[ImageTk.PhotoImage, Im
         box,
         radius=radius,
         fill=(0, 0, 0, 0),
-        outline="#5A657D",
+        outline=THEME["checkbox_outline"],
         width=max(6, round(s * 0.095)),
     )
     unchecked = unchecked.resize((size, size), Image.Resampling.LANCZOS)
@@ -2491,10 +2610,10 @@ def _create_checkbox_icons(master, scale: float) -> tuple[ImageTk.PhotoImage, Im
     c_draw.rounded_rectangle(box, radius=radius, fill=THEME["accent"])
     pts = [(0.26 * s, 0.52 * s), (0.43 * s, 0.69 * s), (0.75 * s, 0.34 * s)]
     stroke_w = max(8, round(s * 0.13))
-    c_draw.line(pts, fill="#FFFFFF", width=stroke_w, joint="curve")
+    c_draw.line(pts, fill=THEME["on_accent"], width=stroke_w, joint="curve")
     r = stroke_w / 2.0
     for px, py in pts:
-        c_draw.ellipse((px - r, py - r, px + r, py + r), fill="#FFFFFF")
+        c_draw.ellipse((px - r, py - r, px + r, py + r), fill=THEME["on_accent"])
     checked = checked.resize((size, size), Image.Resampling.LANCZOS)
 
     return (
@@ -2641,6 +2760,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
                     width=116,
                     fg_color=THEME["accent"] if tab_name == self._active_tab else THEME["secondary"],
                     hover_color=THEME["accent_hover"] if tab_name == self._active_tab else THEME["secondary_hover"],
+                    text_color=THEME["on_accent"] if tab_name == self._active_tab else THEME["on_secondary"],
                     font=self._tab_font_active if tab_name == self._active_tab else self._tab_font_inactive,
                     command=lambda tn=tab_name: self.switch_tab(tn),
                 )
@@ -2653,7 +2773,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
                 width=92,
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_secondary"],
                 font=ctk.CTkFont(size=12),
                 command=self._open_journal,
             )
@@ -2681,7 +2801,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
                 width=92,
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_secondary"],
                 font=ctk.CTkFont(size=12),
                 command=self._open_journal,
             )
@@ -2826,7 +2946,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
         )
         style.map(
             "YTSniper.Treeview",
-            background=[("selected", "focus", "#353F59"), ("selected", THEME["secondary"])],
+            background=[("selected", "focus", THEME["tree_selected"]), ("selected", THEME["secondary"])],
             foreground=[("selected", THEME["text"])],
         )
 
@@ -3300,6 +3420,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
             btn.configure(
                 fg_color=THEME["accent"] if active else THEME["secondary"],
                 hover_color=THEME["accent_hover"] if active else THEME["secondary_hover"],
+                text_color=THEME["on_accent"] if active else THEME["on_secondary"],
                 font=self._tab_font_active if active else self._tab_font_inactive,
             )
 
@@ -4266,7 +4387,7 @@ class PlaylistSelectDialog(_RevealDarkModal):
                 state="normal",
                 fg_color=THEME["accent"],
                 hover_color=THEME["accent_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_accent"],
             )
         else:
             self.continue_btn.configure(

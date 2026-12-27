@@ -6,9 +6,17 @@ import threading
 from pathlib import Path
 
 from .config import get_splash_path
+from .theme import THEMES, normalize_theme
 
 _FALLBACK_SIZE = (520, 240)
 _FALLBACK_BG_RGB = (0x0F, 0x11, 0x17)
+
+
+def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
+    s = str(hex_color or "").lstrip("#")
+    if len(s) != 6:
+        return _FALLBACK_BG_RGB
+    return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
 
 _WS_POPUP = 0x80000000
 _WS_VISIBLE = 0x10000000
@@ -59,8 +67,9 @@ def _colorref(rgb: tuple[int, int, int]) -> int:
 class SplashScreen:
     """Lightweight borderless Win32 cold-start splash window (no Tk root collision)."""
 
-    def __init__(self, image_path: Path | None = None) -> None:
-        self._image_path = image_path if image_path is not None else get_splash_path()
+    def __init__(self, image_path: Path | None = None, *, theme: str | None = None) -> None:
+        self._theme = normalize_theme(theme)
+        self._image_path = image_path if image_path is not None else get_splash_path(self._theme)
         self._lock = threading.Lock()
         self._ready = threading.Event()
         self._thread: threading.Thread | None = None
@@ -291,9 +300,16 @@ class SplashScreen:
         bmi.biCompression = _BI_RGB
         bmi.biSizeImage = w * h * 4
 
+        palette = THEMES[self._theme]
+        bg_rgb = _hex_to_rgb(palette["bg"])
+        text_rgb = _hex_to_rgb(palette["text"])
+        border_rgb = _hex_to_rgb(palette["border"])
+        accent_rgb = _hex_to_rgb(palette["accent"])
         pixel_buf = ctypes.create_string_buffer(bgra, len(bgra)) if bgra is not None else None
         self._pixel_buf = pixel_buf
-        bg_brush = gdi32.CreateSolidBrush(_colorref(_FALLBACK_BG_RGB))
+        bg_brush = gdi32.CreateSolidBrush(_colorref(bg_rgb))
+        border_brush = gdi32.CreateSolidBrush(_colorref(border_rgb))
+        accent_brush = gdi32.CreateSolidBrush(_colorref(accent_rgb))
 
         def _wndproc(hwnd, msg, wparam, lparam):
             if msg == _WM_ERASEBKGND:
@@ -321,8 +337,16 @@ class SplashScreen:
                     else:
                         rc = wintypes.RECT(0, 0, w, h)
                         user32.FillRect(hdc, ctypes.byref(rc), bg_brush)
+                        top_b = wintypes.RECT(0, 0, w, 1)
+                        bot_b = wintypes.RECT(0, h - 1, w, h)
+                        left_b = wintypes.RECT(0, 0, 1, h)
+                        right_b = wintypes.RECT(w - 1, 0, w, h)
+                        for brc in (top_b, bot_b, left_b, right_b):
+                            user32.FillRect(hdc, ctypes.byref(brc), border_brush)
+                        bar_rc = wintypes.RECT(16, 44, 22, h - 44)
+                        user32.FillRect(hdc, ctypes.byref(bar_rc), accent_brush)
                         gdi32.SetBkMode(hdc, _TRANSPARENT)
-                        gdi32.SetTextColor(hdc, _colorref((0xF1, 0xF5, 0xF9)))
+                        gdi32.SetTextColor(hdc, _colorref(text_rgb))
                         user32.DrawTextW(
                             hdc,
                             "YT-Sniper",
@@ -408,15 +432,16 @@ class SplashScreen:
                     user32.UnregisterClassW(class_name, hinstance)
                 except Exception:
                     pass
-            if bg_brush:
-                try:
-                    gdi32.DeleteObject(bg_brush)
-                except Exception:
-                    pass
+            for brush in (bg_brush, border_brush, accent_brush):
+                if brush:
+                    try:
+                        gdi32.DeleteObject(brush)
+                    except Exception:
+                        pass
             self._wndproc_ref = None
             self._pixel_buf = None
 
 
-def show_cold_start_splash(image_path: Path | None = None) -> SplashScreen:
+def show_cold_start_splash(image_path: Path | None = None, *, theme: str | None = None) -> SplashScreen:
     """Create and display the Python-side cold-start splash window."""
-    return SplashScreen(image_path=image_path).show()
+    return SplashScreen(image_path=image_path, theme=theme).show()

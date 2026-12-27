@@ -11,9 +11,10 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog
 
-from ..config import THEME, get_journal_icon_path
+from ..config import THEME, apply_titlebar_theme, get_journal_icon_path, get_settings_path, set_theme
 from ..i18n import set_language, t
 from ..log_sanitizer import sanitize_log_text
+from ..theme import read_theme_from_settings, resolve_startup_theme
 from .keyboard import bind_tab_traversal, install_focus_rings_recursive
 from .top_bar import make_chevron_images
 
@@ -257,11 +258,11 @@ def _matches_log_filter(line: str, filter_mode: str) -> bool:
 def _configure_journal_textbox(raw_tb: tk.Text) -> None:
     """Apply valid tk.Text layout options and hanging-indent tags for readability."""
     raw_tb.configure(padx=12, pady=10, spacing1=2, spacing2=2, spacing3=4)
-    raw_tb.tag_configure("body", lmargin1=0, lmargin2=24)
-    raw_tb.tag_configure("sep", foreground=THEME["text_muted"], lmargin1=0, lmargin2=0)
-    raw_tb.tag_configure("error", foreground=THEME["error"], lmargin1=0, lmargin2=24)
-    raw_tb.tag_configure("warn", foreground=THEME["warning"], lmargin1=0, lmargin2=24)
-    raw_tb.tag_configure("ok", foreground=THEME["success"], lmargin1=0, lmargin2=24)
+    raw_tb.tag_configure("body", foreground=THEME["text"], lmargin1=0, lmargin2=24)
+    raw_tb.tag_configure("sep", foreground=THEME["log_sep"], lmargin1=0, lmargin2=0)
+    raw_tb.tag_configure("error", foreground=THEME["log_error"], lmargin1=0, lmargin2=24)
+    raw_tb.tag_configure("warn", foreground=THEME["log_warn"], lmargin1=0, lmargin2=24)
+    raw_tb.tag_configure("ok", foreground=THEME["log_ok"], lmargin1=0, lmargin2=24)
 
 
 def run_journal_viewer(
@@ -269,10 +270,22 @@ def run_journal_viewer(
     *,
     parent_pid: int = 0,
     lang: str | None = None,
+    theme: str | None = None,
+    settings_path: str | Path | None = None,
 ) -> int:
     """Launch the standalone Journal viewer GUI process."""
     if lang:
         set_language(lang)
+
+    resolved_settings = Path(settings_path) if settings_path else get_settings_path()
+    initial_theme = set_theme(theme or resolve_startup_theme(resolved_settings))
+    current_theme: list[str] = [initial_theme]
+    last_settings_mtime: list[int] = [0]
+    try:
+        if resolved_settings.is_file():
+            last_settings_mtime[0] = resolved_settings.stat().st_mtime_ns
+    except OSError:
+        pass
 
     if sys.platform == "win32":
         try:
@@ -282,7 +295,7 @@ def run_journal_viewer(
 
     import customtkinter as ctk
 
-    ctk.set_appearance_mode("dark")
+    ctk.set_appearance_mode(initial_theme)
     ctk.set_default_color_theme("dark-blue")
 
     path = Path(log_path)
@@ -316,12 +329,7 @@ def run_journal_viewer(
     if sys.platform == "win32":
         try:
             root.update_idletasks()
-            wid = int(root.winfo_id())
-            hwnd = int(ctypes.windll.user32.GetParent(wid)) or wid
-            val = ctypes.c_int(1)
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                hwnd, 20, ctypes.byref(val), ctypes.sizeof(val)
-            )
+            apply_titlebar_theme(root, initial_theme)
         except Exception:
             pass
 
@@ -414,7 +422,7 @@ def run_journal_viewer(
                 text=t("queue.log.clear"),
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_secondary"],
             )
         except Exception:
             pass
@@ -426,8 +434,8 @@ def run_journal_viewer(
             clear_btn.configure(
                 text=t("queue.log.clear_confirm"),
                 fg_color=THEME["warning"],
-                hover_color="#D97706",
-                text_color="#111827",
+                hover_color=THEME["warning_hover"],
+                text_color=THEME["on_warning"],
             )
             clear_timer_id[0] = root.after(3000, _restore_clear_btn)
             return
@@ -445,18 +453,19 @@ def run_journal_viewer(
             text=t("queue.log.cleared"),
             fg_color=THEME["success"],
             hover_color=THEME["success"],
-            text_color="#FFFFFF",
+            text_color=THEME["on_success"],
         )
         clear_timer_id[0] = root.after(1200, _restore_clear_btn)
 
-    export_chev_closed, export_chev_open = make_chevron_images("#FFFFFF", size=12)
+    export_chev_pair: list[tuple[object, object]] = [make_chevron_images(THEME["on_secondary"], size=12)]
 
     def _export_btn_text(*, opened: bool = False) -> str:
         return t("queue.log.export")
 
     def _set_export_chevron(opened: bool) -> None:
         try:
-            export_btn.configure(image=export_chev_open if opened else export_chev_closed)
+            closed_img, open_img = export_chev_pair[0]
+            export_btn.configure(image=open_img if opened else closed_img)
         except Exception:
             pass
 
@@ -473,22 +482,23 @@ def run_journal_viewer(
         if closing[0]:
             return
         try:
+            closed_img, open_img = export_chev_pair[0]
             export_btn.configure(
                 text=_export_btn_text(opened=export_menu_open[0]),
-                image=export_chev_open if export_menu_open[0] else export_chev_closed,
+                image=open_img if export_menu_open[0] else closed_img,
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_secondary"],
             )
         except Exception:
             pass
 
     export_menu = ctk.CTkFrame(
         root,
-        fg_color=THEME["surface_alt"],
+        fg_color=THEME["popup_bg"],
         corner_radius=8,
         border_width=1,
-        border_color=THEME["border"],
+        border_color=THEME["popup_border"],
         height=68,
     )
     # Lock explicit size so the dropdown renders at its final height on the very first frame.
@@ -503,8 +513,8 @@ def run_journal_viewer(
         for i, ob in enumerate(export_menu_btns):
             active = i == target
             ob.configure(
-                fg_color=THEME["secondary_hover"] if active else "transparent",
-                border_color="#FFFFFF" if active else THEME["surface_alt"],
+                fg_color=THEME["popup_hover"] if active else "transparent",
+                border_color=THEME["focus_ring"] if active else THEME["popup_bg"],
                 border_width=2,
             )
 
@@ -643,12 +653,13 @@ def run_journal_viewer(
     export_btn = ctk.CTkButton(
         toolbar,
         text=_export_btn_text(opened=False),
-        image=export_chev_closed,
+        image=export_chev_pair[0][0],
         compound="left",
         width=export_btn_w,
         height=28,
         fg_color=THEME["secondary"],
         hover_color=THEME["secondary_hover"],
+        text_color=THEME["on_secondary"],
         command=_toggle_export_menu,
     )
     export_btn.grid(row=0, column=1, padx=(4, 4), pady=8)
@@ -660,6 +671,7 @@ def run_journal_viewer(
         height=28,
         fg_color=THEME["secondary"],
         hover_color=THEME["secondary_hover"],
+        text_color=THEME["on_secondary"],
         command=_copy_all,
     )
     copy_all_btn.grid(row=0, column=2, padx=(0, 4), pady=8)
@@ -671,6 +683,7 @@ def run_journal_viewer(
         height=28,
         fg_color=THEME["secondary"],
         hover_color=THEME["secondary_hover"],
+        text_color=THEME["on_secondary"],
         command=_clear_all,
     )
     clear_btn.grid(row=0, column=3, padx=(0, 12), pady=8)
@@ -701,18 +714,25 @@ def run_journal_viewer(
         raw_tb.see("end")
         textbox.configure(state="disabled")
 
+    def _style_filter_buttons() -> None:
+        mode = active_filter[0]
+        for key, btn in filter_btns.items():
+            if key == mode:
+                if key == "errors":
+                    fg, hov, txt_col = THEME["error"], THEME["error_hover"], THEME["on_error"]
+                elif key == "warnings":
+                    fg, hov, txt_col = THEME["warning"], THEME["warning_hover"], THEME["on_warning"]
+                else:
+                    fg, hov, txt_col = THEME["accent"], THEME["accent_hover"], THEME["on_accent"]
+            else:
+                fg, hov, txt_col = THEME["secondary"], THEME["secondary_hover"], THEME["text"]
+            btn.configure(fg_color=fg, hover_color=hov, text_color=txt_col, border_color=THEME["bg"])
+
     def _set_filter(mode: str) -> None:
         if mode not in filter_btns:
             return
         active_filter[0] = mode
-        for key, btn in filter_btns.items():
-            if key == mode:
-                fg, hov = filter_colors[key]
-                txt_col = "#111827" if key == "warnings" else "#FFFFFF"
-            else:
-                fg, hov = THEME["secondary"], THEME["secondary_hover"]
-                txt_col = THEME["text"]
-            btn.configure(fg_color=fg, hover_color=hov, text_color=txt_col)
+        _style_filter_buttons()
         _render_filtered_logs()
 
     for col_idx, (mode_key, label_key) in enumerate(
@@ -875,6 +895,48 @@ def run_journal_viewer(
             textbox.configure(state="disabled")
         poll_log_id[0] = root.after(150, _poll_log)
 
+    def _apply_journal_theme(mode: str) -> None:
+        set_theme(mode)
+        current_theme[0] = mode
+        ctk.set_appearance_mode(mode)
+        root.configure(fg_color=THEME["bg"])
+        toolbar.configure(fg_color=THEME["surface"], border_color=THEME["border"])
+        header_lbl.configure(text_color=THEME["text"])
+        export_chev_pair[0] = make_chevron_images(THEME["on_secondary"], size=12)
+        export_menu.configure(fg_color=THEME["popup_bg"], border_color=THEME["popup_border"])
+        for ob in export_menu_btns:
+            ob.configure(
+                text_color=THEME["text"],
+                hover_color=THEME["popup_hover"],
+                border_color=THEME["popup_bg"],
+            )
+        _restore_export_btn()
+        if copy_flash_id[0] is None:
+            copy_all_btn.configure(
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["on_secondary"],
+            )
+        if clear_state[0] == "idle":
+            clear_btn.configure(
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["on_secondary"],
+            )
+        _style_filter_buttons()
+        textbox.configure(fg_color=THEME["surface"], border_color=THEME["border"])
+        _configure_journal_textbox(raw_tb)
+        try:
+            ctx_menu.configure(
+                bg=THEME["popup_bg"],
+                fg=THEME["text"],
+                activebackground=THEME["accent"],
+                activeforeground=THEME["on_accent"],
+            )
+        except Exception:
+            pass
+        apply_titlebar_theme(root, mode)
+
     def _poll_parent() -> None:
         poll_parent_id[0] = None
         if closing[0]:
@@ -882,6 +944,12 @@ def run_journal_viewer(
         if parent_pid > 0 and not is_parent_process_alive(parent_pid):
             _shutdown()
             return
+        try:
+            new_theme = resolve_startup_theme(resolved_settings)
+            if new_theme != current_theme[0]:
+                _apply_journal_theme(new_theme)
+        except OSError:
+            pass
         poll_parent_id[0] = root.after(500, _poll_parent)
 
     def _on_escape(_e=None) -> str | None:

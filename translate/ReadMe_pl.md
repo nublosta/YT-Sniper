@@ -1,7 +1,7 @@
 <div align="center">
   <img src="../assets/icon.png" alt="YT-Sniper" width="96">
   <h1>YT-Sniper</h1>
-  <p>Nowoczesna, ciemna aplikacja desktopowa dla Windows do obsługi <a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a> i <a href="https://ffmpeg.org/">ffmpeg</a> (z opcjonalnym przyspieszeniem <a href="https://aria2.github.io/">aria2c</a>).</p>
+  <p>Nowoczesna aplikacja desktopowa dla Windows do obsługi <a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a> i <a href="https://ffmpeg.org/">ffmpeg</a> (z opcjonalnym przyspieszeniem <a href="https://aria2.github.io/">aria2c</a>), z obsługą motywu Ciemnego i Jasnego.</p>
 
   <p>
     <a href="../README.md">English</a> |
@@ -35,14 +35,14 @@ Zbudowano w Pythonie z wykorzystaniem `CustomTkinter`.
 ### Wybór wielu ścieżek audio
 ![Lista ścieżek audio z wyszukiwaniem, oznaczeniem Original i plakietkami AI](../docs/screenshots/audio-dropdown.png)
 
-### Narzędzia i Cookies
-![Okno Narzędzia i Cookies](../docs/screenshots/tools-dialog.png)
+### Ustawienia
+![Okno Ustawienia](../docs/screenshots/tools-dialog.png)
 
 </details>
 
 ## Przegląd i funkcje
 
-- **Nowoczesny ciemny interfejs**: `CustomTkinter` z zaokrąglonymi ciemnymi listami rozwijanymi otwieranymi w dół, lekkim ekranem startowym Win32 bez migotania oraz ochroną przed wieloma instancjami w Windows.
+- **Nowoczesny interfejs (Ciemny i Jasny motyw)**: `CustomTkinter` z **motywem ciemnym i jasnym** (przełączanie na żywo z górnego paska lub **Ustawień**, opcjonalna synchronizacja z motywem Windows), listami rozwijanymi otwieranymi w dół i ekranem startowym Win32 bez migotania.
 - **Automatyczne wykrywanie środowiska**: Wykrywa `yt-dlp`, `ffmpeg`, `ffprobe` oraz opcjonalne `aria2c` / `deno` (**Gotowy**).
 - **Inteligentne pole URL i schowek**: Autowykrywanie URL ze schowka oraz fallback do historii schowka Windows (`Win + V`) pod przyciskiem **Wklej i wczytaj**.
 - **Wiele ścieżek audio i napisy**: Wybór wielu ścieżek audio (`(Original)` i `(AI)`) oraz wbudowanych napisów z bogatymi metadanymi MKV lub sterylnym trybem MP4.
@@ -52,7 +52,7 @@ Zbudowano w Pythonie z wykorzystaniem `CustomTkinter`.
 - **Transmisje na żywo i premiery**: Monitorowanie w tle i automatyczne rozpoczęcie pobierania po zakończeniu.
 - **Kanały, playlisty i seriale YouTube**: Podgląd 50 elementów, wirtualizowana paginacja oraz tryby pojedynczy i zbiorczy.
 - **Kolejka, staging i czyste logi**: Izolowany `%TEMP%`, **Pauza / Wznów**, **Pobierz teraz** oraz **Dziennik** w **osobnym procesie OS** (`assets/journal.ico`), filtry **Wszystkie / Błędy / Ostrzeżenia**, menu **Eksportuj** (`.log` / `.txt`) i zanonimizowane logi.
-- **Zarządzanie narzędziami**: Instalacja i ciche automatyczne aktualizacje w **Narzędzia i Cookies**.
+- **Zarządzanie narzędziami**: Instalacja i ciche automatyczne aktualizacje w **Ustawienia**.
 - **9 języków interfejsu**: Przełączanie na żywo bez restartu między English, Українська, Español, Português (BR), हिन्दी, Bahasa Indonesia, Türkçe, Polski i Deutsch.
 
 <details>
@@ -72,7 +72,7 @@ Zbudowano w Pythonie z wykorzystaniem `CustomTkinter`.
 - **Windows 10 / 11**, **Python 3.10+** oraz pakiety z [`requirements.txt`](../requirements.txt).
 - **Wymagane:** `yt-dlp`, `ffmpeg`, `ffprobe`. **Opcjonalne:** `aria2c`, `deno`.
 
-Wymagane i opcjonalne narzędzia CLI (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) możesz zainstalować **przed uruchomieniem** (przez `winget` lub przenośne pliki `.exe`) **albo bezpośrednio w aplikacji** przez **Narzędzia i Cookies → Zainstaluj**.
+Wymagane i opcjonalne narzędzia CLI (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) możesz zainstalować **przed uruchomieniem** (przez `winget` lub przenośne pliki `.exe`) **albo bezpośrednio w aplikacji** przez **Ustawienia → Zainstaluj**.
 
 ```powershell
 winget install --id yt-dlp.yt-dlp -e
@@ -107,7 +107,7 @@ build.bat
 
 ## Użycie
 
-1. Sprawdź status **Gotowy** lub otwórz **Narzędzia i Cookies**.
+1. Sprawdź status **Gotowy** lub otwórz **Ustawienia**.
 2. Wklej link YouTube i kliknij **Wklej i wczytaj**.
 3. Wybierz jakość, ścieżki audio, napisy i opcje.
 4. Kliknij **Pobierz** (lub **Dodaj do kolejki**, **Następny**, **Pobierz po zakończeniu**).
@@ -122,7 +122,7 @@ build.bat
 | `Ctrl+Enter` | Główne okno | Pobierz / Dodaj do kolejki |
 | `Ctrl+A` | Lista | Zaznacz / odznacz wszystko |
 | `Ctrl+L` | Główne okno | Otwórz **Dziennik** |
-| `Ctrl+T` | Główne okno | Otwórz **Narzędzia i Cookies** |
+| `Ctrl+T` | Główne okno | Otwórz **Ustawienia** |
 | `Space` | Wiersz / kontrolka | Przełącz zaznaczenie / aktywuj |
 | `Esc` | Aktywne okno dialogowe | Zamknij okno |
 
@@ -132,5 +132,5 @@ Obsługuje rozszerzenie **StreamGrab** przez `%LOCALAPPDATA%\YT-Sniper\bridge.js
 
 ## Aktualizacja narzędzi
 
-- **Automatycznie (**Narzędzia i Cookies**):** `yt-dlp` przy każdym starcie, `ffmpeg / ffprobe` co 10 dni, `aria2c`/`deno` co 30 dni po włączeniu.
+- **Automatycznie (**Ustawienia**):** `yt-dlp` przy każdym starcie, `ffmpeg / ffprobe` co 10 dni, `aria2c`/`deno` co 30 dni po włączeniu.
 - **Ręcznie:** `winget upgrade yt-dlp.yt-dlp` lub `yt-dlp -U`.

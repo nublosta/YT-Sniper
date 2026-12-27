@@ -10,7 +10,7 @@
   "top.badge.cookies_missing": "Cookies: Não encontrado",
   "top.status.ready": "Pronto",
   "top.status.missing": "Faltam ferramentas",
-  "top.btn.tools_cookies": "Ferramentas e Cookies",
+  "top.btn.tools_cookies": "Configurações",
   "top.tooltip.title": "Status do ambiente",
   "top.btn.select_cookies": "Selecionar Cookies",
   "top.btn.reload": "Recarregar",
@@ -131,7 +131,7 @@
   "dialog.err.title": "Erro ao baixar / buscar",
   "dialog.err.header": "Falha na operação",
   "dialog.err.body": "Erro: {reason}",
-  "dialog.tools.title": "Ferramentas e Cookies",
+  "dialog.tools.title": "Configurações",
   "dialog.tools.section_tools": "Ferramentas e execução",
   "dialog.tools.section_cookies": "Cookies do YouTube",
   "dialog.tools.status_ready": "Pronto ({source})",
@@ -274,8 +274,8 @@
   "dialog.install.btn_waiting": "Aguardando concluir...",
   "dialog.missing_deps.title": "Componentes obrigatórios ausentes",
   "dialog.missing_deps.header": "Componentes necessários ausentes",
-  "dialog.missing_deps.message": "Não é possível continuar porque os seguintes componentes obrigatórios estão ausentes: {missing}.\n\nAbra Ferramentas e Cookies para instalá-los.",
-  "dialog.missing_deps.btn_open_tools": "Ir para Ferramentas e Cookies",
+  "dialog.missing_deps.message": "Não é possível continuar porque os seguintes componentes obrigatórios estão ausentes: {missing}.\n\nAbra Configurações para instalá-los.",
+  "dialog.missing_deps.btn_open_tools": "Ir para Configurações",
   "log.title_localize_failed": "[localize] Não foi possível localizar o título: {reason}",
   "tools.auto_update_on": "✓ Atualizar auto",
   "tools.auto_update_off": "Atualizar auto",
@@ -353,5 +353,8 @@
   "queue.log.export_dialog_title": "Exportar registro",
   "queue.log.filter_all": "Todos",
   "queue.log.filter_errors": "Erros",
-  "queue.log.filter_warnings": "Avisos"
+  "queue.log.filter_warnings": "Avisos",
+  "dialog.tools.follow_windows_theme": "Seguir tema do Windows",
+  "dialog.tools.section_appearance": "Aparência",
+  "dialog.tools.appearance_desc": "Acompanhar automaticamente o tema do Windows ou usar o botão sol/lua no topo para alternar."
 }

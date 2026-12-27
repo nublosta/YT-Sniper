@@ -10,7 +10,7 @@
   "top.badge.cookies_missing": "Cookies: नहीं मिला",
   "top.status.ready": "तैयार",
   "top.status.missing": "फ़ाइलें अनुपस्थित",
-  "top.btn.tools_cookies": "टूल और Cookies",
+  "top.btn.tools_cookies": "सेटिंग्स",
   "top.tooltip.title": "वातावरण स्थिति",
   "top.btn.select_cookies": "Cookies चुनें",
   "top.btn.reload": "रीलोड",
@@ -131,7 +131,7 @@
   "dialog.err.title": "डाउनलोड / प्राप्ति त्रुटि",
   "dialog.err.header": "कार्य विफल",
   "dialog.err.body": "त्रुटि: {reason}",
-  "dialog.tools.title": "टूल और Cookies",
+  "dialog.tools.title": "सेटिंग्स",
   "dialog.tools.section_tools": "टूल और रनटाइम",
   "dialog.tools.section_cookies": "YouTube Cookies",
   "dialog.tools.status_ready": "तैयार ({source})",
@@ -274,8 +274,8 @@
   "dialog.install.btn_waiting": "पूर्ण होने की प्रतीक्षा...",
   "dialog.missing_deps.title": "आवश्यक घटक अनुपस्थित हैं",
   "dialog.missing_deps.header": "जरूरी घटक नहीं मिले",
-  "dialog.missing_deps.message": "आगे नहीं बढ़ सकते क्योंकि ये आवश्यक घटक अनुपस्थित हैं: {missing}।\n\nउन्हें इंस्टॉल करने के लिए टूल और Cookies खोलें।",
-  "dialog.missing_deps.btn_open_tools": "टूल और Cookies पर जाएं",
+  "dialog.missing_deps.message": "जारी नहीं रख सकते क्योंकि ये आवश्यक घटक अनुपलब्ध हैं: {missing}।\n\nइन्हें इंस्टॉल करने के लिए सेटिंग्स खोलें।",
+  "dialog.missing_deps.btn_open_tools": "सेटिंग्स पर जाएं",
   "log.title_localize_failed": "[localize] शीर्षक का अनुवाद नहीं हो सका: {reason}",
   "tools.auto_update_on": "✓ स्वतः अपडेट",
   "tools.auto_update_off": "स्वतः अपडेट",
@@ -353,5 +353,8 @@
   "queue.log.export_dialog_title": "लॉग निर्यात करें",
   "queue.log.filter_all": "सभी",
   "queue.log.filter_errors": "त्रुटियाँ",
-  "queue.log.filter_warnings": "चेतावनियाँ"
+  "queue.log.filter_warnings": "चेतावनियाँ",
+  "dialog.tools.follow_windows_theme": "Windows थीम का पालन करें",
+  "dialog.tools.section_appearance": "रूप-रंग",
+  "dialog.tools.appearance_desc": "Windows ऐप थीम से स्वचालित मिलान करें या ऊपर सूर्य/चंद्रमा बटन से मैन्युअल रूप से बदलें।"
 }

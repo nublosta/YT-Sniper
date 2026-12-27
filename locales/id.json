@@ -10,7 +10,7 @@
   "top.badge.cookies_missing": "Cookies: Tidak Ada",
   "top.status.ready": "Siap",
   "top.status.missing": "Alat Kurang",
-  "top.btn.tools_cookies": "Alat & Cookies",
+  "top.btn.tools_cookies": "Pengaturan",
   "top.tooltip.title": "Status Lingkungan",
   "top.btn.select_cookies": "Pilih Cookies",
   "top.btn.reload": "Muat Ulang",
@@ -131,7 +131,7 @@
   "dialog.err.title": "Kesalahan Unduhan / Pengambilan",
   "dialog.err.header": "Operasi Gagal",
   "dialog.err.body": "Kesalahan: {reason}",
-  "dialog.tools.title": "Alat & Cookies",
+  "dialog.tools.title": "Pengaturan",
   "dialog.tools.section_tools": "Alat & Runtime",
   "dialog.tools.section_cookies": "Cookies YouTube",
   "dialog.tools.status_ready": "Siap ({source})",
@@ -274,8 +274,8 @@
   "dialog.install.btn_waiting": "Menunggu selesai...",
   "dialog.missing_deps.title": "Komponen Wajib Hilang",
   "dialog.missing_deps.header": "Komponen Diperlukan Tidak Ada",
-  "dialog.missing_deps.message": "Tidak dapat melanjutkan karena komponen wajib berikut hilang: {missing}.\n\nBuka Alat & Cookies untuk menginstalnya.",
-  "dialog.missing_deps.btn_open_tools": "Buka Alat & Cookies",
+  "dialog.missing_deps.message": "Tidak dapat melanjutkan karena komponen wajib berikut tidak ditemukan: {missing}.\n\nBuka Pengaturan untuk memasangnya.",
+  "dialog.missing_deps.btn_open_tools": "Buka Pengaturan",
   "log.title_localize_failed": "[localize] Gagal melokalkan judul: {reason}",
   "tools.auto_update_on": "✓ Perbarui otomatis",
   "tools.auto_update_off": "Perbarui otomatis",
@@ -353,5 +353,8 @@
   "queue.log.export_dialog_title": "Ekspor jurnal",
   "queue.log.filter_all": "Semua",
   "queue.log.filter_errors": "Error",
-  "queue.log.filter_warnings": "Peringatan"
+  "queue.log.filter_warnings": "Peringatan",
+  "dialog.tools.follow_windows_theme": "Ikuti tema Windows",
+  "dialog.tools.section_appearance": "Tampilan",
+  "dialog.tools.appearance_desc": "Ikuti tema aplikasi Windows secara otomatis atau gunakan tombol matahari/bulan di bilah atas."
 }

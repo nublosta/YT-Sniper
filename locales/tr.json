@@ -10,7 +10,7 @@
   "top.badge.cookies_missing": "Cookies: Bulunamadı",
   "top.status.ready": "Hazır",
   "top.status.missing": "Araç Eksik",
-  "top.btn.tools_cookies": "Araçlar ve Cookies",
+  "top.btn.tools_cookies": "Ayarlar",
   "top.tooltip.title": "Ortam Durumu",
   "top.btn.select_cookies": "Cookies Seç",
   "top.btn.reload": "Yenile",
@@ -131,7 +131,7 @@
   "dialog.err.title": "İndirme / Getirme Hatası",
   "dialog.err.header": "İşlem Başarısız",
   "dialog.err.body": "Hata: {reason}",
-  "dialog.tools.title": "Araçlar ve Cookies",
+  "dialog.tools.title": "Ayarlar",
   "dialog.tools.section_tools": "Araçlar ve Çalışma Zamanı",
   "dialog.tools.section_cookies": "YouTube Cookies",
   "dialog.tools.status_ready": "Hazır ({source})",
@@ -274,8 +274,8 @@
   "dialog.install.btn_waiting": "Tamamlanması bekleniyor...",
   "dialog.missing_deps.title": "Zorunlu Bileşenler Eksik",
   "dialog.missing_deps.header": "Gerekli Bileşenler Eksik",
-  "dialog.missing_deps.message": "Aşağıdaki zorunlu bileşenler eksik olduğu için devam edilemiyor: {missing}.\n\nYüklemek için Araçlar ve Cookies penceresini açın.",
-  "dialog.missing_deps.btn_open_tools": "Araçlar ve Cookies'e Git",
+  "dialog.missing_deps.message": "Şu gerekli bileşenler eksik olduğu için devam edilemiyor: {missing}.\n\nKurmak için Ayarlar penceresini açın.",
+  "dialog.missing_deps.btn_open_tools": "Ayarlar'a Git",
   "log.title_localize_failed": "[localize] Başlık yerelleştirilemedi: {reason}",
   "tools.auto_update_on": "✓ Oto-güncelle",
   "tools.auto_update_off": "Oto-güncelle",
@@ -353,5 +353,8 @@
   "queue.log.export_dialog_title": "Günlüğü dışa aktar",
   "queue.log.filter_all": "Tümü",
   "queue.log.filter_errors": "Hatalar",
-  "queue.log.filter_warnings": "Uyarılar"
+  "queue.log.filter_warnings": "Uyarılar",
+  "dialog.tools.follow_windows_theme": "Windows temasını izle",
+  "dialog.tools.section_appearance": "Görünüm",
+  "dialog.tools.appearance_desc": "Windows uygulama temasını otomatik izleyin veya üstteki güneş/ay düğmesiyle manuel değiştirin."
 }

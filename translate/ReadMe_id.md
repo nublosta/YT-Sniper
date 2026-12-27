@@ -1,7 +1,7 @@
 <div align="center">
   <img src="../assets/icon.png" alt="YT-Sniper" width="96">
   <h1>YT-Sniper</h1>
-  <p>Antarmuka desktop Windows modern bertema gelap untuk <a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a> dan <a href="https://ffmpeg.org/">ffmpeg</a> (dengan akselerasi opsional <a href="https://aria2.github.io/">aria2c</a>).</p>
+  <p>Antarmuka desktop Windows modern untuk <a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a> dan <a href="https://ffmpeg.org/">ffmpeg</a> (dengan akselerasi opsional <a href="https://aria2.github.io/">aria2c</a>), mendukung tema Gelap &amp; Terang.</p>
 
   <p>
     <a href="../README.md">English</a> |
@@ -35,14 +35,14 @@ Dibangun dengan Python dan `CustomTkinter`.
 ### Pemilih Audio Multi-Trek
 ![Dropdown trek audio dengan pencarian, penanda Original, dan lencana AI](../docs/screenshots/audio-dropdown.png)
 
-### Alat & Cookies
-![Dialog Alat & Cookies](../docs/screenshots/tools-dialog.png)
+### Pengaturan
+![Dialog Pengaturan](../docs/screenshots/tools-dialog.png)
 
 </details>
 
 ## Ringkasan & Fitur
 
-- **UI Gelap Modern**: Antarmuka `CustomTkinter` dengan dropdown gelap membulat yang membuka ke bawah, splash screen Win32 ringan dengan tampilan atomik bebas kedip, dan penjaga single-instance Windows.
+- **UI Modern (Tema Gelap & Terang)**: Antarmuka `CustomTkinter` dengan **tema Gelap & Terang** (beralih langsung lewat tombol di bilah atas atau **Pengaturan**, dengan opsi mengikuti tema Windows), dropdown yang membuka ke bawah, splash Win32 adaptif tema bebas kedip, dan penjaga single-instance.
 - **Deteksi Lingkungan Otomatis**: Mendeteksi `yt-dlp`, `ffmpeg`, `ffprobe`, serta `aria2c` / `deno` opsional secara otomatis (**Siap**).
 - **Input URL Cerdas & Clipboard**: Deteksi otomatis URL dari clipboard serta fallback ke Riwayat Clipboard Windows (`Win + V`) pada tombol **Tempel & Ambil**.
 - **Audio Multi-Trek & Subtitel**: Multi-pilih trek audio (`(Original)` dan `(AI)`) dan subtitel tertanam dengan metadata MKV lengkap atau mode MP4 steril untuk perangkat non-PC.
@@ -52,7 +52,7 @@ Dibangun dengan Python dan `CustomTkinter`.
 - **Live Stream & Premiere**: Memantau siaran aktif di latar belakang dan otomatis mulai mengunduh saat selesai.
 - **Channel, Playlist & Show YouTube**: Penemuan cepat 50 item dengan opsi tampilkan semua, paginasi virtual, dan mode satu per satu / sekaligus.
 - **Antrean, Staging & Log Bersih**: Staging terisolasi di `%TEMP%`, **Jeda / Lanjutkan**, **Unduh sekarang**, serta jendela **Log** dalam **proses OS terpisah** (`assets/journal.ico`), filter **Semua / Error / Peringatan**, menu **Ekspor** (`.log` / `.txt`), dan log tersensor.
-- **Manajemen Alat Terpandu**: Instalasi dan pembaruan otomatis di latar belakang melalui **Alat & Cookies**.
+- **Manajemen Alat Terpandu**: Instalasi dan pembaruan otomatis di latar belakang melalui **Pengaturan**.
 - **9 Bahasa Runtime**: Beralih langsung tanpa restart antara English, Українська, Español, Português (BR), हिन्दी, Bahasa Indonesia, Türkçe, Polski, dan Deutsch.
 
 <details>
@@ -72,7 +72,7 @@ Dibangun dengan Python dan `CustomTkinter`.
 - **Windows 10 / 11**, **Python 3.10+**, dan paket dari [`requirements.txt`](../requirements.txt).
 - **Wajib:** `yt-dlp`, `ffmpeg`, `ffprobe`. **Opsional:** `aria2c`, `deno`.
 
-Alat CLI wajib dan opsional (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) dapat dipasang **sebelum membuka aplikasi** (melalui `winget` atau file `.exe` portabel) **atau langsung di dalam aplikasi** melalui **Alat & Cookies → Instal**.
+Alat CLI wajib dan opsional (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) dapat dipasang **sebelum membuka aplikasi** (melalui `winget` atau file `.exe` portabel) **atau langsung di dalam aplikasi** melalui **Pengaturan → Instal**.
 
 ```powershell
 winget install --id yt-dlp.yt-dlp -e
@@ -107,7 +107,7 @@ build.bat
 
 ## Penggunaan
 
-1. Pastikan indikator status menunjukkan **Siap** atau buka **Alat & Cookies**.
+1. Pastikan indikator status menunjukkan **Siap** atau buka **Pengaturan**.
 2. Tempel URL YouTube lalu klik **Tempel & Ambil**.
 3. Pilih kualitas, trek audio, subtitel, dan opsi tambahan.
 4. Klik **Unduh** (atau **Tambah ke Antrean**, **Berikutnya**, **Unduh setelah selesai**).
@@ -122,7 +122,7 @@ build.bat
 | `Ctrl+Enter` | Jendela utama | Unduh / Tambah ke Antrean |
 | `Ctrl+A` | Daftar video | Pilih / batalkan semua |
 | `Ctrl+L` | Jendela utama | Buka **Log** |
-| `Ctrl+T` | Jendela utama | Buka **Alat & Cookies** |
+| `Ctrl+T` | Jendela utama | Buka **Pengaturan** |
 | `Space` | Baris / kontrol | Ubah pilihan / aktifkan |
 | `Esc` | Dialog aktif | Tutup dialog |
 
@@ -132,5 +132,5 @@ Mendukung ekstensi **StreamGrab** melalui `%LOCALAPPDATA%\YT-Sniper\bridge.json`
 
 ## Pembaruan Alat
 
-- **Otomatis (**Alat & Cookies**):** `yt-dlp` setiap mulai, `ffmpeg / ffprobe` setiap 10 hari, `aria2c`/`deno` setiap 30 hari saat diaktifkan.
+- **Otomatis (**Pengaturan**):** `yt-dlp` setiap mulai, `ffmpeg / ffprobe` setiap 10 hari, `aria2c`/`deno` setiap 30 hari saat diaktifkan.
 - **Manual:** `winget upgrade yt-dlp.yt-dlp` atau `yt-dlp -U`.

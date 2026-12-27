@@ -8,6 +8,7 @@ from typing import Callable
 import customtkinter as ctk
 
 from ..config import THEME
+from ..theme import get_focus_ring_color
 
 FOCUS_RING_COLOR = "#FFFFFF"
 ALT_STATE_MASK = 0x20000 if sys.platform == "win32" else 0x0008
@@ -148,10 +149,11 @@ def install_focus_ring(widget: tk.Misc, *, accent_color: str | None = None) -> N
             try:
                 if not widget.winfo_exists() or str(widget.cget("state")) == "disabled":
                     return
+                cur_ring = accent_color or get_focus_ring_color()
                 tk.Frame.configure(
                     widget,
-                    highlightbackground=ring_color,
-                    highlightcolor=ring_color,
+                    highlightbackground=cur_ring,
+                    highlightcolor=cur_ring,
                 )
             except Exception:
                 pass
@@ -209,14 +211,15 @@ def install_focus_ring(widget: tk.Misc, *, accent_color: str | None = None) -> N
             widget._kb_orig_bw = orig_bw  # type: ignore[attr-defined]
             widget._kb_orig_bc = orig_bc  # type: ignore[attr-defined]
             widget._kb_ring_active = True  # type: ignore[attr-defined]
-        widget._kb_ring_color = ring_color  # type: ignore[attr-defined]
+        cur_ring = accent_color or get_focus_ring_color()
+        widget._kb_ring_color = cur_ring  # type: ignore[attr-defined]
 
         try:
             if isinstance(widget, (ctk.CTkButton, ctk.CTkEntry)):
                 orig_bw_val = int(getattr(widget, "_kb_orig_bw", 0) or 0)
-                widget.configure(border_width=max(2, orig_bw_val), border_color=ring_color)
+                widget.configure(border_width=max(2, orig_bw_val), border_color=cur_ring)
             else:
-                widget.configure(border_color=ring_color)
+                widget.configure(border_color=cur_ring)
         except Exception:
             pass
 

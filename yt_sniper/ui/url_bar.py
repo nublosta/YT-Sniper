@@ -57,12 +57,12 @@ class UrlBar(ctk.CTkFrame):
 
         self.fetch_btn = ctk.CTkButton(self, text=t("url.btn.fetch"), width=122, height=38,
                                        fg_color=THEME["secondary"], hover_color=THEME["secondary_hover"],
-                                       text_color="#FFFFFF", text_color_disabled=THEME["text_muted"],
+                                       text_color=THEME["on_secondary"], text_color_disabled=THEME["disabled_text"],
                                        command=self.fetch)
         self.fetch_btn.grid(row=0, column=1, padx=4, pady=(14, 6))
         self.paste_btn = ctk.CTkButton(self, text=t("url.btn.paste_fetch"), width=192, height=38,
                                        fg_color=THEME["accent"], hover_color=THEME["accent_hover"],
-                                       text_color="#FFFFFF", text_color_disabled=THEME["text_muted"],
+                                       text_color=THEME["on_accent"], text_color_disabled=THEME["disabled_text"],
                                        font=ctk.CTkFont(weight="bold"), command=self.paste_and_fetch)
         self.paste_btn.grid(row=0, column=2, padx=(4, 16), pady=(14, 6))
         self._fetch_tooltip = _HoverTooltip(self.fetch_btn)
@@ -126,6 +126,44 @@ class UrlBar(ctk.CTkFrame):
         self._paste_tooltip.set_text("Ctrl+Shift+V")
         self._rebuild_context_menu()
 
+    def apply_theme(self) -> None:
+        self.configure(fg_color=THEME["surface"], border_color=THEME["border"])
+        self.entry.configure(
+            fg_color=THEME["surface_alt"],
+            border_color=THEME["border"],
+            text_color=THEME["text"],
+            placeholder_text_color=THEME["text_muted"],
+        )
+        if self._is_fetching:
+            self.fetch_btn.configure(
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary"],
+                text_color=THEME["on_secondary"],
+                text_color_disabled=THEME["disabled_text"],
+            )
+            self.paste_btn.configure(
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary"],
+                text_color=THEME["on_secondary"],
+                text_color_disabled=THEME["disabled_text"],
+            )
+        else:
+            self.fetch_btn.configure(
+                fg_color=THEME["secondary"],
+                hover_color=THEME["secondary_hover"],
+                text_color=THEME["on_secondary"],
+                text_color_disabled=THEME["disabled_text"],
+            )
+            self.paste_btn.configure(
+                fg_color=THEME["accent"],
+                hover_color=THEME["accent_hover"],
+                text_color=THEME["on_accent"],
+                text_color_disabled=THEME["disabled_text"],
+            )
+        self.auto_switch.configure(text_color=THEME["text"], progress_color=THEME["accent"])
+        self.validation_lbl.configure(text_color=THEME["error"])
+        self._rebuild_context_menu()
+
     def _build_context_menu(self) -> tk.Menu:
         menu = tk.Menu(
             self,
@@ -133,7 +171,7 @@ class UrlBar(ctk.CTkFrame):
             bg=THEME["surface"],
             fg=THEME["text"],
             activebackground=THEME["accent"],
-            activeforeground="#FFFFFF",
+            activeforeground=THEME["on_accent"],
             bd=0,
             relief="flat",
         )
@@ -334,13 +372,13 @@ class UrlBar(ctk.CTkFrame):
                 state="disabled",
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary"],
-                text_color_disabled=THEME["text_muted"],
+                text_color_disabled=THEME["disabled_text"],
             )
             self.paste_btn.configure(
                 state="disabled",
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary"],
-                text_color_disabled=THEME["text_muted"],
+                text_color_disabled=THEME["disabled_text"],
             )
         else:
             self._busy_source = None
@@ -348,13 +386,13 @@ class UrlBar(ctk.CTkFrame):
                 state="normal",
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_secondary"],
             )
             self.paste_btn.configure(
                 state="normal",
                 fg_color=THEME["accent"],
                 hover_color=THEME["accent_hover"],
-                text_color="#FFFFFF",
+                text_color=THEME["on_accent"],
             )
         self._refresh_action_labels()
 

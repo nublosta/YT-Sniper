@@ -193,6 +193,8 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--journal-viewer", default=None, metavar="LOG_FILE")
     parser.add_argument("--parent-pid", type=int, default=0)
     parser.add_argument("--lang", default=None)
+    parser.add_argument("--theme", default=None)
+    parser.add_argument("--settings-path", default=None)
     args, _unknown = parser.parse_known_args(argv)
     return args
 

@@ -17,6 +17,7 @@ rem Exclude unused heavy Pillow C extensions (avif, imagingft, imagingcms) and u
     --add-data "%~dp0assets\yt_sniper.ico;assets" ^
     --add-data "%~dp0assets\journal.ico;assets" ^
     --add-data "%~dp0assets\splash.png;assets" ^
+    --add-data "%~dp0assets\splash_light.png;assets" ^
     --add-data "%~dp0locales;locales" ^
     --hidden-import winrt.windows.applicationmodel.datatransfer ^
     --hidden-import winrt.windows.foundation ^

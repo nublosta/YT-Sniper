@@ -15,6 +15,7 @@ from ..config import THEME, get_journal_icon_path
 from ..i18n import set_language, t
 from ..log_sanitizer import sanitize_log_text
 from .keyboard import bind_tab_traversal, install_focus_rings_recursive
+from .top_bar import make_chevron_images
 
 _JOURNAL_APP_USER_MODEL_ID = "YTSniper.Journal"
 _LOG_WRITE_LOCK = threading.Lock()
@@ -448,9 +449,16 @@ def run_journal_viewer(
         )
         clear_timer_id[0] = root.after(1200, _restore_clear_btn)
 
+    export_chev_closed, export_chev_open = make_chevron_images("#FFFFFF", size=12)
+
     def _export_btn_text(*, opened: bool = False) -> str:
-        arrow = "▾" if opened else "▸"
-        return f"{arrow} {t('queue.log.export')}"
+        return t("queue.log.export")
+
+    def _set_export_chevron(opened: bool) -> None:
+        try:
+            export_btn.configure(image=export_chev_open if opened else export_chev_closed)
+        except Exception:
+            pass
 
     def _cancel_export_flash() -> None:
         if export_flash_id[0] is not None:
@@ -467,6 +475,7 @@ def run_journal_viewer(
         try:
             export_btn.configure(
                 text=_export_btn_text(opened=export_menu_open[0]),
+                image=export_chev_open if export_menu_open[0] else export_chev_closed,
                 fg_color=THEME["secondary"],
                 hover_color=THEME["secondary_hover"],
                 text_color="#FFFFFF",
@@ -510,6 +519,7 @@ def run_journal_viewer(
         if not closing[0] and export_flash_id[0] is None:
             try:
                 export_btn.configure(text=_export_btn_text(opened=False))
+                _set_export_chevron(False)
             except Exception:
                 pass
         if restore_focus and not closing[0]:
@@ -541,6 +551,7 @@ def run_journal_viewer(
             _cancel_export_flash()
             export_btn.configure(
                 text=t("queue.log.export_failed"),
+                image=None,
                 fg_color=THEME["error"],
                 hover_color=THEME["error"],
                 text_color="#FFFFFF",
@@ -550,6 +561,7 @@ def run_journal_viewer(
         _cancel_export_flash()
         export_btn.configure(
             text=t("queue.log.exported"),
+            image=None,
             fg_color=THEME["success"],
             hover_color=THEME["success"],
             text_color="#FFFFFF",
@@ -579,6 +591,7 @@ def run_journal_viewer(
             export_menu.lift()
             export_menu_open[0] = True
             export_btn.configure(text=_export_btn_text(opened=True))
+            _set_export_chevron(True)
             _highlight_export_option(0)
             export_menu_btns[0].focus_set()
         except Exception:
@@ -625,11 +638,13 @@ def run_journal_viewer(
         ob.bind("<space>", lambda _e, i=idx_opt: (export_menu_btns[i].invoke(), "break")[1])
         ob.bind("<Escape>", lambda _e: (_close_export_menu(restore_focus=True), "break")[1])
 
-    # Keep a fixed width computed from the label so toggling ▸ / ▾ never shifts neighbor buttons.
-    export_btn_w = max(112, len(t("queue.log.export")) * 8 + 34)
+    # Keep a fixed width computed from the label so toggling chevron never shifts neighbor buttons.
+    export_btn_w = max(116, len(t("queue.log.export")) * 8 + 42)
     export_btn = ctk.CTkButton(
         toolbar,
         text=_export_btn_text(opened=False),
+        image=export_chev_closed,
+        compound="left",
         width=export_btn_w,
         height=28,
         fg_color=THEME["secondary"],

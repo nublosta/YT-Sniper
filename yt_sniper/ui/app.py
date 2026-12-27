@@ -169,10 +169,11 @@ class YTSniperApp(ctk.CTk):
             self.attributes("-alpha", 0.0)
         except Exception:
             pass
-        try:
-            self.withdraw()
-        except Exception:
-            pass
+        if not self._start_hidden:
+            try:
+                self.withdraw()
+            except Exception:
+                pass
         if not self._start_hidden and not self._defer_reveal:
             self._reveal_after_id = self.after(300, self._reveal_window)
         self.title("YT-Sniper")
@@ -1089,6 +1090,8 @@ class YTSniperApp(ctk.CTk):
             pass
         try:
             lang_menu = getattr(self.top_bar, "lang_menu", None)
+            if lang_menu is not None and getattr(lang_menu, "_is_open", False):
+                return True
             dd = getattr(lang_menu, "_dropdown_menu", None) if lang_menu is not None else None
             if dd is not None and dd.winfo_exists() and dd.winfo_ismapped():
                 return True

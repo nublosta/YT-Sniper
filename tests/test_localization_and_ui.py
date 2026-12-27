@@ -8614,17 +8614,17 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertEqual(str(app.url_bar.entry.cget("border_color")).lower(), THEME["error"].lower())
                 app.url_bar._clear_validation_error()
 
-                # CTkOptionMenu (lang_menu) focus ring highlights solid white with zero geometry jump
+                # LanguageDropdownButton (lang_menu) focus ring highlights solid white border with zero geometry jump
                 lm = app.top_bar.lang_menu
                 lm_tgt = focus_target(lm)
                 lm_w1, lm_h1 = lm.winfo_reqwidth(), lm.winfo_reqheight()
                 _fire_bind(lm_tgt, "<FocusIn>")
                 app.update_idletasks()
-                self.assertEqual(str(tk.Frame.cget(lm, "highlightbackground")).lower(), "#ffffff")
+                self.assertEqual(str(lm.cget("border_color")).lower(), "#ffffff")
                 self.assertEqual((lm.winfo_reqwidth(), lm.winfo_reqheight()), (lm_w1, lm_h1))
                 _fire_bind(lm_tgt, "<FocusOut>")
                 app.update_idletasks()
-                self.assertEqual(str(tk.Frame.cget(lm, "highlightbackground")).lower(), THEME["surface"].lower())
+                self.assertEqual(str(lm.cget("border_color")).lower(), THEME["border"].lower())
 
                 # 2) Real <Key-Tab> / <Shift-Key-Tab> event dispatch cycles cleanly through ALL visible enabled controls
                 expected_chain = [
@@ -11271,6 +11271,7 @@ class LocalizationAndUITests(unittest.TestCase):
                 _ensure_root_bindings=lambda _r: None,
                 _get_scale=lambda: scale,
                 close_popup=lambda: None,
+                _set_chevron_open=lambda _o: None,
                 _cached_size=(0, 0),
                 _is_open=False,
                 _open_root_geom=None,

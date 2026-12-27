@@ -417,9 +417,14 @@ class DarkModal(ctk.CTkToplevel):
         self._overlay_parent_blocked = False
         self._used_tk_grab = False
         parent = self.master
-        # Hide any active tooltips on parent before blocking its events.
+        # Hide any active tooltips and language dropdown on parent before blocking its events.
         try:
             _HoverTooltip.hide_for_parent(parent)
+        except Exception:
+            pass
+        try:
+            from .top_bar import LanguageDropdownButton
+            LanguageDropdownButton.close_active()
         except Exception:
             pass
         # On Windows, keep the main window enabled at the OS level and block its content

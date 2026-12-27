@@ -203,6 +203,444 @@ class _HoverTooltip:
             self._win = None
 
 
+def make_chevron_images(
+    color: str = "#CBD5E1",
+    size: int = 12,
+) -> tuple[ctk.CTkImage, ctk.CTkImage]:
+    """Render crisp transparent RGBA (closed, open) chevron CTkImages with Pillow."""
+    from PIL import Image, ImageDraw
+
+    hi = size * 4
+    # Closed (right-pointing triangle)
+    img_closed = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    dc = ImageDraw.Draw(img_closed)
+    dc.polygon([(hi * 0.30, hi * 0.16), (hi * 0.78, hi * 0.50), (hi * 0.30, hi * 0.84)], fill=color)
+    img_closed = img_closed.resize((size, size), Image.Resampling.LANCZOS)
+
+    # Open (down-pointing triangle)
+    img_open = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    do = ImageDraw.Draw(img_open)
+    do.polygon([(hi * 0.16, hi * 0.30), (hi * 0.84, hi * 0.30), (hi * 0.50, hi * 0.78)], fill=color)
+    img_open = img_open.resize((size, size), Image.Resampling.LANCZOS)
+
+    return (
+        ctk.CTkImage(light_image=img_closed, dark_image=img_closed, size=(size, size)),
+        ctk.CTkImage(light_image=img_open, dark_image=img_open, size=(size, size)),
+    )
+
+
+def _widget_inside_container(widget: tk.Misc | None, container: tk.Misc | None) -> bool:
+    if widget is None or container is None:
+        return False
+    try:
+        wp = str(widget)
+        cp = str(container)
+        return wp == cp or wp.startswith(cp + ".")
+    except Exception:
+        return False
+
+
+class LanguageDropdownButton(ctk.CTkFrame):
+    """Custom dark rounded dropdown selector for UI language switching."""
+
+    _active_instance: LanguageDropdownButton | None = None
+    _bound_roots: set[int] = set()
+    _focus_after_ids: dict[int, str] = {}
+
+    def __init__(
+        self,
+        master,
+        values: list[str],
+        *,
+        width: int = 148,
+        height: int = 30,
+        command: Callable[[str], None] | None = None,
+    ) -> None:
+        self._values = list(values)
+        self._value = self._values[0] if self._values else ""
+        self._on_select = command
+        self._popup: ctk.CTkFrame | None = None
+        self._option_buttons: list[tuple[str, ctk.CTkButton]] = []
+        self._active_idx: int = 0
+        self._is_open: bool = False
+        self._open_root_geom: tuple[int, int, int, int] | None = None
+        self._base_fg_color = THEME["surface_alt"]
+        self._hover_fg_color = THEME["secondary_hover"]
+        self._base_border_color = THEME["border"]
+        self._popup_logical_size: tuple[int, int] = (0, 0)
+        self._chev_closed, self._chev_open = make_chevron_images(THEME["text_muted"], size=12)
+        super().__init__(
+            master,
+            width=width,
+            height=height,
+            corner_radius=8,
+            fg_color=self._base_fg_color,
+            border_width=2,
+            border_color=self._base_border_color,
+        )
+        self.grid_propagate(False)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+
+        self._text_lbl = ctk.CTkLabel(
+            self,
+            text=self._display_text(),
+            anchor="w",
+            fg_color="transparent",
+            text_color=THEME["text"],
+            font=ctk.CTkFont(size=12),
+        )
+        self._text_lbl.grid(row=0, column=0, sticky="ew", padx=(10, 4))
+
+        self._chev_lbl = ctk.CTkLabel(
+            self,
+            text="",
+            image=self._chev_closed,
+            fg_color="transparent",
+            width=12,
+        )
+        self._chev_lbl.grid(row=0, column=1, sticky="e", padx=(4, 10))
+
+        tk.Frame.configure(self, takefocus=1)
+        self.configure(cursor="hand2")
+        self._text_lbl.configure(cursor="hand2")
+        self._chev_lbl.configure(cursor="hand2")
+
+        for part in (self, self._text_lbl, self._chev_lbl):
+            part.bind("<Enter>", lambda _e: self._set_hovered(True), add="+")
+            part.bind("<Leave>", lambda _e: self._set_hovered(False), add="+")
+            part.bind("<Button-1>", self._on_trigger_click, add="+")
+        self.bind("<FocusIn>", lambda _e: self._set_focus_ring(True), add="+")
+        self.bind("<FocusOut>", lambda _e: self._set_focus_ring(False), add="+")
+        self.bind("<Return>", lambda _e: (self._toggle_popup(), "break")[1])
+        self.bind("<KP_Enter>", lambda _e: (self._toggle_popup(), "break")[1])
+        self.bind("<space>", lambda _e: (self._toggle_popup(), "break")[1])
+
+    def _on_trigger_click(self, _event=None) -> str:
+        self._toggle_popup()
+        return "break"
+
+    def _set_hovered(self, hovered: bool) -> None:
+        try:
+            super().configure(fg_color=self._hover_fg_color if hovered else self._base_fg_color)
+        except Exception:
+            pass
+
+    def _set_focus_ring(self, focused: bool) -> None:
+        try:
+            super().configure(border_color="#FFFFFF" if focused else self._base_border_color)
+        except Exception:
+            pass
+
+    def invoke(self) -> None:
+        self._toggle_popup()
+
+    def cget(self, attribute_name: str):
+        if attribute_name == "text":
+            return self._display_text()
+        if attribute_name == "state":
+            return "normal"
+        if attribute_name == "image":
+            return self._chev_lbl.cget("image")
+        return super().cget(attribute_name)
+
+    def _display_text(self) -> str:
+        return self._value
+
+    def _update_label(self) -> None:
+        self._text_lbl.configure(text=self._display_text())
+        self._chev_lbl.configure(image=self._chev_open if self._is_open else self._chev_closed)
+
+    def get(self) -> str:
+        return self._value
+
+    def set(self, value: str) -> None:
+        self._value = str(value)
+        self._update_label()
+
+    @classmethod
+    def close_active(cls) -> None:
+        active = cls._active_instance
+        if active is not None:
+            active.close_popup()
+
+    @classmethod
+    def _ensure_root_bindings(cls, root: tk.Misc) -> None:
+        rid = id(root)
+        if rid in cls._bound_roots:
+            return
+        cls._bound_roots.add(rid)
+        root.bind("<Button-1>", cls._on_root_click, add="+")
+        root.bind("<Escape>", cls._on_root_escape, add="+")
+        root.bind("<FocusOut>", cls._on_root_focus_out, add="+")
+        root.bind("<Configure>", cls._on_root_configure, add="+")
+
+    @classmethod
+    def _on_root_click(cls, event) -> None:
+        active = cls._active_instance
+        if active is None or not active._is_open or active._popup is None:
+            return
+        if _widget_inside_container(event.widget, active._popup) or _widget_inside_container(
+            event.widget, active
+        ):
+            return
+        active.close_popup()
+
+    @classmethod
+    def _on_root_escape(cls, _event=None) -> None:
+        active = cls._active_instance
+        if active is not None and active._is_open:
+            active.close_popup(restore_focus=True)
+
+    @classmethod
+    def _on_root_focus_out(cls, _event=None) -> None:
+        active = cls._active_instance
+        if active is None or not active._is_open:
+            return
+        try:
+            root = active.winfo_toplevel()
+        except Exception:
+            return
+        rid = id(root)
+        prev = cls._focus_after_ids.pop(rid, None)
+        if prev is not None:
+            try:
+                root.after_cancel(prev)
+            except Exception:
+                pass
+        try:
+            cls._focus_after_ids[rid] = root.after(
+                20, lambda r=root, k=rid: cls._check_focus_lost(r, k)
+            )
+        except Exception:
+            pass
+
+    @classmethod
+    def _check_focus_lost(cls, root: tk.Misc, rid: int) -> None:
+        cls._focus_after_ids.pop(rid, None)
+        active = cls._active_instance
+        if active is None or not active._is_open:
+            return
+        try:
+            if not root.winfo_exists():
+                active.close_popup()
+                return
+            focused = root.focus_displayof()
+        except Exception:
+            focused = None
+        if focused is None:
+            active.close_popup()
+        elif active._popup is not None and (
+            not _widget_inside_container(focused, active._popup)
+            and not _widget_inside_container(focused, active)
+        ):
+            active.close_popup()
+
+    @classmethod
+    def _on_root_configure(cls, event) -> None:
+        active = cls._active_instance
+        if active is None or not active._is_open or active._open_root_geom is None:
+            return
+        try:
+            root = active.winfo_toplevel()
+        except Exception:
+            return
+        if event.widget is not root:
+            return
+        if (event.x, event.y, event.width, event.height) != active._open_root_geom:
+            active.close_popup()
+
+    def _get_scale(self) -> float:
+        try:
+            return float(self._get_widget_scaling()) or 1.0
+        except Exception:
+            return 1.0
+
+    def _highlight_option(self, idx: int) -> None:
+        if not self._option_buttons:
+            return
+        target = idx % len(self._option_buttons)
+        self._active_idx = target
+        for i, (val, btn) in enumerate(self._option_buttons):
+            is_active = i == target
+            is_current = val == self._value
+            btn.configure(
+                fg_color="#2A3142" if (is_active or is_current) else "transparent",
+                border_color="#FFFFFF" if is_active else "#1E222D",
+                border_width=1,
+            )
+
+    def _select_value(self, value: str) -> None:
+        self.close_popup(restore_focus=True)
+        self.set(value)
+        if self._on_select is not None:
+            self._on_select(value)
+
+    def _refresh_option_styles(self) -> None:
+        for val, btn in self._option_buttons:
+            is_current = val == self._value
+            prefix = "✓ " if is_current else "   "
+            btn.configure(
+                text=f"{prefix}{val}",
+                text_color=THEME["accent"] if is_current else THEME["text"],
+                font=ctk.CTkFont(size=12, weight="bold" if is_current else "normal"),
+            )
+
+    def _build_popup(self) -> None:
+        if self._popup is not None and self._popup.winfo_exists():
+            self._refresh_option_styles()
+            return
+        if not self._values:
+            return
+        root = self.winfo_toplevel()
+        self._ensure_root_bindings(root)
+        scale = self._get_scale()
+        btn_w = int(round(self.winfo_width() / scale)) if self.winfo_width() > 1 else 148
+        # Ensure all 9 native language names (e.g. Bahasa Indonesia, Português (BR)) fit cleanly.
+        logical_w = max(btn_w, 178)
+        row_h = 28
+        logical_h = len(self._values) * (row_h + 2) + 12
+
+        popup = ctk.CTkFrame(
+            root,
+            width=logical_w,
+            height=logical_h,
+            fg_color="#1E222D",
+            border_width=1,
+            border_color="#323848",
+            corner_radius=10,
+        )
+        popup.pack_propagate(False)
+        # Keep popup offscreen while populating children so no black frame flashes on open.
+        popup.place(x=-9999, y=-9999)
+
+        self._option_buttons = []
+        for idx, val in enumerate(self._values):
+            is_current = val == self._value
+            prefix = "✓ " if is_current else "   "
+            btn = ctk.CTkButton(
+                popup,
+                text=f"{prefix}{val}",
+                height=row_h,
+                corner_radius=6,
+                anchor="w",
+                border_width=1,
+                border_color="#1E222D",
+                fg_color="#2A3142" if is_current else "transparent",
+                hover_color="#2A3142",
+                text_color=THEME["accent"] if is_current else THEME["text"],
+                font=ctk.CTkFont(size=12, weight="bold" if is_current else "normal"),
+                command=lambda v=val: self._select_value(v),
+            )
+            btn.pack(fill="x", padx=5, pady=(5 if idx == 0 else 1, 5 if idx == len(self._values) - 1 else 1))
+            btn.bind("<Enter>", lambda _e, i=idx: self._highlight_option(i))
+            btn.bind(
+                "<Up>",
+                lambda _e, i=idx: (
+                    self._highlight_option(i - 1),
+                    self._option_buttons[self._active_idx][1].focus_set(),
+                    "break",
+                )[2],
+            )
+            btn.bind(
+                "<Down>",
+                lambda _e, i=idx: (
+                    self._highlight_option(i + 1),
+                    self._option_buttons[self._active_idx][1].focus_set(),
+                    "break",
+                )[2],
+            )
+            btn.bind("<Return>", lambda _e, v=val: (self._select_value(v), "break")[1])
+            btn.bind("<KP_Enter>", lambda _e, v=val: (self._select_value(v), "break")[1])
+            btn.bind("<space>", lambda _e, v=val: (self._select_value(v), "break")[1])
+            btn.bind("<Escape>", lambda _e: (self.close_popup(restore_focus=True), "break")[1])
+            self._option_buttons.append((val, btn))
+
+        popup.update_idletasks()
+        popup.place_forget()
+        self._popup = popup
+        self._popup_logical_size = (logical_w, logical_h)
+
+    def _destroy_popup(self) -> None:
+        self.close_popup()
+        if self._popup is not None:
+            try:
+                if self._popup.winfo_exists():
+                    self._popup.destroy()
+            except Exception:
+                pass
+            self._popup = None
+        self._option_buttons = []
+
+    def close_popup(self, *, restore_focus: bool = False) -> None:
+        was_open = self._is_open
+        if LanguageDropdownButton._active_instance is self:
+            LanguageDropdownButton._active_instance = None
+        self._is_open = False
+        self._open_root_geom = None
+        if self._popup is not None:
+            try:
+                if self._popup.winfo_exists():
+                    self._popup.place_forget()
+            except Exception:
+                pass
+        if was_open:
+            try:
+                if self.winfo_exists():
+                    self._update_label()
+            except Exception:
+                pass
+            if restore_focus:
+                try:
+                    self.focus_set()
+                except Exception:
+                    pass
+
+    def _toggle_popup(self) -> None:
+        if self._is_open:
+            self.close_popup(restore_focus=True)
+            return
+        if not self._values:
+            return
+        root = self.winfo_toplevel()
+        self._ensure_root_bindings(root)
+        active = LanguageDropdownButton._active_instance
+        if active is not None and active is not self:
+            active.close_popup()
+        self._build_popup()
+        assert self._popup is not None
+        try:
+            self.update_idletasks()
+            root.update_idletasks()
+        except Exception:
+            pass
+        scale = self._get_scale()
+        logical_w, logical_h = self._popup_logical_size
+        px_w = int(round(logical_w * scale))
+        px_x = self.winfo_rootx() - root.winfo_rootx()
+        px_y = self.winfo_rooty() - root.winfo_rooty() + self.winfo_height() + int(round(4 * scale))
+        root_w = root.winfo_width()
+        margin = int(round(8 * scale))
+        if root_w > 0 and px_x + px_w > root_w - margin:
+            px_x = max(margin, root_w - px_w - margin)
+        self._open_root_geom = (root.winfo_x(), root.winfo_y(), root.winfo_width(), root.winfo_height())
+        self._is_open = True
+        LanguageDropdownButton._active_instance = self
+        self._update_label()
+        self._popup.update_idletasks()
+        self._popup.place(x=px_x / scale, y=px_y / scale)
+        self._popup.lift()
+        try:
+            cur_idx = self._values.index(self._value)
+        except ValueError:
+            cur_idx = 0
+        self._highlight_option(cur_idx)
+        try:
+            self._option_buttons[cur_idx][1].focus_set()
+        except Exception:
+            pass
+
+
 class TopBar(ctk.CTkFrame):
     def __init__(
         self,
@@ -273,15 +711,11 @@ class TopBar(ctk.CTkFrame):
 
         actions = ctk.CTkFrame(self, fg_color="transparent")
         actions.grid(row=0, column=2, padx=(6, 16), pady=10, sticky="e")
-        self.lang_menu = ctk.CTkOptionMenu(
+        self.lang_menu = LanguageDropdownButton(
             actions,
             values=[lbl for _, lbl in SUPPORTED_LANGUAGES],
-            width=142,
+            width=148,
             height=30,
-            dynamic_resizing=False,
-            fg_color=THEME["surface_alt"],
-            button_color=THEME["secondary"],
-            button_hover_color=THEME["secondary_hover"],
             command=self._on_lang_selected,
         )
         self.lang_menu.set(get_language_label())
@@ -487,3 +921,4 @@ class TopBar(ctk.CTkFrame):
     def shutdown(self) -> None:
         self._tooltip.hide()
         self._bridge_tooltip.hide()
+        self.lang_menu.close_popup()

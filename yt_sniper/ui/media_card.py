@@ -24,7 +24,7 @@ from ..title_localizer import (
     get_tier2_cooldown_state,
     is_title_in_locale,
 )
-from .top_bar import _HoverTooltip
+from .top_bar import _HoverTooltip, make_chevron_images
 
 
 class _LinkedLocalizedCache(dict):
@@ -92,7 +92,7 @@ def _subtitle_search_key(sub) -> str:
     return f"{sub.label} {sub.lang_code} {raw}".strip()
 
 
-class _MediaDropdownBase(ctk.CTkButton):
+class _MediaDropdownBase(ctk.CTkFrame):
     """Shared base for embedded custom dark rounded dropdown menus."""
 
     _active_instance: _MediaDropdownBase | None = None
@@ -101,24 +101,131 @@ class _MediaDropdownBase(ctk.CTkButton):
 
     def __init__(self, master, empty_text: str, command: Callable[[], None]) -> None:
         self._empty_text = empty_text
+        self._command = command
         self._popup: ctk.CTkFrame | None = None
         self._is_open: bool = False
+        self._state: str = "disabled"
+        self._text: str = empty_text
         self._cached_size: tuple[int, int] = (0, 0)
         self._open_root_geom: tuple[int, int, int, int] | None = None
+        self._base_fg_color = THEME["surface_alt"]
+        self._hover_fg_color = THEME["secondary_hover"]
+        self._base_border_color = THEME["border"]
+        self._chev_closed, self._chev_open = make_chevron_images(THEME["text_muted"], size=12)
         super().__init__(
             master,
-            text=empty_text,
             height=32,
             corner_radius=8,
-            anchor="w",
-            fg_color=THEME["surface_alt"],
-            hover_color=THEME["secondary_hover"],
+            fg_color=self._base_fg_color,
             border_width=1,
-            border_color=THEME["border"],
-            text_color=THEME["text"],
-            state="disabled",
-            command=command,
+            border_color=self._base_border_color,
         )
+        self.grid_propagate(False)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+
+        self._text_lbl = ctk.CTkLabel(
+            self,
+            text=empty_text,
+            anchor="w",
+            fg_color="transparent",
+            text_color=THEME["text_muted"],
+            font=ctk.CTkFont(size=12),
+        )
+        self._text_lbl.grid(row=0, column=0, sticky="ew", padx=(10, 4))
+
+        self._chev_lbl = ctk.CTkLabel(
+            self,
+            text="",
+            image=self._chev_closed,
+            fg_color="transparent",
+            width=12,
+        )
+        # Hidden initially while disabled / unavailable.
+        self._chev_lbl.grid(row=0, column=1, sticky="e", padx=(4, 10))
+        self._chev_lbl.grid_remove()
+
+        tk.Frame.configure(self, takefocus=0)
+        for part in (self, self._text_lbl, self._chev_lbl):
+            part.bind("<Enter>", lambda _e: self._set_hovered(True), add="+")
+            part.bind("<Leave>", lambda _e: self._set_hovered(False), add="+")
+            part.bind("<Button-1>", self._on_trigger_click, add="+")
+        self.bind("<FocusIn>", lambda _e: self._set_focus_ring(True), add="+")
+        self.bind("<FocusOut>", lambda _e: self._set_focus_ring(False), add="+")
+        self.bind("<Return>", lambda _e: (self.invoke(), "break")[1])
+        self.bind("<KP_Enter>", lambda _e: (self.invoke(), "break")[1])
+        self.bind("<space>", lambda _e: (self.invoke(), "break")[1])
+
+    def _on_trigger_click(self, _event=None) -> str:
+        if self._state == "normal":
+            self._command()
+        return "break"
+
+    def _set_hovered(self, hovered: bool) -> None:
+        try:
+            super().configure(
+                fg_color=self._hover_fg_color if (hovered and self._state == "normal") else self._base_fg_color
+            )
+        except Exception:
+            pass
+
+    def _set_focus_ring(self, focused: bool) -> None:
+        try:
+            if focused and self._state == "normal":
+                super().configure(border_color="#FFFFFF", border_width=2)
+            else:
+                super().configure(border_color=self._base_border_color, border_width=1)
+        except Exception:
+            pass
+
+    def _set_chevron_open(self, opened: bool) -> None:
+        try:
+            if self._state == "normal":
+                self._chev_lbl.configure(image=self._chev_open if opened else self._chev_closed)
+                self._chev_lbl.grid()
+            else:
+                self._chev_lbl.grid_remove()
+        except Exception:
+            pass
+
+    def invoke(self) -> None:
+        if self._state == "normal":
+            self._command()
+
+    def cget(self, attribute_name: str):
+        if attribute_name == "text":
+            return self._text
+        if attribute_name == "state":
+            return self._state
+        if attribute_name == "image":
+            return self._chev_lbl.cget("image") if self._state == "normal" else None
+        return super().cget(attribute_name)
+
+    def configure(self, require_redraw: bool = False, **kwargs):
+        if "text" in kwargs:
+            self._text = str(kwargs.pop("text"))
+            self._text_lbl.configure(text=self._text)
+        if "state" in kwargs:
+            new_state = str(kwargs.pop("state"))
+            self._state = new_state
+            enabled = new_state == "normal"
+            self._text_lbl.configure(text_color=THEME["text"] if enabled else THEME["text_muted"])
+            cursor = "hand2" if enabled else ""
+            tk.Frame.configure(self, takefocus=1 if enabled else 0)
+            super().configure(cursor=cursor)
+            self._text_lbl.configure(cursor=cursor)
+            self._chev_lbl.configure(cursor=cursor)
+            if enabled:
+                self._chev_lbl.configure(image=self._chev_open if self._is_open else self._chev_closed)
+                self._chev_lbl.grid()
+            else:
+                self._chev_lbl.grid_remove()
+                self._set_hovered(False)
+                self._set_focus_ring(False)
+        if "text_color" in kwargs:
+            self._text_lbl.configure(text_color=kwargs.pop("text_color"))
+        if kwargs:
+            super().configure(require_redraw=require_redraw, **kwargs)
 
     @classmethod
     def _ensure_root_bindings(cls, root: tk.Misc) -> None:
@@ -232,6 +339,7 @@ class _MediaDropdownBase(ctk.CTkButton):
             _MediaDropdownBase._active_instance = None
         self._is_open = False
         self._open_root_geom = None
+        self._set_chevron_open(False)
         if self._popup is not None:
             try:
                 if self._popup.winfo_exists():
@@ -307,6 +415,7 @@ class _MediaDropdownBase(ctk.CTkButton):
         self._open_root_geom = (root.winfo_x(), root.winfo_y(), root.winfo_width(), root.winfo_height())
         self._is_open = True
         _MediaDropdownBase._active_instance = self
+        self._set_chevron_open(True)
         popup.place(x=px_x / scale, y=px_y / scale)
         popup.lift()
 
@@ -357,7 +466,7 @@ class SingleSelectButton(_MediaDropdownBase):
         lbl = self._value
         if len(lbl) > 24:
             lbl = lbl[:23] + "…"
-        self.configure(text=f"{lbl} ▾")
+        self.configure(text=lbl)
 
     def _refresh_button_highlights(self) -> None:
         for val, btn in self._option_buttons:
@@ -553,14 +662,14 @@ class MultiSelectButton(_MediaDropdownBase):
         selected = [lbl for lbl, var in zip(self._labels, self._vars) if var.get()]
         n = len(selected)
         if n == 0:
-            text = f"{self._none_selected_text} ▾"
+            text = self._none_selected_text
         elif n == 1:
             lbl = selected[0]
             if len(lbl) > 24:
                 lbl = lbl[:23] + "…"
-            text = f"{lbl} ▾"
+            text = lbl
         else:
-            text = f"{t(self._plural_key, count=n)} ▾"
+            text = t(self._plural_key, count=n)
         self.configure(text=text)
 
     def _compute_logical_size(self, scale: float) -> tuple[int, int]:

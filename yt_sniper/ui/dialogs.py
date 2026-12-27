@@ -767,7 +767,11 @@ class _RevealDarkModal(DarkModal):
             self._failsafe_reveal_after_id = self.after(220, lambda g=gen: self._ensure_visible(g))
 
         try:
-            self.grab_set()
+            self.master._active_modal = self
+        except Exception:
+            pass
+        try:
+            self._acquire_modal_block()
             if not getattr(self.master, "_start_hidden", False):
                 try:
                     self.focus_force()
@@ -780,10 +784,13 @@ class _RevealDarkModal(DarkModal):
         try:
             self.wait_window(self)
         finally:
-            try:
-                self.grab_release()
-            except Exception:
-                pass
+            if getattr(self.master, "_active_modal", None) is self:
+                try:
+                    self.master._active_modal = None
+                except Exception:
+                    pass
+            self._release_modal_block()
+            restore_focus(self._return_focus_widget, self.master)
         return self.result
 
     def destroy(self) -> None:

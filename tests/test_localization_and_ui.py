@@ -7709,31 +7709,62 @@ class LocalizationAndUITests(unittest.TestCase):
                 self.assertEqual(gx, 1920 - 540 - 12)
                 self.assertEqual(gy, 1040 - 240 - 48)
 
-                # 3a) <Escape> closes ErrorDialog cleanly and calls grab_release()
-                dlg_esc = ErrorDialog(app, err)
-                app.update()
-                with patch.object(dlg_esc, "grab_release", wraps=dlg_esc.grab_release) as mock_rel:
-                    esc_cmd = dlg_esc.bind("<Escape>")
-                    self.assertTrue(bool(esc_cmd), "ErrorDialog must bind <Escape>")
-                    m_esc = re.search(r"\[(\S+)", esc_cmd)
-                    self.assertIsNotNone(m_esc, f"Unexpected <Escape> binding: {esc_cmd!r}")
-                    assert m_esc is not None
-                    dlg_esc.tk.call(m_esc.group(1), *(["0"] * esc_cmd.count("%")))
-                    app.update()
-                    self.assertEqual(dlg_esc.result, "cancel")
-                    self.assertTrue(mock_rel.called)
-                    self.assertFalse(dlg_esc.winfo_exists())
+                # 3a) <Escape> closes ErrorDialog cleanly and releases Windows overlay without grab_release()
+                import sys
+                from yt_sniper.ui.dialogs import _MODAL_LOCK_ATTR, _MODAL_OVERLAY_ATTR
 
-                # 3b) WM_DELETE_WINDOW closes ErrorDialog cleanly and calls grab_release()
-                dlg_wm = ErrorDialog(app, err)
-                app.update()
-                with patch.object(dlg_wm, "grab_release", wraps=dlg_wm.grab_release) as mock_rel_wm:
-                    wm_cmd = dlg_wm.protocol("WM_DELETE_WINDOW")
-                    dlg_wm.tk.call(wm_cmd)
+                with patch.object(sys, "platform", "win32"):
+                    dlg_esc = ErrorDialog(app, err)
                     app.update()
-                    self.assertEqual(dlg_wm.result, "cancel")
-                    self.assertTrue(mock_rel_wm.called)
-                    self.assertFalse(dlg_wm.winfo_exists())
+                    dlg_esc._acquire_modal_block()
+                    self.assertEqual(getattr(app, _MODAL_LOCK_ATTR, 0), 1)
+                    self.assertIsNotNone(getattr(app, _MODAL_OVERLAY_ATTR, None))
+                    with patch.object(dlg_esc, "grab_release", wraps=dlg_esc.grab_release) as mock_rel:
+                        esc_cmd = dlg_esc.bind("<Escape>")
+                        self.assertTrue(bool(esc_cmd), "ErrorDialog must bind <Escape>")
+                        m_esc = re.search(r"\[(\S+)", esc_cmd)
+                        self.assertIsNotNone(m_esc, f"Unexpected <Escape> binding: {esc_cmd!r}")
+                        assert m_esc is not None
+                        dlg_esc.tk.call(m_esc.group(1), *(["0"] * esc_cmd.count("%")))
+                        app.update()
+                        self.assertEqual(dlg_esc.result, "cancel")
+                        mock_rel.assert_not_called()
+                        self.assertEqual(getattr(app, _MODAL_LOCK_ATTR, 0), 0)
+                        self.assertIsNone(getattr(app, _MODAL_OVERLAY_ATTR, None))
+                        self.assertFalse(dlg_esc.winfo_exists())
+
+                    # 3b) WM_DELETE_WINDOW closes ErrorDialog cleanly and releases Windows overlay
+                    dlg_wm = ErrorDialog(app, err)
+                    app.update()
+                    dlg_wm._acquire_modal_block()
+                    self.assertEqual(getattr(app, _MODAL_LOCK_ATTR, 0), 1)
+                    self.assertIsNotNone(getattr(app, _MODAL_OVERLAY_ATTR, None))
+                    with patch.object(dlg_wm, "grab_release", wraps=dlg_wm.grab_release) as mock_rel_wm:
+                        wm_cmd = dlg_wm.protocol("WM_DELETE_WINDOW")
+                        dlg_wm.tk.call(wm_cmd)
+                        app.update()
+                        self.assertEqual(dlg_wm.result, "cancel")
+                        mock_rel_wm.assert_not_called()
+                        self.assertEqual(getattr(app, _MODAL_LOCK_ATTR, 0), 0)
+                        self.assertIsNone(getattr(app, _MODAL_OVERLAY_ATTR, None))
+                        self.assertFalse(dlg_wm.winfo_exists())
+
+                # 3c) Non-Windows path still calls grab_release() when closing via <Escape>
+                with patch.object(sys, "platform", "linux"):
+                    dlg_linux = ErrorDialog(app, err)
+                    app.update()
+                    dlg_linux._acquire_modal_block()
+                    with patch.object(dlg_linux, "grab_release", wraps=dlg_linux.grab_release) as mock_rel_linux:
+                        esc_cmd = dlg_linux.bind("<Escape>")
+                        self.assertTrue(bool(esc_cmd), "ErrorDialog must bind <Escape>")
+                        m_esc = re.search(r"\[(\S+)", esc_cmd)
+                        self.assertIsNotNone(m_esc, f"Unexpected <Escape> binding: {esc_cmd!r}")
+                        assert m_esc is not None
+                        dlg_linux.tk.call(m_esc.group(1), *(["0"] * esc_cmd.count("%")))
+                        app.update()
+                        self.assertEqual(dlg_linux.result, "cancel")
+                        self.assertTrue(mock_rel_linux.called)
+                        self.assertFalse(dlg_linux.winfo_exists())
             finally:
                 try:
                     if not app._closing:
@@ -10990,6 +11021,88 @@ class LocalizationAndUITests(unittest.TestCase):
             DarkModal._acquire_modal_block(m3)
             DarkModal._release_modal_block(m3)
         self.assertEqual(grabs, ["set3", "rel3"])
+
+    def test_reveal_modal_chain_overlay_refcount_and_no_grab_set(self) -> None:
+        import sys
+        from yt_sniper.ui.dialogs import _MODAL_LOCK_ATTR, _MODAL_OVERLAY_ATTR
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = AppConfig(settings_path=Path(td) / "settings.json")
+            cfg.set_language("en")
+            app = YTSniperApp(cfg, start_hidden=True)
+            try:
+                app.update()
+                with patch.object(sys, "platform", "win32"):
+                    # 1) MissingDependenciesDialog acquires and releases overlay on main window without grab_set
+                    md = MissingDependenciesDialog(app, ["yt-dlp"])
+                    with patch.object(md, "grab_set") as mock_md_grab, \
+                         patch.object(md, "wait_window", side_effect=lambda _w: (
+                             self.assertEqual(getattr(app, _MODAL_LOCK_ATTR, 0), 1),
+                             self.assertIsNotNone(getattr(app, _MODAL_OVERLAY_ATTR, None)),
+                             md._finish("open_tools"),
+                         )):
+                        res = md.show()
+                    self.assertEqual(res, "open_tools")
+                    mock_md_grab.assert_not_called()
+                    self.assertEqual(getattr(app, _MODAL_LOCK_ATTR, 0), 0)
+                    self.assertIsNone(getattr(app, _MODAL_OVERLAY_ATTR, None))
+                    self.assertIsNone(getattr(app, "_active_modal", None))
+
+                    # 2) ToolsAndCookiesDialog is modeless (no overlay on main window)
+                    tools_dlg = ToolsAndCookiesDialog(
+                        app,
+                        cfg,
+                        app.engine,
+                        app.ui_call,
+                        app.log,
+                        app._reload_environment,
+                        lambda: False,
+                        lambda _k: "cancel",
+                    )
+                    tools_dlg.show()
+                    app.update()
+                    self.assertEqual(getattr(app, _MODAL_LOCK_ATTR, 0), 0)
+                    self.assertIsNone(getattr(app, _MODAL_OVERLAY_ATTR, None))
+
+                    # 3) InstallComponentDialog opened from ToolsAndCookiesDialog blocks only ToolsAndCookiesDialog
+                    inst_dlg = InstallComponentDialog(tools_dlg, "yt-dlp")
+                    with patch.object(inst_dlg, "grab_set") as mock_inst_grab, \
+                         patch.object(inst_dlg, "wait_window", side_effect=lambda _w: (
+                             self.assertEqual(getattr(tools_dlg, _MODAL_LOCK_ATTR, 0), 1),
+                             self.assertIsNotNone(getattr(tools_dlg, _MODAL_OVERLAY_ATTR, None)),
+                             self.assertEqual(getattr(app, _MODAL_LOCK_ATTR, 0), 0),
+                             inst_dlg._finish("cancel"),
+                         )):
+                        res_inst = inst_dlg.show()
+                    self.assertEqual(res_inst, "cancel")
+                    mock_inst_grab.assert_not_called()
+                    self.assertEqual(getattr(tools_dlg, _MODAL_LOCK_ATTR, 0), 0)
+                    self.assertIsNone(getattr(tools_dlg, _MODAL_OVERLAY_ATTR, None))
+                    self.assertIsNone(getattr(tools_dlg, "_active_modal", None))
+
+                    # 4) Exception during wait_window still releases overlay and clears _active_modal
+                    inst_err = InstallComponentDialog(tools_dlg, "ffmpeg")
+                    try:
+                        with patch.object(inst_err, "grab_set") as mock_err_grab, \
+                             patch.object(inst_err, "wait_window", side_effect=RuntimeError("boom")):
+                            with self.assertRaises(RuntimeError):
+                                inst_err.show()
+                        mock_err_grab.assert_not_called()
+                        self.assertEqual(getattr(tools_dlg, _MODAL_LOCK_ATTR, 0), 0)
+                        self.assertIsNone(getattr(tools_dlg, _MODAL_OVERLAY_ATTR, None))
+                        self.assertIsNone(getattr(tools_dlg, "_active_modal", None))
+                    finally:
+                        if inst_err.winfo_exists():
+                            inst_err.destroy()
+
+                    tools_dlg.destroy()
+                    app.update()
+            finally:
+                try:
+                    if not app._closing:
+                        app.on_close(force=True)
+                except Exception:
+                    pass
 
     def test_standalone_journal_tailer_parent_pid_and_icon(self) -> None:
         import os

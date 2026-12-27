@@ -576,6 +576,24 @@ class QueuePanel(ctk.CTkFrame):
             self._render_active_job(self._last_job)
         else:
             self._set_cancel_active_enabled(False)
+        # Update CTkScrollableFrame canvas/frame explicitly so queue background never lags behind theme switch.
+        self.list.configure(
+            fg_color=THEME["surface"],
+            scrollbar_button_color=THEME["secondary"],
+            scrollbar_button_hover_color=THEME["secondary_hover"],
+        )
+        parent_canvas = getattr(self.list, "_parent_canvas", None)
+        if parent_canvas is not None:
+            try:
+                parent_canvas.configure(bg=THEME["surface"])
+            except Exception:
+                pass
+        parent_frame = getattr(self.list, "_parent_frame", None)
+        if parent_frame is not None:
+            try:
+                parent_frame.configure(fg_color=THEME["surface"])
+            except Exception:
+                pass
         for row in self.rows.values():
             row.apply_theme()
 

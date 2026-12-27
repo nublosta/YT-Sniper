@@ -25,20 +25,34 @@
 
 Dibangun dengan Python dan `CustomTkinter`.
 
-<img src="../docs/screenshots/main-window.png" alt="Jendela utama YT-Sniper" width="760">
+<img src="../docs/screenshots/id/main.png" alt="Jendela utama YT-Sniper" width="760">
 
 *Pratinjau dirender dengan metadata demo.*
 
 <details>
 <summary>Tangkapan layar lainnya</summary>
 
-### Pemilih Audio Multi-Trek
-![Dropdown trek audio dengan pencarian, penanda Original, dan lencana AI](../docs/screenshots/audio-dropdown.png)
-
-### Pengaturan
-![Dialog Pengaturan](../docs/screenshots/tools-dialog.png)
+<table>
+  <tr>
+    <td align="center"><img src="../docs/screenshots/id/audio-dropdown.png" alt="Dropdown trek audio" width="420"><br><sub>Dropdown trek audio</sub></td>
+    <td align="center"><img src="../docs/screenshots/id/settings-general.png" alt="Pengaturan — Umum" width="380"><br><sub>Pengaturan — Umum</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="../docs/screenshots/id/settings-downloads.png" alt="Pengaturan — Unduhan" width="380"><br><sub>Pengaturan — Unduhan</sub></td>
+    <td align="center"><img src="../docs/screenshots/id/settings-components.png" alt="Pengaturan — Komponen" width="380"><br><sub>Pengaturan — Komponen</sub></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="../docs/screenshots/id/settings-bridge.png" alt="Pengaturan — Jembatan" width="380"><br><sub>Pengaturan — Jembatan</sub></td>
+  </tr>
+</table>
 
 </details>
+
+### Tema Terang & Gelap
+
+Beralih dengan mudah antara tema Terang dan Gelap dari bilah atas atau ikuti tema aplikasi Windows secara otomatis.
+
+<img src="../docs/screenshots/theme-wipe.gif" alt="Transisi tema Terang & Gelap YT-Sniper" width="760">
 
 ## Ringkasan & Fitur
 
@@ -72,7 +86,7 @@ Dibangun dengan Python dan `CustomTkinter`.
 - **Windows 10 / 11**, **Python 3.10+**, dan paket dari [`requirements.txt`](../requirements.txt).
 - **Wajib:** `yt-dlp`, `ffmpeg`, `ffprobe`. **Opsional:** `aria2c`, `deno`.
 
-Alat CLI wajib dan opsional (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) dapat dipasang **sebelum membuka aplikasi** (melalui `winget` atau file `.exe` portabel) **atau langsung di dalam aplikasi** melalui **Pengaturan → Instal**.
+Alat CLI wajib dan opsional (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) dapat dipasang **sebelum membuka aplikasi** (melalui `winget` atau file `.exe` portabel) **atau langsung di dalam aplikasi** melalui **Pengaturan → Komponen → Instal**.
 
 ```powershell
 winget install --id yt-dlp.yt-dlp -e
@@ -132,5 +146,5 @@ Mendukung ekstensi **StreamGrab** melalui `%LOCALAPPDATA%\YT-Sniper\bridge.json`
 
 ## Pembaruan Alat
 
-- **Otomatis (**Pengaturan**):** `yt-dlp` setiap mulai, `ffmpeg / ffprobe` setiap 10 hari, `aria2c`/`deno` setiap 30 hari saat diaktifkan.
+- **Otomatis (`Pengaturan → Komponen`):** `yt-dlp` setiap mulai, `ffmpeg / ffprobe` setiap 10 hari, `aria2c`/`deno` setiap 30 hari saat diaktifkan.
 - **Manual:** `winget upgrade yt-dlp.yt-dlp` atau `yt-dlp -U`.

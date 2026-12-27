@@ -25,20 +25,34 @@
 
 Zbudowano w Pythonie z wykorzystaniem `CustomTkinter`.
 
-<img src="../docs/screenshots/main-window.png" alt="Główne okno YT-Sniper" width="760">
+<img src="../docs/screenshots/pl/main.png" alt="Główne okno YT-Sniper" width="760">
 
 *Podgląd wyrenderowany z przykładowymi metadanymi.*
 
 <details>
 <summary>Więcej zrzutów ekranu</summary>
 
-### Wybór wielu ścieżek audio
-![Lista ścieżek audio z wyszukiwaniem, oznaczeniem Original i plakietkami AI](../docs/screenshots/audio-dropdown.png)
-
-### Ustawienia
-![Okno Ustawienia](../docs/screenshots/tools-dialog.png)
+<table>
+  <tr>
+    <td align="center"><img src="../docs/screenshots/pl/audio-dropdown.png" alt="Lista ścieżek audio" width="420"><br><sub>Lista ścieżek audio</sub></td>
+    <td align="center"><img src="../docs/screenshots/pl/settings-general.png" alt="Ustawienia — Ogólne" width="380"><br><sub>Ustawienia — Ogólne</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="../docs/screenshots/pl/settings-downloads.png" alt="Ustawienia — Pobieranie" width="380"><br><sub>Ustawienia — Pobieranie</sub></td>
+    <td align="center"><img src="../docs/screenshots/pl/settings-components.png" alt="Ustawienia — Komponenty" width="380"><br><sub>Ustawienia — Komponenty</sub></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="../docs/screenshots/pl/settings-bridge.png" alt="Ustawienia — Mostek" width="380"><br><sub>Ustawienia — Mostek</sub></td>
+  </tr>
+</table>
 
 </details>
+
+### Jasny i ciemny motyw
+
+Przełączaj się płynnie między jasnym i ciemnym motywem z górnego paska lub automatycznie dopasuj do motywu Windows.
+
+<img src="../docs/screenshots/theme-wipe.gif" alt="Przejście między jasnym i ciemnym motywem YT-Sniper" width="760">
 
 ## Przegląd i funkcje
 
@@ -52,7 +66,7 @@ Zbudowano w Pythonie z wykorzystaniem `CustomTkinter`.
 - **Transmisje na żywo i premiery**: Monitorowanie w tle i automatyczne rozpoczęcie pobierania po zakończeniu.
 - **Kanały, playlisty i seriale YouTube**: Podgląd 50 elementów, wirtualizowana paginacja oraz tryby pojedynczy i zbiorczy.
 - **Kolejka, staging i czyste logi**: Izolowany `%TEMP%`, **Pauza / Wznów**, **Pobierz teraz** oraz **Dziennik** w **osobnym procesie OS** (`assets/journal.ico`), filtry **Wszystkie / Błędy / Ostrzeżenia**, menu **Eksportuj** (`.log` / `.txt`) i zanonimizowane logi.
-- **Zarządzanie narzędziami**: Instalacja i ciche automatyczne aktualizacje w **Ustawienia**.
+- **Zarządzanie narzędziami**: Instalacja i ciche automatyczne aktualizacje w **Ustawieniach**.
 - **9 języków interfejsu**: Przełączanie na żywo bez restartu między English, Українська, Español, Português (BR), हिन्दी, Bahasa Indonesia, Türkçe, Polski i Deutsch.
 
 <details>
@@ -72,7 +86,7 @@ Zbudowano w Pythonie z wykorzystaniem `CustomTkinter`.
 - **Windows 10 / 11**, **Python 3.10+** oraz pakiety z [`requirements.txt`](../requirements.txt).
 - **Wymagane:** `yt-dlp`, `ffmpeg`, `ffprobe`. **Opcjonalne:** `aria2c`, `deno`.
 
-Wymagane i opcjonalne narzędzia CLI (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) możesz zainstalować **przed uruchomieniem** (przez `winget` lub przenośne pliki `.exe`) **albo bezpośrednio w aplikacji** przez **Ustawienia → Zainstaluj**.
+Wymagane i opcjonalne narzędzia CLI (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) możesz zainstalować **przed uruchomieniem** (przez `winget` lub przenośne pliki `.exe`) **albo bezpośrednio w aplikacji** przez **Ustawienia → Komponenty → Zainstaluj**.
 
 ```powershell
 winget install --id yt-dlp.yt-dlp -e
@@ -132,5 +146,5 @@ Obsługuje rozszerzenie **StreamGrab** przez `%LOCALAPPDATA%\YT-Sniper\bridge.js
 
 ## Aktualizacja narzędzi
 
-- **Automatycznie (**Ustawienia**):** `yt-dlp` przy każdym starcie, `ffmpeg / ffprobe` co 10 dni, `aria2c`/`deno` co 30 dni po włączeniu.
+- **Automatycznie (`Ustawienia → Komponenty`):** `yt-dlp` przy każdym starcie, `ffmpeg / ffprobe` co 10 dni, `aria2c`/`deno` co 30 dni po włączeniu.
 - **Ręcznie:** `winget upgrade yt-dlp.yt-dlp` lub `yt-dlp -U`.

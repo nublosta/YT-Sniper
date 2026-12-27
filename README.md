@@ -25,26 +25,40 @@
 
 Built with Python and `CustomTkinter`.
 
-<img src="docs/screenshots/main-window.png" alt="YT-Sniper main window" width="760">
+<img src="docs/screenshots/en/main.png" alt="YT-Sniper main window" width="760">
 
 *Preview rendered with demo metadata.*
 
 <details>
 <summary>More screenshots</summary>
 
-### Multi-Track Audio Selector
-![Audio tracks dropdown with search, Original marker, and AI badges](docs/screenshots/audio-dropdown.png)
-
-### Settings
-![Settings dialog](docs/screenshots/tools-dialog.png)
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/en/audio-dropdown.png" alt="Audio Tracks Dropdown" width="420"><br><sub>Audio Tracks Dropdown</sub></td>
+    <td align="center"><img src="docs/screenshots/en/settings-general.png" alt="Settings — General" width="380"><br><sub>Settings — General</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/en/settings-downloads.png" alt="Settings — Downloads" width="380"><br><sub>Settings — Downloads</sub></td>
+    <td align="center"><img src="docs/screenshots/en/settings-components.png" alt="Settings — Components" width="380"><br><sub>Settings — Components</sub></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="docs/screenshots/en/settings-bridge.png" alt="Settings — Bridge" width="380"><br><sub>Settings — Bridge</sub></td>
+  </tr>
+</table>
 
 </details>
+
+### Light & Dark Theme
+
+Switch seamlessly between Light and Dark themes from the top bar or follow your Windows app theme automatically.
+
+<img src="docs/screenshots/theme-wipe.gif" alt="YT-Sniper Light & Dark theme transition" width="760">
 
 ## Overview & Features
 
 - **Modern Dark & Light UI**: Custom `CustomTkinter` interface with **Dark & Light themes** (live switching via the top-bar sun/moon toggle or **Settings**, with optional automatic Windows app theme syncing), downward-opening scrollable dropdowns, a theme-adaptive Win32 cold-start splash screen with flicker-free atomic reveal, and a Windows single-instance guard.
 - **Auto Environment Detection**: Detects `yt-dlp`, `ffmpeg`, `ffprobe`, and optional `aria2c` / `deno` automatically with a compact traffic-light status pill (**Ready** / **Limited Mode** / **Missing Critical**).
-- **Smart URL Input & Clipboard Watcher**: Supports auto-detecting URLs from the clipboard, **Paste & Fetch** fallback to Windows Clipboard History (`Win + V`), multi-URL queueing, validation, and dark context menus.
+- **Smart URL Input & Clipboard Watcher**: Supports auto-detecting URLs from the clipboard, **Paste & Fetch** fallback to Windows Clipboard History (`Win + V`), multi-URL queueing, validation, and theme-adaptive context menus.
 - **Multi-Track Audio & Subtitles**: Multi-select audio streams (with `(Original)` and `(AI)` badges) and embedded subtitles with rich MKV metadata (chapters, thumbnail, unified track labels) or a sterile MP4 **Make compatible with non-PC devices** toggle.
 - **Smart Title Localization**: Optionally localizes video titles into your active UI language with instant caching, Tier 1 prefetching, and silent fallback.
 - **SponsorBlock Integration**: One-click **Remove embedded ads** toggle to strip sponsored and self-promotion segments automatically.
@@ -76,13 +90,13 @@ Built with Python and `CustomTkinter`.
 - **YouTube Channels, Playlists & Shows**: Fast `--flat-playlist` discovery for `/playlist?list=...`, `/show/VL...`, `/@handle`, `/channel/UC...`, `/c/...`, and `/user/...`:
   - **Channels**: Dedicated **Channel detected** dialog (`PlaylistModeDialog`) and **Select videos from channel** window (`PlaylistSelectDialog`) with **Videos / Shorts / Streams** tabs for channel roots (and direct loading for `/videos`, `/shorts`, `/streams`). Pasting `/playlists` shows an inline prompt (`Please select a specific playlist`).
   - **50-Item Default Preview & "Show all"**: Fetches `--playlist-end 50` by default for responsiveness, with a one-click **Show all** toggle to load the full list in the background while keeping **Cancel** active.
-  - **Virtualized List, Pagination & Smart Localization**: Dark-styled `ttk.Treeview` with custom Pillow `PhotoImage` checkboxes (50 items per page), editable page-jump input (`Enter` to jump/clamp, `FocusOut` or `Esc` to revert), cross-tab/cross-page selection persistence, a **Journal** button in the top-right header, and page-scoped **Localize titles** (strictly targeting only the visible 50-item page even with **Show all** enabled). Preserves toggle state and cached titles across pages (`1 → 2 → 1`), displays a live percentage progress ticker (`(34%)`) while translating, prints a visual divider line (`"-" * 60`) and a `[translate] Page X/Y (#start–#end) started` header before each page run, emits detailed `[translate] Summary:` reports with item indices, uses a 60s short-term circuit breaker for `deep-translator` rate limits, avoids false-positive 24h cooldowns on unchanged `MyMemory` results, and supports thread-safe cancellation.
+  - **Virtualized List, Pagination & Smart Localization**: Theme-adaptive `ttk.Treeview` with custom Pillow `PhotoImage` checkboxes (50 items per page), editable page-jump input (`Enter` to jump/clamp, `FocusOut` or `Esc` to revert), cross-tab/cross-page selection persistence, a **Journal** button in the top-right header, and page-scoped **Localize titles** (strictly targeting only the visible 50-item page even with **Show all** enabled). Preserves toggle state and cached titles across pages (`1 → 2 → 1`), displays a live percentage progress ticker (`(34%)`) while translating, prints a visual divider line (`"-" * 60`) and a `[translate] Page X/Y (#start–#end) started` header before each page run, emits detailed `[translate] Summary:` reports with item indices, uses a 60s short-term circuit breaker for `deep-translator` rate limits, avoids false-positive 24h cooldowns on unchanged `MyMemory` results, and supports thread-safe cancellation.
   - **One by one** (channels, playlists, and shows): steps through selected videos individually inside the media card (`1 / N`) with background prefetching, queueing via **Next**, skipping with `🗑`, or cancelling with `×`.
   - **One for all** (batch mode for `/show/` series): probes the first selected episode for real audio tracks and subtitles, then enqueues all selected episodes with shared settings.
 - **Human-Readable Error Diagnostics**: Translates raw `yt-dlp`, `ffmpeg`, and `aria2c` errors (missing/expired cookies, HTTP 403 / PO-token blocks, SABR restrictions, unavailable tracks, geo-locks, network timeouts) into plain-English modal dialogs with **Copy Raw Log**, clamped to the visible screen work area with clean `grab_release()` on `Escape` or close.
 - **Guided Component Installation Flow**: Missing critical tools trigger `MissingDependenciesDialog` with **Go to Settings**. `ToolsAndCookiesDialog` (**Settings**) shows **Auto-update** toggles for supported tools (local installs or `PATH` installs managed by `winget`, `choco`, `pipx`, or `pip`) and **Install** buttons for missing tools (`InstallComponentDialog` with **Manual instructions** and **Install automatically** via `cmd.exe /c winget install --id <ID> -e`).
 - **Isolated `%TEMP%` Staging & Queue Controls**: Stages intermediate files in `%TEMP%\YT-Sniper\<job_id>` and moves finished outputs to your destination folder (`%USERPROFILE%\Downloads` by default). Includes soft **Pause / Resume** (preserving `.part` files), **Download Now** (preempting active jobs cleanly), **Cancel**, **Cancel All**, **Retry (`↻`)**, a unified **Clear ▾** menu, duplicate-config guarding, and a close confirmation prompt while active/queued.
-- **Standalone Log Window**: Resizable **Log / Journal** window running as a **separate standalone OS process** (`--journal-viewer <log_file> --parent-pid <pid>`) with its own Windows `AppUserModelID` (`YTSniper.Journal`) and matching `assets/journal.ico` icon, completely unaffected by modal dialogs (`DarkModal` / `PlaylistSelectDialog`) or the main window's invisible event-blocking bindtags. Uses `150 ms` shared session log file tailing and a `500 ms` parent-PID watchdog so it auto-exits cleanly when the main app closes. Features airier spacing/hanging indentation (`lmargin2=24` via `tag_configure`), display-only `%USERPROFILE%` path shortening (preserving full raw lines for **Copy all logs** and **Export** `.log` / `.txt`), and a slim **All / Errors / Warnings** filter bar (live-filtering tailed lines, localized across all 9 locales, keyboard-navigable with `#FFFFFF` focus rings). Supports `Ctrl+C` / `Ctrl+A`, `Tab` / `Shift+Tab` + arrow-key navigation with focus outlines, direct Win32 `CF_UNICODETEXT` clipboard writes on **Copy all logs** (with green `"Copied!"` flash), and a 3-state inline confirmation on **Clear logs** (`Clear logs` → `Confirm` → `Cleared!`). Formats lines in uniform English with `[HH:MM:SS]` timestamps, centered severity badges (`[INFO ]`, `[ OK  ]`, `[WARN ]`, `[ ERR ]` / `[ERROR]`), color-coded lines (including raw error prefixes `ERROR:`, `FATAL:`, `Traceback (most recent call last):`, and `✖` in `#EF4444` red), area prefixes (`[init]`, `[deps]`, `[bridge]`, `[channel]`, `[playlist]`, `[meta]`, `[translate]`, `[download]`), visual task separators (`─── [id] title ───`), progress-tick filtering (including glued `aria2c` prefixes), compacted `GoogleTranslator` rate-limit warnings, and automatic redaction of signed `googlevideo` `videoplayback?...` query strings (`?[REDACTED]`) and local Windows user paths (`%USERPROFILE%`) in both the UI and clipboard copies. Replaces `"Log"` with a red `Errors: N` counter on unrecovered critical errors (recoverable fallbacks and benign `winget` no-update responses do not increment it).
+- **Standalone Log Window**: Resizable **Log / Journal** window running as a **separate standalone OS process** (`--journal-viewer <log_file> --parent-pid <pid>`) with its own Windows `AppUserModelID` (`YTSniper.Journal`) and matching `assets/journal.ico` icon, completely unaffected by modal dialogs (`DarkModal` / `PlaylistSelectDialog`) or the main window's invisible event-blocking bindtags. Uses `150 ms` shared session log file tailing and a `500 ms` parent-PID watchdog so it auto-exits cleanly when the main app closes. Features airier spacing/hanging indentation (`lmargin2=24` via `tag_configure`), redacted `%USERPROFILE%` paths in sanitized log output (keeping `raw_lines` as written to the session log for **Copy all logs** and **Export** `.log` / `.txt`), and a slim **All / Errors / Warnings** filter bar (live-filtering tailed lines, localized across all 9 locales, keyboard-navigable with theme-adaptive `focus-visible` rings — `#FFFFFF` in Dark, `#18181B` in Light). Supports `Ctrl+C` / `Ctrl+A`, `Tab` / `Shift+Tab` + arrow-key navigation with focus outlines, direct Win32 `CF_UNICODETEXT` clipboard writes on **Copy all logs** (with green `"Copied!"` flash), and a 3-state inline confirmation on **Clear logs** (`Clear logs` → `Confirm` → `Cleared!`). Formats lines in uniform English with `[HH:MM:SS]` timestamps, centered severity badges (`[INFO ]`, `[ OK  ]`, `[WARN ]`, `[ ERR ]` / `[ERROR]`), color-coded lines (including raw error prefixes `ERROR:`, `FATAL:`, `Traceback (most recent call last):`, and `✖` in `#EF4444` red), area prefixes (`[init]`, `[deps]`, `[bridge]`, `[channel]`, `[playlist]`, `[meta]`, `[translate]`, `[download]`), visual task separators (`─── [id] title ───`), progress-tick filtering (including glued `aria2c` prefixes), compacted `GoogleTranslator` rate-limit warnings, and automatic redaction of signed `googlevideo` `videoplayback?...` query strings (`?[REDACTED]`) and local Windows user paths (`%USERPROFILE%`) in both the UI and clipboard copies. Replaces `"Log"` with a red `Errors: N` counter on unrecovered critical errors (recoverable fallbacks and benign `winget` no-update responses do not increment it).
 
 </details>
 
@@ -97,7 +111,7 @@ Built with Python and `CustomTkinter`.
 - **Required:** **`yt-dlp`**, **`ffmpeg`**, and **`ffprobe`** (both `ffmpeg` and `ffprobe` are required for merging and post-processing)
 - **Optional:** **`aria2c`** (multi-connection HTTPS acceleration) and **`deno`** (JS runtime for YouTube extraction reliability)
 
-You can install the required and optional CLI tools (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) **either before launching** (via `winget` or portable `.exe` binaries) **or directly inside the app** after launch via **Settings → Install**:
+You can install the required and optional CLI tools (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) **either before launching** (via `winget` or portable `.exe` binaries) **or directly inside the app** after launch via **Settings → Components → Install**:
 
 1. **System `PATH` (Recommended)** using `winget`:
    ```powershell
@@ -145,7 +159,7 @@ Place `YT-Sniper.exe` alongside `yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe` (and o
 
 ## Usage
 
-1. Check the top status pill to confirm tools show **Ready** (hover for tool breakdown, or click **Settings** to inspect `yt-dlp`, `ffmpeg`, `aria2c`, `deno`, install missing tools, toggle per-tool **Auto-update**, switch themes / **Follow Windows theme**, update `yt-dlp`, or configure `cookies.txt`).
+1. Check the top status pill to confirm tools show **Ready** (hover for tool breakdown, or click **Settings** to inspect `yt-dlp`, `ffmpeg`, `aria2c`, `deno`, install missing tools, toggle per-tool **Auto-update** in **Components**, configure **Follow Windows theme** in **General**, or manage `cookies.txt` via the guided wizard in **Components**).
 2. Paste a YouTube video, live stream, premiere, channel (`/@handle`, `/channel/UC...`), playlist (`/playlist?list=...`), or show (`/show/VL...`) URL and click **Paste & Fetch** (or enable **Auto-detect URL from Clipboard**). For channels, playlists, and shows, choose **One by one** (or **One for all** for `/show/` series) and pick the videos to download.
 3. Choose **Video Quality**, **Audio Tracks** (multi-select), **Subtitles** (multi-select), and optional toggles: **Make compatible with non-PC devices**, **Localize title**, and **Remove embedded ads**.
 4. Click **Download** (or **Add to Queue** when busy, **Next** in one-by-one playlist mode, or **Download when finished** for active live streams and upcoming premieres) to queue the job. Finished files are saved to your configured destination folder (`Downloads` by default, changeable via **Change Folder**).
@@ -158,8 +172,8 @@ YT-Sniper supports full keyboard-first navigation across the main window and dia
 
 - **Explicit `Tab` / `Shift+Tab` cycle**: Traverses interactive controls in order, skipping disabled or hidden widgets and eliminating focus traps on the Language dropdown.
 - **Arrow-key navigation (`↑` / `↓` / `←` / `→`)**: Moves focus between controls, with `↑` / `↓` escaping single-line text entries (such as the URL bar and page-jump field) while `←` / `→` continue moving the text cursor normally.
-- **Unified solid white focus rings**: Focusable controls display a consistent solid white border (`#FFFFFF`, `border_width=2`) when focused via keyboard.
-- **Keyboard-friendly list interaction**: Inside playlist and channel lists, the `ttk.Treeview` container shows its white accessibility border only on keyboard focus (staying visually clean on mouse clicks), and `Space` includes key-repeat protection so holding the key never causes checkbox flickering.
+- **`focus-visible` keyboard focus rings**: Focus rings stay hidden on initial open and mouse clicks, appear on the first `Tab` / `Shift+Tab`, and use high-contrast theme-adaptive colors (`#FFFFFF` in Dark, `#18181B` in Light; `border_width=2`).
+- **Keyboard-friendly list interaction**: Inside playlist and channel lists, the `ttk.Treeview` container shows its theme-adaptive accessibility focus border only on keyboard focus (staying visually clean on mouse clicks), and `Space` includes key-repeat protection so holding the key never causes checkbox flickering.
 
 ### Layout-Independent Shortcuts (EN / UA, NumLock-safe)
 
@@ -204,7 +218,7 @@ YouTube frequently updates its player scripts, so keeping `yt-dlp` and supportin
   - **Defaults & check intervals:** `yt-dlp` is enabled by default and checked on every launch; `ffmpeg / ffprobe` is enabled by default and checked every 10 days; `aria2c` and `deno` are disabled by default and checked every 30 days when enabled.
   - **Update methods:** `local` installs run `yt-dlp -U` for `yt-dlp` and download/replace official GitHub Release binaries for `ffmpeg / ffprobe`, `aria2c`, and `deno`. `PATH` installs managed by `winget`, `choco`, `pipx`, or `pip` run their respective silent upgrade commands; unmanaged `PATH` binaries hide the toggle for manual updates.
   - **Logging & error counter:** Benign `winget` "no available upgrade", "up to date", and "not installed via winget" responses are logged cleanly and do **not** increment the Log button's critical error counter, while real update failures or environment-probe errors are logged and increment the counter without blocking startup.
-- **In-app (`Update yt-dlp`):** Open **Settings** in the top bar and click **Update yt-dlp** (runs `yt-dlp -U` in the background; works with portable binaries or self-updating installs).
+- **In-app (`Auto-update`):** Open **Settings → Components** in the top bar and toggle **Auto-update** for `yt-dlp` (runs `yt-dlp -U` in the background; works with portable binaries or self-updating installs).
 - **Via `winget`:**
   ```powershell
   winget upgrade yt-dlp.yt-dlp

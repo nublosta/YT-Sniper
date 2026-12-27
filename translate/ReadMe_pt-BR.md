@@ -25,26 +25,40 @@
 
 Desenvolvido com Python e `CustomTkinter`.
 
-<img src="../docs/screenshots/main-window.png" alt="Janela principal do YT-Sniper" width="760">
+<img src="../docs/screenshots/pt_BR/main.png" alt="Janela principal do YT-Sniper" width="760">
 
 *Prévia renderizada com metadados de demonstração.*
 
 <details>
 <summary>Mais capturas de tela</summary>
 
-### Seletor de áudio multifaixa
-![Lista suspensa de faixas de áudio com busca, marcador Original e selos IA](../docs/screenshots/audio-dropdown.png)
-
-### Configurações
-![Diálogo Configurações](../docs/screenshots/tools-dialog.png)
+<table>
+  <tr>
+    <td align="center"><img src="../docs/screenshots/pt_BR/audio-dropdown.png" alt="Seletor de faixas de áudio" width="420"><br><sub>Seletor de faixas de áudio</sub></td>
+    <td align="center"><img src="../docs/screenshots/pt_BR/settings-general.png" alt="Configurações — Geral" width="380"><br><sub>Configurações — Geral</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="../docs/screenshots/pt_BR/settings-downloads.png" alt="Configurações — Downloads" width="380"><br><sub>Configurações — Downloads</sub></td>
+    <td align="center"><img src="../docs/screenshots/pt_BR/settings-components.png" alt="Configurações — Componentes" width="380"><br><sub>Configurações — Componentes</sub></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="../docs/screenshots/pt_BR/settings-bridge.png" alt="Configurações — Ponte" width="380"><br><sub>Configurações — Ponte</sub></td>
+  </tr>
+</table>
 
 </details>
+
+### Tema claro e escuro
+
+Alterne facilmente entre os temas claro e escuro na barra superior ou acompanhe automaticamente o tema do Windows.
+
+<img src="../docs/screenshots/theme-wipe.gif" alt="Transição entre tema claro e escuro no YT-Sniper" width="760">
 
 ## Visão geral e recursos
 
 - **Interface moderna (claro e escuro)**: UI em `CustomTkinter` com **temas claro e escuro** (alternância ao vivo pelo botão na barra superior ou em **Configurações**, com opção de seguir o tema do Windows), menus suspensos que abrem para baixo, splash Win32 adaptativa ao tema sem cintilação e proteção de instância única.
 - **Detecção automática do ambiente**: Detecta `yt-dlp`, `ffmpeg`, `ffprobe` e `aria2c` / `deno` opcionais com indicador de status compacto (**Pronto** / modo limitado / críticos ausentes).
-- **Entrada de URL inteligente e área de transferência**: Detecção automática de URLs, fallback no histórico do Windows (`Win + V`) em **Colar e buscar**, fila de múltiplas URLs e menus de contexto escuros.
+- **Entrada de URL inteligente e área de transferência**: Detecção automática de URLs, fallback no histórico do Windows (`Win + V`) em **Colar e buscar**, fila de múltiplas URLs e menus de contexto adaptativos ao tema.
 - **Áudio multifaixa e legendas**: Seleção múltipla de faixas de áudio (`(Original)` e `(AI)`) e legendas embutidas com metadados MKV completos ou modo MP4 estéril compatível com outros dispositivos.
 - **Localização inteligente de títulos**: Traduz opcionalmente os títulos para o idioma ativo da UI com cache instantâneo, pré-busca Tier 1 e fallback silencioso.
 - **Integração SponsorBlock**: Remove automaticamente segmentos patrocinados e de autopromoção com um clique.
@@ -66,7 +80,7 @@ Desenvolvido com Python e `CustomTkinter`.
 - **Lives e estreias**: Consulta `live_status` em segundo plano (`is_live` / `is_upcoming`), remove `YYYY-MM-DD HH:MM` e baixa ao concluir (`post_live` / `was_live`).
 - **Canais e playlists**: `--flat-playlist --playlist-end 50`, `ttk.Treeview` virtualizado, salto de página editável e localização por página com separador `"-" * 60` e `[translate] Summary:`.
 - **Staging e fila**: `%TEMP%\YT-Sniper\<job_id>` movido para `%USERPROFILE%\Downloads`.
-- **Janela Log independente**: Processo separado (`--journal-viewer <log_file> --parent-pid <pid>`), `AppUserModelID` (`YTSniper.Journal`), `assets/journal.ico`, leitura a cada `150 ms`, watchdog `500 ms`, filtros **Todos / Erros / Avisos** (`#FFFFFF` focus rings), recuo `lmargin2=24`, encurtamento `%USERPROFILE%` apenas na exibição, **Exportar** (`.log` / `.txt`), Win32 `CF_UNICODETEXT` e confirmação em 3 estados em **Limpar logs** (`Limpar logs` → `Confirmar` → `Limpo!`).
+- **Janela Log independente**: Processo separado (`--journal-viewer <log_file> --parent-pid <pid>`), `AppUserModelID` (`YTSniper.Journal`), `assets/journal.ico`, leitura a cada `150 ms`, watchdog `500 ms`, filtros **Todos / Erros / Avisos** (anéis de foco adaptativos ao tema: `#FFFFFF` no escuro, `#18181B` no claro), recuo `lmargin2=24`, encurtamento `%USERPROFILE%` apenas na exibição, **Exportar** (`.log` / `.txt`), Win32 `CF_UNICODETEXT` e confirmação em 3 estados em **Limpar logs** (`Limpar logs` → `Confirmar` → `Limpo!`).
 
 </details>
 
@@ -75,7 +89,7 @@ Desenvolvido com Python e `CustomTkinter`.
 - **Windows 10 / 11**, **Python 3.10+** e dependências de [`requirements.txt`](../requirements.txt).
 - **Obrigatórios:** `yt-dlp`, `ffmpeg`, `ffprobe`. **Opcionais:** `aria2c`, `deno`.
 
-Você pode instalar as ferramentas obrigatórias e opcionais (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) **antes de iniciar** (via `winget` ou binários portáteis `.exe`) **ou diretamente no app** após abrir em **Configurações → Instalar**.
+Você pode instalar as ferramentas obrigatórias e opcionais (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) **antes de iniciar** (via `winget` ou binários portáteis `.exe`) **ou diretamente no app** após abrir em **Configurações → Componentes → Instalar**.
 
 ```powershell
 winget install --id yt-dlp.yt-dlp -e

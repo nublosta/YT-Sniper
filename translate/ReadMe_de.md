@@ -25,20 +25,34 @@
 
 Entwickelt mit Python und `CustomTkinter`.
 
-<img src="../docs/screenshots/main-window.png" alt="YT-Sniper Hauptfenster" width="760">
+<img src="../docs/screenshots/de/main.png" alt="YT-Sniper Hauptfenster" width="760">
 
 *Vorschau mit Demo-Metadaten.*
 
 <details>
 <summary>Weitere Screenshots</summary>
 
-### Mehrspur-Audioauswahl
-![Dropdown-Menü für Audiospuren mit Suche, Original-Markierung und KI-Badges](../docs/screenshots/audio-dropdown.png)
-
-### Einstellungen
-![Dialog Einstellungen](../docs/screenshots/tools-dialog.png)
+<table>
+  <tr>
+    <td align="center"><img src="../docs/screenshots/de/audio-dropdown.png" alt="Audiospuren-Dropdown" width="420"><br><sub>Audiospuren-Dropdown</sub></td>
+    <td align="center"><img src="../docs/screenshots/de/settings-general.png" alt="Einstellungen — Allgemein" width="380"><br><sub>Einstellungen — Allgemein</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="../docs/screenshots/de/settings-downloads.png" alt="Einstellungen — Downloads" width="380"><br><sub>Einstellungen — Downloads</sub></td>
+    <td align="center"><img src="../docs/screenshots/de/settings-components.png" alt="Einstellungen — Komponenten" width="380"><br><sub>Einstellungen — Komponenten</sub></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="../docs/screenshots/de/settings-bridge.png" alt="Einstellungen — Brücke" width="380"><br><sub>Einstellungen — Brücke</sub></td>
+  </tr>
+</table>
 
 </details>
+
+### Helles & dunkles Design
+
+Wechsle über die obere Leiste nahtlos zwischen hellem und dunklem Design oder folge automatisch dem Windows-Design.
+
+<img src="../docs/screenshots/theme-wipe.gif" alt="YT-Sniper Wechsel zwischen hellem und dunklem Design" width="760">
 
 ## Überblick & Funktionen
 
@@ -72,7 +86,7 @@ Entwickelt mit Python und `CustomTkinter`.
 - **Windows 10 / 11**, **Python 3.10+** und Pakete aus [`requirements.txt`](../requirements.txt).
 - **Erforderlich:** `yt-dlp`, `ffmpeg`, `ffprobe`. **Optional:** `aria2c`, `deno`.
 
-Die benötigten und optionalen CLI-Tools (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) können **entweder vor dem Start** (per `winget` oder portabler `.exe`) **oder direkt in der App** über **Einstellungen → Installieren** installiert werden.
+Die benötigten und optionalen CLI-Tools (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) können **entweder vor dem Start** (per `winget` oder portabler `.exe`) **oder direkt in der App** über **Einstellungen → Komponenten → Installieren** installiert werden.
 
 ```powershell
 winget install --id yt-dlp.yt-dlp -e
@@ -132,5 +146,5 @@ Unterstützt die **StreamGrab**-Erweiterung über `%LOCALAPPDATA%\YT-Sniper\brid
 
 ## Tools aktualisieren
 
-- **Automatisch (**Einstellungen**):** `yt-dlp` bei jedem Start, `ffmpeg / ffprobe` alle 10 Tage, `aria2c`/`deno` alle 30 Tage bei Aktivierung.
+- **Automatisch (`Einstellungen → Komponenten`):** `yt-dlp` bei jedem Start, `ffmpeg / ffprobe` alle 10 Tage, `aria2c`/`deno` alle 30 Tage bei Aktivierung.
 - **Manuell:** `winget upgrade yt-dlp.yt-dlp` oder `yt-dlp -U`.

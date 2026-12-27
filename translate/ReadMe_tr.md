@@ -25,20 +25,34 @@
 
 Python ve `CustomTkinter` ile geliştirilmiştir.
 
-<img src="../docs/screenshots/main-window.png" alt="YT-Sniper ana penceresi" width="760">
+<img src="../docs/screenshots/tr/main.png" alt="YT-Sniper ana penceresi" width="760">
 
 *Demo meta verileriyle oluşturulmuş önizleme.*
 
 <details>
-<summary>Diğer ekran görüntüleri</summary>
+<summary>Daha fazla ekran görüntüsü</summary>
 
-### Çok İzli Ses Seçici
-![Arama, Original işareti ve AI rozetleriyle ses izleri listesi](../docs/screenshots/audio-dropdown.png)
-
-### Ayarlar
-![Ayarlar penceresi](../docs/screenshots/tools-dialog.png)
+<table>
+  <tr>
+    <td align="center"><img src="../docs/screenshots/tr/audio-dropdown.png" alt="Ses izleri açılır listesi" width="420"><br><sub>Ses izleri açılır listesi</sub></td>
+    <td align="center"><img src="../docs/screenshots/tr/settings-general.png" alt="Ayarlar — Genel" width="380"><br><sub>Ayarlar — Genel</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="../docs/screenshots/tr/settings-downloads.png" alt="Ayarlar — İndirmeler" width="380"><br><sub>Ayarlar — İndirmeler</sub></td>
+    <td align="center"><img src="../docs/screenshots/tr/settings-components.png" alt="Ayarlar — Bileşenler" width="380"><br><sub>Ayarlar — Bileşenler</sub></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="../docs/screenshots/tr/settings-bridge.png" alt="Ayarlar — Köprü" width="380"><br><sub>Ayarlar — Köprü</sub></td>
+  </tr>
+</table>
 
 </details>
+
+### Açık ve Koyu Tema
+
+Üst çubuktan açık ve koyu temalar arasında kolayca geçiş yapın veya Windows uygulama temasını otomatik olarak izleyin.
+
+<img src="../docs/screenshots/theme-wipe.gif" alt="YT-Sniper Açık ve Koyu tema geçişi" width="760">
 
 ## Genel Bakış ve Özellikler
 
@@ -72,7 +86,7 @@ Python ve `CustomTkinter` ile geliştirilmiştir.
 - **Windows 10 / 11**, **Python 3.10+** ve [`requirements.txt`](../requirements.txt).
 - **Zorunlu:** `yt-dlp`, `ffmpeg`, `ffprobe`. **İsteğe bağlı:** `aria2c`, `deno`.
 
-Gerekli ve isteğe bağlı CLI araçlarını (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) **uygulamayı açmadan önce** (`winget` veya taşınabilir `.exe` dosyalarıyla) **ya da açtıktan sonra doğrudan uygulama içinden** **Ayarlar → Yükle** yoluyla kurabilirsiniz.
+Gerekli ve isteğe bağlı CLI araçlarını (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) **uygulamayı açmadan önce** (`winget` veya taşınabilir `.exe` dosyalarıyla) **ya da açtıktan sonra doğrudan uygulama içinden** **Ayarlar → Bileşenler → Yükle** yoluyla kurabilirsiniz.
 
 ```powershell
 winget install --id yt-dlp.yt-dlp -e
@@ -108,7 +122,7 @@ build.bat
 ## Kullanım
 
 1. Üst durum göstergesinin **Hazır** olduğunu doğrulayın veya **Ayarlar** penceresini açın.
-2. YouTube bağlantısını yapıştırıp **Yapıştır ve Getir** tıklayın.
+2. YouTube bağlantısını yapıştırıp **Yapıştır ve Getir**'e tıklayın.
 3. Kalite, ses izleri, altyazılar ve seçenekleri belirleyin.
 4. **İndir** (veya **Kuyruğa Ekle**, **Sonraki**, **Bitince indir**) tıklayın.
 5. **Duraklat / Devam et**, **Şimdi indir**, **Klasörü Aç**, **Tümünü İptal Et**, **Temizle** ve **Günlük** ile yönetin.
@@ -132,5 +146,5 @@ build.bat
 
 ## Araç Güncellemeleri
 
-- **Otomatik (**Ayarlar**):** `yt-dlp` her açılışta, `ffmpeg / ffprobe` 10 günde bir, `aria2c`/`deno` etkinse 30 günde bir.
+- **Otomatik (`Ayarlar → Bileşenler`):** `yt-dlp` her açılışta, `ffmpeg / ffprobe` 10 günde bir, `aria2c`/`deno` etkinse 30 günde bir.
 - **Manuel:** `winget upgrade yt-dlp.yt-dlp` veya `yt-dlp -U`.

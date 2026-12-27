@@ -25,20 +25,34 @@
 
 Python और `CustomTkinter` के साथ निर्मित।
 
-<img src="../docs/screenshots/main-window.png" alt="YT-Sniper मुख्य विंडो" width="760">
+<img src="../docs/screenshots/hi/main.png" alt="YT-Sniper मुख्य विंडो" width="760">
 
 *डेमो मेटाडेटा के साथ रेंडर किया गया पूर्वावलोकन।*
 
 <details>
 <summary>और स्क्रीनशॉट</summary>
 
-### मल्टी-ट्रैक ऑडियो चयनकर्ता
-![खोज, Original चिह्न और AI बैज के साथ ऑडियो ट्रैक ड्रॉपडाउन](../docs/screenshots/audio-dropdown.png)
-
-### सेटिंग्स
-![सेटिंग्स संवाद](../docs/screenshots/tools-dialog.png)
+<table>
+  <tr>
+    <td align="center"><img src="../docs/screenshots/hi/audio-dropdown.png" alt="ऑडियो ट्रैक ड्रॉपडाउन" width="420"><br><sub>ऑडियो ट्रैक ड्रॉपडाउन</sub></td>
+    <td align="center"><img src="../docs/screenshots/hi/settings-general.png" alt="सेटिंग्स — सामान्य" width="380"><br><sub>सेटिंग्स — सामान्य</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="../docs/screenshots/hi/settings-downloads.png" alt="सेटिंग्स — डाउनलोड" width="380"><br><sub>सेटिंग्स — डाउनलोड</sub></td>
+    <td align="center"><img src="../docs/screenshots/hi/settings-components.png" alt="सेटिंग्स — घटक" width="380"><br><sub>सेटिंग्स — घटक</sub></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="../docs/screenshots/hi/settings-bridge.png" alt="सेटिंग्स — ब्रिज" width="380"><br><sub>सेटिंग्स — ब्रिज</sub></td>
+  </tr>
+</table>
 
 </details>
+
+### लाइट और डार्क थीम
+
+शीर्ष बार से लाइट और डार्क थीम के बीच तुरंत बदलें या स्वचालित रूप से Windows ऐप थीम का पालन करें।
+
+<img src="../docs/screenshots/theme-wipe.gif" alt="YT-Sniper लाइट और डार्क थीम ट्रांज़िशन" width="760">
 
 ## अवलोकन और विशेषताएँ
 
@@ -63,7 +77,7 @@ Python और `CustomTkinter` के साथ निर्मित।
 - **MKV और MP4**: `--audio-multistreams`, `--embed-subs`, `--embed-chapters`, `--embed-thumbnail` और `Autonym - [OS-localized]` ट्रैक शीर्षक; MP4 में स्टराइल आउटपुट और `srt`/`mov_text` सबटाइटल।
 - **दो-स्तरीय अनुवाद**: Tier 1 (`og:title` / `Accept-Language`) और Tier 2 (`deep-translator` / `GoogleTranslator`, 60s circuit breaker)।
 - **अनाम रणनीति**: `tv,visionos`, 16 थ्रेड्स; HTTP `403` / exit `22` पर पहले `yt-dlp` नेटिव रीट्राई और फिर `cookies.txt` (8 थ्रेड्स, 360p डाउनग्रेड नहीं)।
-- **अलग लॉग विंडो**: `--journal-viewer <log_file> --parent-pid <pid>`, `AppUserModelID` (`YTSniper.Journal`), `150 ms` टेलिंग, `500 ms` watchdog, `lmargin2=24`, प्रदर्शन के लिए `%USERPROFILE%` संक्षेपण, **सभी / त्रुटियाँ / चेतावनियाँ** फ़िल्टर, **निर्यात करें** (`.log` / `.txt`) और 3-चरणीय **लॉग साफ़ करें** (`लॉग साफ़ करें` → `पुष्टि करें` → `साफ़ हो गया!`).
+- **अलग लॉग विंडो**: `--journal-viewer <log_file> --parent-pid <pid>`, `AppUserModelID` (`YTSniper.Journal`), `150 ms` टेलिंग, `500 ms` watchdog, `lmargin2=24`, प्रदर्शन के लिए `%USERPROFILE%` संक्षेपण, **सभी / त्रुटियाँ / चेतावनियाँ** फ़िल्टर, **निर्यात करें** (`.log` / `.txt`) और 3-चरणीय **लॉग साफ़ करें** (`लॉग साफ़ करें` → `पुष्टि करें` → `साफ़ हो गया!`)।
 
 </details>
 
@@ -72,7 +86,7 @@ Python और `CustomTkinter` के साथ निर्मित।
 - **Windows 10 / 11**, **Python 3.10+** और [`requirements.txt`](../requirements.txt) पैकेज।
 - **आवश्यक:** `yt-dlp`, `ffmpeg`, `ffprobe`। **वैकल्पिक:** `aria2c`, `deno`।
 
-आवश्यक और वैकल्पिक CLI टूल (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) आप **लॉन्च से पहले** (`winget` या पोर्टेबल `.exe` द्वारा) **या ऐप के अंदर से सीधे** **सेटिंग्स → इंस्टॉल करें** के माध्यम से इंस्टॉल कर सकते हैं।
+आवश्यक और वैकल्पिक CLI टूल (`yt-dlp`, `ffmpeg`, `ffprobe`, `aria2c`, `deno`) आप **लॉन्च से पहले** (`winget` या पोर्टेबल `.exe` द्वारा) **या ऐप के अंदर से सीधे** **सेटिंग्स → घटक → इंस्टॉल करें** के माध्यम से इंस्टॉल कर सकते हैं।
 
 ```powershell
 winget install --id yt-dlp.yt-dlp -e
@@ -132,5 +146,5 @@ build.bat
 
 ## अपडेट करना
 
-- **स्वचालित (**सेटिंग्स**):** `yt-dlp` हर लॉन्च पर, `ffmpeg / ffprobe` हर 10 दिन में, `aria2c`/`deno` हर 30 दिन में।
+- **स्वचालित (`सेटिंग्स → घटक`):** `yt-dlp` हर लॉन्च पर, `ffmpeg / ffprobe` हर 10 दिन में, `aria2c`/`deno` हर 30 दिन में।
 - **मैनुअल:** `winget upgrade yt-dlp.yt-dlp` या `yt-dlp -U`।

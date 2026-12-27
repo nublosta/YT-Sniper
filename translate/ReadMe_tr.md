@@ -97,6 +97,17 @@ winget install --id DenoLand.Deno -e
 
 ## Kurulum ve Çalıştırma
 
+<a href="https://nublosta.itch.io/yt-sniper"><img src="../docs/buttons/itchio.png" alt="itch.io'da mevcut" width="210"></a>
+
+itch.io'dan hazır Windows çalıştırılabilir dosyasını indirin (Python gerekmez) veya aşağıdan kaynak koddan manuel olarak kurun.
+
+### Hazır İkili Dosya (Önerilen)
+
+- `YT-Sniper.exe` dosyasını indirip doğrudan çalıştırın — klonlama, Python veya `.venv` gerekmez.
+- Video indirmek için CLI araçlarını (`yt-dlp`, `ffmpeg`, `ffprobe` ve isteğe bağlı `aria2c` / `deno`) uygulama içinden **Ayarlar → Bileşenler → Yükle** yoluyla kurun veya `YT-Sniper.exe` yanına / `PATH` içine yerleştirin.
+
+### Kaynak Koddan (Manuel Kurulum)
+
 ```powershell
 git clone https://github.com/nublosta/YT-Sniper.git
 cd YT-Sniper

@@ -124,6 +124,17 @@ You can install the required and optional CLI tools (`yt-dlp`, `ffmpeg`, `ffprob
 
 ## Installation & Setup
 
+<a href="https://nublosta.itch.io/yt-sniper"><img src="docs/buttons/itchio.png" alt="Available on itch.io" width="210"></a>
+
+Grab the prebuilt Windows binary on itch.io (no Python required), or set it up manually from source below.
+
+### Prebuilt Binary (Recommended)
+
+- Download and run `YT-Sniper.exe` directly — no cloning, Python, or `.venv` needed.
+- To actually download videos, install the CLI tools (`yt-dlp`, `ffmpeg`, `ffprobe`, plus optional `aria2c` / `deno`) in-app via **Settings → Components → Install**, or place them alongside `YT-Sniper.exe` / on `PATH`.
+
+### From Source (Manual Setup)
+
 1. Clone the repository and enter the project directory:
    ```powershell
    git clone https://github.com/nublosta/YT-Sniper.git
